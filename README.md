@@ -2,7 +2,23 @@
 
 造梦空间是一个图片创作与运营系统。用户可以浏览灵感、上传参考图、发起生成、查看作品和点数流水。运营人员在独立管理端处理用户、套餐、审核、模型主备和运行监控。
 
-> **版本状态**　当前提交提供源码、构建检查和部署设计。Linux 安装器和跨主机 Worker 故障接管仍在验证前，暂勿将此提交直接部署到生产。公开仓库保留权利，使用和再分发须遵守[许可声明](LICENSE)。
+## Linux 一键安装
+
+准备好一个 **PostgreSQL 15+ 专用空库、独立 Redis 和私有 S3 兼容存储桶**。在有 Git 的 x86_64 Linux 主机执行一行命令。已登录 root 时去掉 `sudo`。
+
+```bash
+git clone --depth 1 --branch main https://github.com/youkinchao-arch/dreamSpace.git && cd dreamSpace && sudo ./install.sh
+```
+
+**配置就在运行脚本的终端里填。** 按提示输入数据库地址与账号密码、Redis 连接信息、存储端点和桶的访问配置，再为管理工号 `admin` 设置初始密码。脚本会自动准备工具、构建、生成内部密钥、验证依赖、初始化空库并注册开机启动。无需自行安装 Java、Node.js 或 Docker。
+
+- 用户端默认在 `http://主机地址/`。先通过可信网络验证，上公网前接入 HTTPS。
+- 管理端只在主机本地监听。在自己的电脑执行 `ssh -N -L 9080:127.0.0.1:9080 登录用户@主机地址`，再打开 `http://127.0.0.1:9080/`。
+- 安装后的连接信息在主机 `/etc/dreamspace/settings.env`。修改后回到仓库执行 `sudo ./install.sh apply`。检查状态用 `sudo ./install.sh status`。
+
+[部署手册含字段示例和故障处理](docs/operations/deployment.md) · [增加用户节点或 Worker](docs/operations/deployment.md#多节点) · [查看主机安装验证](.github/workflows/host.yml)
+
+公开仓库保留权利，使用与再分发须遵守[许可声明](LICENSE)。
 
 ## 从这里开始
 
@@ -30,9 +46,9 @@
 | [admin-web](apps/admin-web/README.md) 与 [admin-api](services/admin-api/README.md) | 一套管理入口和一个管理 API | 限制在受控网络，独立工号与角色权限 |
 | PostgreSQL、Redis、S3 兼容对象存储 | 所有节点共享同一个业务环境 | 分别保存业务事实、会话与消息、图片对象 |
 
-目标主机是运行 systemd 的 Ubuntu 22.04 / 24.04、Debian 12 / 13、Rocky Linux 9 或 AlmaLinux 9，架构为 x86_64。部署规划使用主机原生服务。应用节点数量和模型上游的主备节点是两个独立配置。
+目标主机是运行 systemd 的 Ubuntu 22.04 / 24.04、Debian 12 / 13、Rocky Linux 9 或 AlmaLinux 9，架构为 x86_64。安装器使用主机原生服务。应用节点数量和模型上游的主备节点是两个独立配置。
 
-## 在干净工作区构建
+## 开发者手动构建（安装用户可跳过）
 
 准备 Git、JDK 21、Maven 3.9、Node.js 24、pnpm 10.15.0 和 Python 3.9 以上版本。以下命令只构建代码。
 

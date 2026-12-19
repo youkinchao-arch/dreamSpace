@@ -1,47 +1,162 @@
-# Linux 主机部署准备
+# Linux 主机一键安装
 
-[返回首页](../../README.md) · [配置模板](../../.env.example) · [上线及恢复](runbook.md)
+[首页](../../README.md) · [管理员首次设置](../guide/admin.md) · [运行和恢复](runbook.md)
 
-> 当前是源码基线，供审核、隔离构建和部署准备。自动安装、迁移账本和多 Worker 恢复需以后续安装版本为准。本页列出生产环境应具备的条件，不能作为已完成生产上线的记录。
+## 第一次安装
 
-## 选择拓扑
+先备好 **PostgreSQL 15+ 专用空库、独立 Redis 及 S3 兼容私有桶**。在安装了 Git 的 Linux 主机上，用可执行 sudo 的账号粘贴下面这一行。若已是 root，去掉 `sudo`。
 
-| 环境 | 主机安排 | 故障域 |
+```bash
+git clone --depth 1 --branch main https://github.com/youkinchao-arch/dreamSpace.git && cd dreamSpace && sudo ./install.sh
+```
+
+**在哪里填写？就在执行这条命令的终端。** 首次安装会依次询问下表中的信息。密码和密钥输入时不会显示字符，输入完成后按回车。只需要设置一次管理员初始密码，内部密钥、队列和节点标识由程序生成。
+
+| 终端提示 | 填写示例与说明 | 安装后对应的配置键 |
 | --- | --- | --- |
-| 单机 | 用户站点和 API、管理站点和 API、Worker 共用一台主机，数据服务独立提供 | 主机停机时全站不可用 |
-| 分离部署目标 | 一台管理机，多台用户服务主机，独立 Worker 主机池，所有节点访问同一组依赖 | 管理机仍是单点。用户入口需独立的健康分流能力 |
+| 1/3 PostgreSQL | `db.example.com:5432/dreamspace`，最后一段是已创建的数据库名。再分别填写数据库用户名和密码 | `DATABASE_URL`、`DATABASE_USERNAME`、`DATABASE_PASSWORD` |
+| 2/3 Redis | 填 `cache.example.com:6379` 后单独输入密码。也可直接粘贴完整连接串，如 `rediss://cache.example.com:6380/0`。完整串需要自带认证，保留字符用百分号编码 | `REDIS_URL` |
+| 3/3 对象存储 | 例如 `https://s3.example.com`，只填服务端点。另填桶名、Access Key、Secret Key、Region 和寻址方式 | `OBJECT_STORAGE_ENDPOINT`、`OBJECT_STORAGE_BUCKET`、`OBJECT_STORAGE_ACCESS_KEY`、`OBJECT_STORAGE_SECRET_KEY`、`OBJECT_STORAGE_REGION`、`OBJECT_STORAGE_PATH_STYLE` |
+| 管理员初始密码 | 工号默认 `admin`。现场设置并再次输入，至少 12 个字符且最多 72 个 UTF-8 字节 | `ADMIN_EMPLOYEE_NO`、`ADMIN_PASSWORD` |
 
-计划覆盖 Ubuntu 22.04、24.04，Debian 12、13，Rocky Linux 9 和 AlmaLinux 9，均为 x86_64、systemd 原生服务。预留应用运行内存、图片峰值处理空间、日志及两版制品空间。按压测结果确定并发和扩容容量。统一时间同步、DNS 和证书信任链。
+连接参数保存在**目标主机的 `/etc/dreamspace/settings.env`**。首次安装无需编辑仓库里的任何文件，也不用去管理台填写这三项连接信息。代码仓库中的 [`.env.example`](../../.env.example) 只有示例，脚本不会自动加载它。请勿把真实配置、密钥、数据库备份或业务图片提交到 GitHub。
 
-## 准备四组输入
+安装器自动下载并校验构建工具，以独立账号构建，检查依赖、生成密钥、执行数据库迁移、启动 systemd 服务、验证页面和接口。看到“造梦空间已就绪”后即可访问。首次下载耗时取决于主机网络。若已克隆过仓库，进入 `dreamSpace` 后只运行 `sudo ./install.sh` 即可，不需要重新克隆。
 
-| 依赖 | 需要准备 | 核验 |
+### 打开两个页面
+
+- **用户端**默认访问 `http://主机地址/`。首次验证请使用内网，或在自己电脑执行 `ssh -N -L 8080:127.0.0.1:80 登录用户@主机地址`，再打开 `http://127.0.0.1:8080/`。
+- **管理端**默认仅监听服务器回环地址。在自己电脑执行下方命令，把 `登录用户@主机地址` 替换成平常 SSH 登录所用地址。保持终端打开，在浏览器打开 `http://127.0.0.1:9080/`，使用 `admin` 和刚设置的密码登录。不要向公网开放 9080。
+
+```bash
+ssh -N -L 9080:127.0.0.1:9080 登录用户@主机地址
+```
+
+管理端与用户端账号独立。新库没有用户作品，灵感页可能为空。可先在“用户管理”中创建普通用户。邮件注册、真实图片生成和收款分别需要在“系统设置”与“模型配置”中配置相应服务，参见[管理员指南](../guide/admin.md)。安装不会发送邮件、创建支付订单或调用付费模型。
+
+## 修改连接信息
+
+在目标 Linux 主机执行。`sudoedit` 打开的是含敏感信息的文件，请在可信终端操作。保存后从仓库根目录运行后两条命令。
+
+```bash
+sudoedit /etc/dreamspace/settings.env
+sudo ./install.sh apply
+sudo ./install.sh status
+```
+
+- 修改数据库连接用完整的 `jdbc:postgresql://db.example.com:5432/dreamspace?sslmode=verify-full`。用户名和密码分别填写，避免明文进入 URL。使用受信任的证书链，私有 CA 需为检查进程与运行服务提供可读的 CA 证书文件。
+- Redis 文件值写完整 `redis://` 或 `rediss://` URL。带认证时格式为 `协议://用户名:经百分号编码的密码@主机:端口/库号`。仅有密码时用户名留空、冒号保留。TLS 使用 `rediss://`。多机部署时不要填各机各自的 localhost。
+- 存储后端默认 `s3-compatible`，区域按桶所在区域填写，默认 `us-east-1`。`true` 表示 `端点/桶名/对象键`，`false` 表示以桶名为子域名。不要把桶名再加到 Endpoint。需授予本桶对象上传、检查、读取和删除权限。安装和 apply 以随机名称在 `dreamspace-install/` 写入短测试内容，回读后只清理本次测试对象。启用版本保留时按存储策略管理探测对象的历史版本。
+- 配置文件用 UTF-8，每行 `KEY=value`，值直接填写，不加引号，不写 `export`，不用 `source` 执行。不能有换行、首尾空白、控制字符、`${` 或 `#{` 占位符。只支持模板列出的配置键。
+- `apply` 复用内部密钥和原程序，先验证再重启，单机有短暂中断。先备份再改，修改连接不会自动迁移数据库、缓存、桶数据或历史密文。改动共享配置要在所有节点协调执行。首装尚未完成时直接修改文件，再运行 `sudo ./install.sh`。
+
+### 可选的文件安装
+
+批量交付可从模板准备一份文件放在仓库以外。此方式与首次交互填写二选一。
+
+```bash
+sudo install -m 600 .env.example /root/dreamspace.env
+sudoedit /root/dreamspace.env
+sudo ./install.sh --config /root/dreamspace.env
+```
+
+每台机器首次只导入一次。后续只编辑 `/etc/dreamspace/settings.env`。保管好导入文件及其备份。不要把密码放在命令参数或 shell 历史里。
+
+## 主机和依赖要求
+
+| 项目 | 条件 |
+| --- | --- |
+| 操作系统 | Ubuntu 22.04 / 24.04、Debian 12 / 13、Rocky Linux 9、AlmaLinux 9，x86_64，systemd 启动的物理机或云主机 |
+| 资源 | 同机试运行建议从 4 核、8 GiB 内存、20 GiB 可用磁盘开始。根据图片峰值、编译、日志、保留版本和压测结果扩容，建议值不代表容量保证 |
+| 基础命令 | Git、Bash 和 root 或 sudo。缺少 Git 时，Ubuntu / Debian 用 `sudo apt-get update && sudo apt-get install -y git`，Rocky / AlmaLinux 用 `sudo dnf install -y git` |
+| 数据库 | 专用 PostgreSQL 15+ UTF8 数据库，默认 schema 为 public。账号能在该库建表、索引、函数、触发器和 pgcrypto 扩展。托管数据库可由 DBA 预装 pgcrypto。限制账号与可访问来源，勿用全局超级用户 |
+| Redis | 独立 Redis 6.2+ 单写入口，可使用托管服务的主地址。需支持 Streams、消费组、XPENDING、XCLAIM、Lua、会话与 TTL。启用持久化、容量告警和不淘汰队列的策略。不要使用分片 Cluster 地址或只读副本 |
+| 存储 | S3 兼容私有桶和受限密钥，服务支持 SigV4。主机时间同步，TLS 证书有效。不要公开桶 |
+| 构建网络 | 可访问发行版软件源、GitHub 及其下载域名、Corretto、Maven Central、Node.js 和 npm registry。工具 URL 与摘要见 [build.py](../../deploy/build.py)，不需要 GitHub Release 产物或容器运行时 |
+
+推荐先安装到新建的专用主机。首次准备系统工具需系统包管理器可用。使用 [Linux 安装工作流](../../.github/workflows/host.yml) 可以在独立环境重做验证。实际云网络、托管数据库权限、桶策略、证书、流量承载及恢复时间需在自己的环境验收。
+
+### 网络入口
+
+| 监听地址 | 用途和访问范围 |
+| --- | --- |
+| `0.0.0.0:80` | 默认用户站点和 `/api/user/`。安装前限制云安全组来源。可用 `USER_BIND` 和 `USER_PORT` 指定本机 IPv4 和端口 |
+| `127.0.0.1:9080` | 管理站点和 `/api/admin/`。仅管理机，端口键为 `ADMIN_PORT` |
+| `127.0.0.1:8081/8082/8083` | 用户 API、管理 API、Worker 内部端口，不对外开放 |
+| 统一 HTTPS 域名 | 生产流量在可信负载均衡或反向代理终止 TLS。将用户站点的 `USER_PUBLIC_URL` 设为同一个 `https://实际域名`，只允许入口访问后端。保留 Host，限制上传 50 MiB 以内，仅按健康状态分流，禁止自动重试写请求 |
+
+各入口同源转发，各自拒绝另一端 API 和 `/actuator/*`。负载均衡对用户入口使用 `GET /healthz`，健康时返回 200 和 `ok`。HTTPS 域名用于转发头及用户支付返回地址。使用前核对渠道配置、可信来源和回调地址。安装器不会自动开放防火墙、配置域名、签发证书或接管其他网站。8081 至 8083 只需在相应角色主机的本地可用。
+
+## 多节点
+
+默认一台主机即包含全部组件。流量或队列增加时再加节点，数据库、Redis、桶和业务凭据加密密钥必须共用。**同一业务环境只初始化一台管理机**。
+
+| 角色 | 安装方式 | 启动内容 |
 | --- | --- | --- |
-| PostgreSQL 15+ | JDBC 地址、专用数据库、用户名、密码 | 首次使用专用空库，迁移角色可建表、索引和 pgcrypto。托管环境可由 DBA 预装扩展。运行期按最小权限授权 |
-| Redis | 独立 Redis 服务 URL，含必要的认证和库号 | 支持 Streams、消费组、Lua 和失效时间，启用持久化、容量及备份告警，避免淘汰队列和会话 |
-| 私有 S3 兼容对象存储 | 端点、桶、访问密钥对、区域、寻址方式 | 桶已存在，具备受限的对象读、写和删除权限。验证所有应用节点的解析、TLS、时钟和实际读写 |
-| 初始管理员 | 工号和强密码 | 用单独保管渠道交付，禁止历史演示密码、命令行明文、截图或提交实值 |
+| `all` | 默认首装 | 单套管理端、用户站点、两套 API 和 Worker |
+| `admin` | 希望完全分离时首台改为 `sudo ./install.sh --role admin` | 仅管理站点和 admin-api，也是唯一迁移执行者 |
+| `server` | 加入现有环境，默认加入角色 | 用户站点、user-api 和 generation-worker |
+| `user` | 单独扩容用户流量 | 用户站点和 user-api |
+| `worker` | 单独扩容生成能力 | 仅 generation-worker，不开网页端口 |
 
-模板采用每行一个 `KEY=value`。在仓库之外保存，权限设为 `0600`。Redis URL 中的保留字符需百分号编码。JDBC URL 不携带用户名或密码。生产推荐数据库校验证书和主机名、Redis 采用 TLS、对象存储使用 HTTPS。不得将模板直接当作 shell 脚本执行。
+**第一步，在已安装的管理机仓库导出一次。**
 
-同一环境需要统一的凭据加密密钥。新节点独立生成不匹配的密钥会导致已有密文无法读取。管理员初始密码和管理签名配置仅应由管理面持有。把环境间的数据库、队列、存储桶和密钥隔离。
+```bash
+sudo ./install.sh export --output /root/dreamspace.join
+git rev-parse HEAD
+```
 
-## 网络矩阵
+记录正在运行的提交，可用 `sudo ./install.sh status` 核对。通过加密通道把导出文件送到目标主机的 `/root/dreamspace.join`，由 root 持有且权限 `0600`。该文件含共享依赖凭据和业务解密密钥，禁止上传至仓库、公开链接或聊天。它不含管理员密码、管理签名密钥和原机节点标识。若使用普通 SSH 账号，先在仅该用户可访问的位置接收，再以 `sudo install -m 600` 放到目标位置，按安全流程处理传输副本。
 
-| 流向 | 端口或接口 | 限制 |
-| --- | --- | --- |
-| 浏览器 → 用户入口 | HTTPS 443 | 用户站点和 `/api/user/`，包含支付渠道所需的回调路径 |
-| 运营人员 → 管理入口 | 受控 HTTPS | VPN 或受限网络，管理站点和 `/api/admin/` |
-| 本机入口 → Java 进程 | 8081 用户、8082 管理 | 同源反向代理，重建可信转发头，禁止任意外部转发头注入 |
-| 健康检查 → Worker | 本机 8083 | 仅内部健康和指标，不对外开放 |
-| 应用 → 数据服务 | PostgreSQL 常见 5432、Redis 常见 6379、对象存储 HTTPS | 仅允许授权应用来源，按实际端口配置 |
-| 应用 → 外部渠道 | 配置的模型、邮件与支付端点 | 仅开放必要出口。校验对端身份，不在日志中保留密钥 |
+**第二步，在新主机克隆同一提交，选择需要的角色。** 下方按同时扩容用户和 Worker 演示。单独扩容把 `server` 改成 `user` 或 `worker`。
 
-前端开发端口 5173 和 5174 不对外发布。反代要允许合规参考图及 multipart 开销，应用请求体上限为 50 MB。禁止对写请求做自动重试。入口不转发 Actuator、Worker、内部配置、备份和部署目录。多台用户节点的回调地址使用统一公开域名。
+```bash
+git clone --branch main https://github.com/youkinchao-arch/dreamSpace.git
+cd dreamSpace
+git checkout --detach 管理机正在运行的完整提交号
+sudo ./install.sh --role server --join /root/dreamspace.join
+sudo ./install.sh status
+```
 
-## 生产准入
+新节点自动生成独立身份，只校验已有数据库版本。不要把首机的 `identity.env` 或整个已安装系统盘克隆成多个在线节点。导出后若更改过连接地址，重新导出一份新文件。管理机迁移需要先隔离原机、恢复原身份及配置，避免两个管理端同时工作。
 
-1. 固定提交、依赖与制品摘要。完成[构建和测试](../../CONTRIBUTING.md)。配置环境变量形状检查不替代生产 profile 实际启动。
-2. 首次初始化和升级分开。存量数据库先备份并在隔离库恢复，核对已有迁移记录。未知版本、文件哈希漂移或已有表但无可验证历史时停止。
-3. 在隔离主机演练首装、复跑、异常中断、故障恢复和上一版回退。分别核验服务启动、依赖可用、权限隔离、跨节点会话、队列接管和账务一致性。
-4. 接入 HTTPS、访问控制、指标告警、日志保留和异地备份。按[管理员指南](../guide/admin.md)配置业务。确认业务验收后才向正式流量开放。
+**第三步，确认分流。** 用户入口加到负载均衡，检查每台 `/healthz`。验证在 A 登录的测试用户能在 B 查询会话、B 退出后 A 失效。Worker 通过共享消费组自动协作，无需注册到 HTTP 入口。观察各自的消费心跳、待确认消息、数据库任务、审核和账务。扩机器不改变模型主备、平台并发、预占和结算规则。
+
+### 配置和版本放在哪里
+
+| 主机路径 | 用途 |
+| --- | --- |
+| `/etc/dreamspace/settings.env` | 日常编辑的连接信息、管理机的初始工号密码、可选网站设置。root 0600 |
+| `/etc/dreamspace/identity.env` | 仅系统管理人员保管的节点身份、环境 ID、共享解密密钥及管理机签名配置。不可随意重建，遗失可能导致历史密文无法读取 |
+| `/etc/dreamspace/versions/`、`state.conf` | 各版本的受保护配置、systemd 服务文件、当前和上一版指针。不要直接编辑。备份时与身份配置一起加密保管 |
+| `/opt/dreamspace/releases/` | 只读的程序、静态页面、SQL、主机组件和文件校验清单。运行时独立于克隆目录 |
+| `/opt/dreamspace/tools/`、`/var/cache/dreamspace/` | 独立版本的工具及低权限构建缓存 |
+| `/var/log/dreamspace-installer/`、systemd journal | 构建日志和服务日志。分享故障信息前先脱敏 |
+
+## 升级、回退和故障处理
+
+[值班手册](runbook.md)包含备份、停写、故障分析及恢复。只在排空流量与在途任务、核验备份可恢复并确认版本兼容后升级。以下适用于跟踪 main 的首机，固定提交的从机需另行检出目标提交。
+
+```bash
+git fetch origin main
+git merge --ff-only FETCH_HEAD
+sudo ./install.sh upgrade
+sudo ./install.sh status
+```
+
+- 同一台机器重复执行 `sudo ./install.sh` 会复用已有密钥、启动并检查原版本。更新 Git 后需显式升级，避免误换运行版本。
+- 初始化在 PostgreSQL 事务锁内执行，按整数版本和文件 SHA-256 核对全部迁移。历史 SQL 有漂移、无账本的存量库、环境或密钥不匹配、第二管理机、降级会被拒绝。首次探测仅接入准备好的依赖，已有系统迁移请先从备份恢复到独立环境评估。
+- 新增 SQL 时，只有管理机可在完成备份与兼容性评审后执行 `sudo ./install.sh upgrade --backup-confirmed`。数据库提交与进程切换是两个阶段。先升级管理机，再逐一升级摘流的用户节点和排空的 Worker。
+- 应用启动或检查失败时，程序会尝试恢复上一个通过检查的版本与配置。中断后重跑 `sudo ./install.sh` 可继续恢复。主动回退使用 `sudo ./install.sh rollback`。没有可用上一版或数据库与旧程序的迁移账本不同会停止，避免自动逆向 SQL。此时保持停写，按恢复方案决定修复或一致性恢复。
+- 安装器不会自动删除旧版本、历史配置和备份。留意磁盘空间及敏感文件保留期限，清理前核对当前版本、回退版本和审计要求。
+
+| 现象 | 先检查什么 |
+| --- | --- |
+| 端口被占用 | 用 `sudo ss -lntp` 核对监听进程。保留已有网站，修改 settings.env 的用户端口或选独立主机 |
+| 下载或构建失败 | 查看终端打印的日志路径，检查 HTTPS 出网、DNS、磁盘、内存与代理，恢复后重跑。不得关闭校验或使用未知镜像 |
+| Redis、数据库或存储未通过 | 核对 settings.env、网络白名单、证书、密码编码、桶区域及寻址方式。SQLSTATE 可辅助 DBA 排查，勿通过删表或清 Redis 解决 |
+| 站点无法访问 | 先在服务器检查 `sudo ./install.sh status` 和 `curl -fsS http://127.0.0.1/healthz`，再检查前置入口、防火墙和安全组。管理端走 SSH 隧道 |
+| 服务未就绪 | 执行 `sudo journalctl -u dreamspace-user-api -n 100 --no-pager`。其他服务名为 `dreamspace-admin-api`、`dreamspace-generation-worker`、`dreamspace-gateway` |
+| 管理台发布预检仍提示开发配置或未发现 Flyway 账本 | 该页面按原开发目录及 Flyway / Liquibase 口径检查。主机部署的实际启动入口为 systemd，迁移由安装账本与 `sudo ./install.sh status` 核验，单独复核回退与备份 |
+
+[回到首页](../../README.md) · [技术架构](../architecture/system-architecture.md) · [功能架构](../architecture/functional-architecture.md)

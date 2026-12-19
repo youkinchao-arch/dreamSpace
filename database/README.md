@@ -2,6 +2,17 @@
 
 要求 PostgreSQL 15+、UTF-8 和 pgcrypto。仅 [migrations](migrations) 是执行目录。按整数版本号升序执行 46 个文件，最高 V49。保留版本间隔及 V20 和 V23 的幂等重复列语句。[历史目录](legacy-migrations/README.md) 中的 SQL 不参加迁移。V15 含显式事务边界。
 
+## 主机安装
+
+新主机由[一键安装器](../docs/operations/deployment.md)自动建表，无需手工运行 SQL。版本化 SQL 之外，安装器另建两个运维表，均不包含业务密钥明文。
+
+| 表 | 作用 |
+| --- | --- |
+| `dreamspace_schema_history` | 以整数版本为主键，保存文件名、完整 SHA-256 和执行时间。必须与交付清单的已执行前缀逐项一致 |
+| `dreamspace_deployment` | 单行登记环境 UUID、管理主机 UUID、共享解密密钥指纹和安装时间，防止误连或重复初始化 |
+
+同一连接上的事务级 advisory lock 串行化迁移。初次执行与登记在同一事务提交，V15 仅在内存去掉已知外层 BEGIN / COMMIT，校验仍使用原文件字节。其他节点只验证。升级需要保持历史 SQL 不变。没有该账本的现有数据库不能直接交给安装器接管。备份必须包含两个运维表，并另行加密保存主机身份文件和配置。
+
 ## 隔离测试库
 
 以下步骤只用于新建、可丢弃、没有业务数据和业务表的专用测试库。先设置 `PGHOST`、`PGPORT`、`PGUSER` 和 `PGDATABASE`，密码使用受保护的 libpq 凭据文件。确认连接目标，再在仓库根目录用 Bash 执行。

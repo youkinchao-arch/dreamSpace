@@ -1,0 +1,217 @@
+from __future__ import annotations
+
+import contextlib
+import io
+import os
+from pathlib import Path
+import secrets
+import socket
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import build
+import gateway
+import install
+import settings
+import system
+
+
+def inputs():
+    return {"DATABASE_URL": "127.0.0.1:55493/ds_ci", "DATABASE_USERNAME": "qa",
+                "DATABASE_PASSWORD": secrets.token_hex(16), "REDIS_URL": "redis://127.0.0.1:56393/0",
+                "OBJECT_STORAGE_ENDPOINT": "http://127.0.0.1:59092/", "OBJECT_STORAGE_BUCKET": "dreamspace-test",
+                "OBJECT_STORAGE_ACCESS_KEY": secrets.token_hex(16), "OBJECT_STORAGE_SECRET_KEY": secrets.token_hex(32),
+                "ADMIN_PASSWORD": secrets.token_hex(22)}
+
+
+class Configuration(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        self.file = self.folder / "settings.env"
+        self.source = inputs()
+        self.cfg = settings.validate(self.source, "all")
+        self.keys = settings.identity("all")
+
+    def test_plain_data_permissions_and_secrets(self):
+        self.cfg["DATABASE_PASSWORD"] = 'abc= x#"; % $HOME $(touch should-not-run) \\!中'
+        settings.atomic(self.file, settings.lines(self.cfg))
+        self.assertEqual(self.file.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(settings.read(self.file, system.SETTINGS), self.cfg)
+        quoted = settings.systemd_lines(self.cfg)
+        self.assertIn('abc= x#\\"; % $HOME $(touch should-not-run) \\\\!中', quoted)
+        self.file.chmod(0o644)
+        with self.assertRaises(settings.Problem):
+            settings.read(self.file, system.SETTINGS)
+        sym = self.folder / 'symlink'
+        sym.symlink_to(self.file)
+        with self.assertRaises(OSError):
+            settings.read(sym, system.SETTINGS)
+        for bad in ["ADMIN_PASSWORD=one\nADMIN_PASSWORD=two", "JAVA_TOOL_OPTIONS=bad",
+                    "ADMIN_PASSWORD=${secret}", "export INVALID", "ADMIN_PASSWORD=with\0nul"]:
+            settings.atomic(self.file, bad)
+            with self.assertRaises(settings.Problem):
+                settings.read(self.file, system.SETTINGS)
+
+    def test_template_and_noninteractive_config_match(self):
+        template = settings.read(build.ROOT / ".env.example", system.SETTINGS, private=False)
+        self.assertEqual(set(self.cfg) - set(template), set())
+        with self.assertRaises(settings.Problem):
+            settings.validate(template, "all")
+        self.assertEqual(settings.validate({**template, **self.source}, "all"), self.cfg)
+
+    def test_interactive_requires_no_prebuilt_config(self):
+        plain = iter([self.source["DATABASE_URL"], "qa", self.source["OBJECT_STORAGE_ENDPOINT"],
+                      self.source["OBJECT_STORAGE_BUCKET"], "", ""])
+        password = self.source["ADMIN_PASSWORD"]
+        hidden = iter([self.source["DATABASE_PASSWORD"], "cache.internal:6379/2", "a@b/%:",
+                       self.source["OBJECT_STORAGE_ACCESS_KEY"], self.source["OBJECT_STORAGE_SECRET_KEY"],
+                       password, password])
+        output = io.StringIO()
+        with patch("sys.stdin.isatty", return_value=True), patch("sys.stderr.isatty", return_value=True), \
+                patch("builtins.input", side_effect=lambda _: next(plain)), \
+                patch("getpass.getpass", side_effect=lambda _: next(hidden)), contextlib.redirect_stdout(output):
+            cfg = settings.validate(settings.prompt(), "all")
+        self.assertEqual(cfg["REDIS_URL"], "redis://" + ":a%40b%2F%25%3A@cache.internal:6379/2")
+        self.assertEqual(cfg["ADMIN_EMPLOYEE_NO"], "admin")
+        self.assertEqual(cfg["DATABASE_URL"], "jdbc:postgresql://127.0.0.1:55493/ds_ci")
+        self.assertNotIn(password, output.getvalue())
+
+    def test_malformed_locations_or_extra_properties_are_rejected(self):
+        invalid = [
+            ("DATABASE_URL", "jdbc:postgresql://db:99999/db"),
+            ("DATABASE_URL", "db:5432/main?password=a"), ("DATABASE_URL", "db:5432/main?options=x"),
+            ("DATABASE_URL", "postgresql://user@db/main"), ("DATABASE_PASSWORD", " "),
+            ("REDIS_URL", "https://cache"), ("REDIS_URL", "redis://host/abc"), ("REDIS_URL", "redis://host/%"),
+            ("OBJECT_STORAGE_ENDPOINT", "https://bucket/path"), ("OBJECT_STORAGE_ENDPOINT", "http://host#x"),
+            ("OBJECT_STORAGE_REGION", "bad region"), ("OBJECT_STORAGE_PATH_STYLE", "yes"),
+            ("OBJECT_STORAGE_BUCKET", "a/b"), ("OBJECT_STORAGE_BACKEND", "local"),
+            ("ADMIN_PASSWORD", "short"), ("ADMIN_PASSWORD", "密" * 25),
+            ("ADMIN_PORT", "8081"), ("USER_PORT", "9080"), ("USER_BIND", "localhost"),
+            ("USER_PUBLIC_URL", "http://host"), ("USER_PUBLIC_URL", "https://host/other"),
+            ("LD_PRELOAD", "skip"),
+        ]
+        for key, value in invalid:
+            with self.subTest(key=key), self.assertRaises(settings.Problem):
+                settings.validate({**self.source, key: value}, "all")
+        self.assertEqual(settings.database_url("postgres://host/db"), "jdbc:postgresql://host/db")
+        self.assertEqual(settings.validate({**self.source, "DATABASE_URL":
+                         "jdbc:postgresql://host/db?sslmode=verify-full"}, "all")["ADMIN_PORT"], "9080")
+
+    def test_export_contains_no_admin_or_machine_secrets(self):
+        bundle = settings.join_data(self.cfg, self.keys)
+        self.assertTrue(set(settings.SHARED) <= set(bundle))
+        self.assertFalse(set(bundle) & set(settings.ADMIN + settings.LOCAL + ("ADMIN_SIGNING_KEY",)))
+        install.export_node(self.file, self.cfg, self.keys)
+        with self.assertRaises(FileExistsError):
+            install.export_node(self.file, self.cfg, self.keys)
+        self.assertEqual(settings.read(self.file, system.SETTINGS + settings.SHARED), bundle)
+        ids = set()
+        for role in ("server", "user", "worker"):
+            keys = settings.identity(role, {k: bundle[k] for k in settings.SHARED})
+            ids.add(keys["DS_NODE_ID"])
+            self.assertNotEqual(keys["DS_NODE_ID"], self.keys["DS_NODE_ID"])
+            self.assertEqual(keys["DS_CLUSTER_ID"], self.keys["DS_CLUSTER_ID"])
+            cfg = settings.validate({k: v for k, v in bundle.items() if k not in settings.SHARED}, role)
+            with self.assertRaises(settings.Problem):
+                settings.join_data(cfg, keys)
+            with self.assertRaises(settings.Problem):
+                settings.service_env("admin-api", cfg, keys)
+            for svc in settings.ROLES[role]:
+                values = settings.service_env(svc, cfg, keys)
+                text = settings.lines(values)
+                self.assertNotIn(self.cfg["ADMIN_PASSWORD"], text)
+                self.assertNotIn(self.keys["ADMIN_SIGNING_KEY"], text)
+                self.assertEqual(values["SPRING_PROFILES_ACTIVE"], "prod")
+                self.assertEqual(values["SERVER_ADDRESS"], "127.0.0.1")
+        self.assertEqual(len(ids), 3)
+        with self.assertRaises(settings.Problem):
+            settings.identity("admin", {k: bundle[k] for k in settings.SHARED})
+        with self.assertRaises(settings.Problem):
+            settings.identity("worker")
+        with self.assertRaises(settings.Problem):
+            settings.check_identity({**self.keys, "ADMIN_CREDENTIAL_ENCRYPTION_KEY": "bad"})
+
+    def test_reentry_reuses_node_keys_and_existing_password(self):
+        settings.atomic(self.file, settings.lines(self.cfg))
+        env = self.folder / "saved"
+        key = self.folder / "keys"
+        args = install.arguments(["--config", str(self.file)])
+        with patch.multiple(install, EDIT=env, IDENTITY=key, STATE=self.folder/"state", SWITCHING=self.folder/"switch"):
+            a = install.inputs(args)
+            settings.atomic(self.file, settings.lines(inputs()))
+            b = install.inputs(args)
+            self.assertEqual(a, b)
+            self.assertEqual(settings.read(env, system.SETTINGS), self.cfg)
+            with self.assertRaises(settings.Problem):
+                install.inputs(install.arguments(["--role", "worker"]))
+
+    def test_role_gateways_and_service_files(self):
+        for role in settings.ROLES:
+            site = gateway.gateway(self.cfg, role, Path("/opt/dreamspace/test"))
+            self.assertEqual("/api/admin/*" in site, role in ("admin", "all"))
+            self.assertEqual("/api/user/*" in site, role in ("user", "server", "all"))
+            self.assertNotIn("8083", site)
+            self.assertNotIn(self.cfg["ADMIN_PASSWORD"], site)
+            self.assertEqual(bool(site), role != "worker")
+            if role in ("all", "admin"):
+                self.assertIn(":9080 {\n  bind 127.0.0.1", site)
+        secure = gateway.gateway({**self.cfg, "USER_PUBLIC_URL": "https://gallery.example.com"},
+                                 "user", Path("/opt/dreamspace/test"))
+        self.assertIn("header_up X-Forwarded-Proto https", secure)
+        for service in settings.ROLES["all"]:
+            text = system.unit(service, "/opt", "java", environment=self.file)
+            self.assertIn("DynamicUser=yes", text)
+            self.assertIn("ProtectSystem=strict", text)
+            self.assertNotIn("CAP_NET_BIND_SERVICE", text)
+            self.assertNotIn(self.cfg["ADMIN_PASSWORD"], text)
+
+    def test_free_ports_detects_conflicts(self):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            sock.listen()
+            with patch.dict(system.PORTS, {"generation-worker": sock.getsockname()[1]}):
+                with self.assertRaisesRegex(settings.Problem, "无法监听"):
+                    system.free_ports(self.cfg, "worker")
+
+    def test_distributions_and_tool_digests(self):
+        for name, (version, url, digest) in build.DOWNLOADS.items():
+            self.assertTrue(url.startswith("https://"))
+            self.assertRegex(digest, r"^(?:[0-9a-f]{64}|[0-9a-f]{128})$")
+        with tempfile.TemporaryDirectory() as temp:
+            with patch.object(build, "TOOLS", Path(temp)), \
+                    patch.object(subprocess, "run") as run:
+                def corrupt(*args, **kwargs):
+                    self.assertEqual(args[0][0], "curl")
+                    Path(args[0][-2]).write_bytes(b"corrupt")
+                run.side_effect = corrupt
+                with self.assertRaisesRegex(settings.Problem, "摘要"):
+                    build.provision("pnpm")
+                self.assertFalse(build.tool("pnpm").exists())
+
+    def test_failed_switch_restores_previous(self):
+        state = self.folder/"state"
+        switching = self.folder/"switching"
+        one, two = self.folder/"one", self.folder/"two"
+        with patch.multiple(system, STATE=state, SWITCHING=switching, VERSIONS=self.folder, EDIT=self.file,
+                            UNITS=self.folder), patch.object(system, "own_units"), patch.object(system, "systemctl"), \
+             patch.object(system, "host_check"), patch.object(system, "checked", return_value=(one,self.cfg)), \
+             patch.object(system, "start_version", side_effect=[self.cfg, settings.Problem("fail"), self.cfg]) as start:
+            system.activate(one, self.keys)
+            with self.assertRaisesRegex(settings.Problem, "fail"):
+                system.activate(two, self.keys)
+            self.assertEqual(system.state(), (one, None))
+            self.assertEqual(start.call_args.args[0], one)
+            self.assertFalse(switching.exists())
+            self.assertEqual(settings.read(self.file, system.SETTINGS), self.cfg)
+
+    def test_invalid_actions_and_flags(self):
+        for argv in [["export"], ["status", "--config", "/a"], ["apply", "--backup-confirmed"],
+                     ["--join", "/b", "--config", "/a"], ["status", "--role", "all"]]:
+            with self.assertRaises(settings.Problem):
+                install.arguments(argv)

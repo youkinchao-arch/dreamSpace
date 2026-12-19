@@ -3,7 +3,7 @@
 ## 源码和部署边界
 
 - `check-source.py` 检查 Git 索引内的文件、素材哈希和文档链接。只传 `--candidates` 会输出以 NUL 分隔的候选路径，不能代替内容检查。
-- [构建与测试](../CONTRIBUTING.md) 适用于新克隆。生产部署准备见[主机说明](../docs/operations/deployment.md)。
+- [构建与测试](../CONTRIBUTING.md) 适用于新克隆。Linux 新主机从仓库根目录运行 [`sudo ./install.sh`](../install.sh)，在终端填写连接信息，后续编辑 `/etc/dreamspace/settings.env`。详见[主机部署](../docs/operations/deployment.md)。
 - 以下本地启动器依赖原工作站的 macOS 运行目录。该目录包含本机运行状态，不在 Git 中。新主机勿以此初始化服务。
 
 ## 原工作站启动与开发环境检查
@@ -34,7 +34,7 @@ node .runtime/local-services.mjs check
 
 ## 发布证据与配置
 
-- `check-production-config.sh`：只读检查生产环境变量形状和开发默认值。
+- `check-production-config.sh`：为手工开发环境检查整组生产变量形状。Linux 分角色配置由 `sudo ./install.sh status` 和安装检查核验，不要合并或分发管理员密钥。
 - `create-release-manifest.py`：为 JAR 和前端 `dist` 生成 SHA-256 发布清单。
 - `create-migration-manifest.py`：为版本化 SQL 生成 SHA-256 迁移清单。
 

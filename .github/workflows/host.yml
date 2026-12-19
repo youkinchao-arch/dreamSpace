@@ -1,0 +1,61 @@
+name: Linux host installation
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/host.yml'
+      - 'deploy/**'
+      - 'install.sh'
+      - 'services/**'
+      - 'apps/**'
+      - 'database/migrations/**'
+      - 'scripts/create-*-manifest.py'
+      - '*.xml'
+      - 'pnpm-lock.yaml'
+      - '.env.example'
+  workflow_dispatch:
+    inputs:
+      guests:
+        type: boolean
+        description: 'Also install on Ubuntu 22.04, Debian 12/13, Rocky 9 and AlmaLinux 9 VMs'
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(inputs.guests && '["native","ubuntu22","debian12","debian13","rocky9","alma9"]' || '["native"]') }}
+    name: Install / ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Prepare disposable host
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          packages=(postgresql postgresql-contrib redis-server)
+          if [[ $TARGET != native ]]; then
+            packages+=(qemu-system-x86 qemu-utils cloud-image-utils genisoimage acl)
+            echo "DS_GUEST=$TARGET" >> "$GITHUB_ENV"
+          fi
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends "${packages[@]}"
+      - name: Build on host, install and check
+        run: bash deploy/tests/host-smoke.sh
+      - name: Show non-sensitive deployment diagnostics
+        if: failure()
+        run: |
+          sudo find /var/log/dreamspace-installer -name 'build-*.log' -exec tail -40 {} \; || true
+          for role in admin-api user-api generation-worker gateway; do
+            sudo systemctl show "dreamspace-$role" -p ActiveState -p Result -p ExecMainStatus || true
+            sudo journalctl -u "dreamspace-$role" -n 60 --no-pager | grep -E 'Caused by:|Failed at step|Error starting|APPLICATION FAILED|failed to start|Permission denied|No such file|Error:|Exception in thread' | cut -c1-320 || true
+          done

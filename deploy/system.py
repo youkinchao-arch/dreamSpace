@@ -1,0 +1,301 @@
+"""systemd activation, host-local health checks and recovery to the last confirmed revision."""
+from __future__ import annotations
+
+import json
+from http.client import HTTPConnection, HTTPException
+import os
+from pathlib import Path
+import re
+import socket
+import subprocess
+import time
+import uuid
+
+from build import (BASE_ENV, BOOT, CHECKER, HOME, RELEASES, account, as_user, directory, jar_path,
+                   sha, verify_release)
+from gateway import gateway
+from settings import (ADMIN, DEFAULTS, DEPENDENCIES, PORTS, ROLES, Problem, atomic, common_env, lines,
+                      read, require, service_env, systemd_lines, validate)
+
+ETC = Path("/etc/dreamspace")
+VERSIONS = ETC / "versions"
+STATE = ETC / "state.conf"
+SWITCHING = ETC / "switching.conf"
+EDIT = ETC / "settings.env"
+IDENTITY = ETC / "identity.env"
+UNITS = Path("/etc/systemd/system")
+GATEWAYS = HOME / "gateways"
+MANAGED = "# Managed by Dream Space host installer\n"
+SETTINGS = DEPENDENCIES + ADMIN + tuple(DEFAULTS)
+
+
+def host_check(release, config, keys, mode):
+    meta = json.loads((release / "inventory.json").read_text())
+    service = ROLES[keys["DS_ROLE"]][0]
+    process = subprocess.run([meta["java"], "-Xmx192m", "-XX:ActiveProcessorCount=2",
+                              "-Dloader.path=" + str(release / "host.jar"),
+                              "-Dloader.main=com.dreamspace.host.HostCheck", "-cp",
+                              release / jar_path(service), BOOT, mode],
+                             env={**BASE_ENV, **common_env(config, keys)}, cwd=release,
+                             **as_user(account(CHECKER)), timeout=600)
+    require(process.returncode == 0, f"主机依赖检查未通过（{mode}）")
+
+
+def unit(name, work, command, *, environment=None):
+    extra = ""
+    if environment:
+        extra = f"EnvironmentFile={environment}\n"
+    else:
+        extra = ("AmbientCapabilities=CAP_NET_BIND_SERVICE\nCapabilityBoundingSet=CAP_NET_BIND_SERVICE\n"
+                 "Environment=XDG_DATA_HOME=/var/lib/dreamspace-gateway/data\n"
+                 "Environment=XDG_CONFIG_HOME=/var/lib/dreamspace-gateway/config\n")
+    return MANAGED + f"""[Unit]
+Description=Dream Space {name}
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=exec
+User=ds-{name}
+DynamicUser=yes
+StateDirectory=dreamspace-{name}
+StateDirectoryMode=0700
+WorkingDirectory={work}
+{extra}ExecStart={command}
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=90
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+LimitNOFILE=65536
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
+def unit_name(name):
+    return f"dreamspace-{name}.service"
+
+
+def services(role):
+    names = list(ROLES[role])
+    if role != "worker":
+        names.append("gateway")
+    return [unit_name(name) for name in names]
+
+
+def gateway_path(version):
+    return GATEWAYS / (version.name + ".conf")
+
+
+def prepare(release, config, keys):
+    meta = verify_release(release)
+    role = keys["DS_ROLE"]
+    require(role == meta["role"], "构建版本角色与主机不一致")
+    directory(VERSIONS, 0o700)
+    directory(GATEWAYS)
+    version = VERSIONS / uuid.uuid4().hex
+    directory(version, 0o700)
+    atomic(version / "settings.env", lines(config))
+    for app in ROLES[role]:
+        env = version / (app + ".env")
+        atomic(env, systemd_lines(service_env(app, config, keys)))
+        heap = 768 if app == "generation-worker" else 512
+        command = (f'{meta["java"]} -Xms64m -Xmx{heap}m -XX:ActiveProcessorCount=2 '
+                   f'-Dloader.path={release}/host.jar -cp {release / jar_path(app)} {BOOT}')
+        atomic(version / unit_name(app), unit(app, release, command, environment=env))
+    site = gateway(config, role, release)
+    files = {}
+    if site:
+        path = gateway_path(version)
+        atomic(path, site, 0o644)
+        binary = meta["gateway"]
+        subprocess.run([binary, "fmt", "--overwrite", path], check=True, env=BASE_ENV)
+        path.chmod(0o644)
+        subprocess.run([binary, "validate", "--config", path, "--adapter", "caddyfile"],
+                       cwd=release, env={**BASE_ENV, "HOME": "/tmp"}, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.PIPE, check=True, **as_user(account(CHECKER)))
+        files[str(path)] = sha(path)
+        command = f"{binary} run --config {path} --adapter caddyfile"
+        atomic(version / unit_name("gateway"), unit("gateway", release, command))
+    files.update({str(p): sha(p) for p in version.iterdir()})
+    files[str(release / "inventory.json")] = sha(release / "inventory.json")
+    atomic(version / "metadata", json.dumps({"release": release.name, "files": files}))
+    return version
+
+
+def checked(version, keys):
+    require(version.parent == VERSIONS and re.fullmatch("[0-9a-f]{32}", version.name)
+            and version.is_dir() and not version.is_symlink(), "配置版本目录异常")
+    meta = json.loads((version / "metadata").read_text())
+    for name, expected in meta["files"].items():
+        path = Path(name)
+        require(path.is_file() and not path.is_symlink() and sha(path) == expected,
+                f"版本文件校验失败 {path.name}")
+    release = RELEASES / meta["release"]
+    inventory = verify_release(release)
+    require(inventory["role"] == keys["DS_ROLE"], "版本与当前节点不匹配")
+    config = validate(read(version / "settings.env", SETTINGS), keys["DS_ROLE"])
+    return release, config
+
+
+def state():
+    if not STATE.exists():
+        return None, None
+    value = json.loads(STATE.read_text())
+    return VERSIONS / value["current"], (VERSIONS / value["previous"] if value["previous"] else None)
+
+
+def request(port, path, expected, marker="", host="127.0.0.1"):
+    conn = HTTPConnection(host, int(port), timeout=3)
+    try:
+        conn.request("GET", path)
+        reply = conn.getresponse()
+        body = reply.read(524288).decode("utf-8", errors="ignore")
+        return reply.status == expected and marker in body
+    except (OSError, HTTPException):
+        return False
+    finally:
+        conn.close()
+
+
+def ready(app, config):
+    port = PORTS[app]
+    if not (request(port, "/actuator/health", 200, '"status":"UP"')
+            and request(port, "/actuator/info", 200, '"service":"dream-space"')):
+        return False
+    if app == "generation-worker":
+        return True
+    side = app.removesuffix("-api")
+    peer = "admin" if side == "user" else "user"
+    port = config[side.upper() + "_PORT"]
+    host = config["USER_BIND"] if side == "user" and config["USER_BIND"] != "0.0.0.0" else "127.0.0.1"
+    marker = 'id="vue-root"' if side == "user" else 'id="app"'
+    return (request(port, "/", 200, marker, host) and request(port, "/healthz", 200, "ok", host)
+            and request(port, f"/api/{side}/auth/me", 401, "", host)
+            and request(port, f"/api/{peer}/auth/me", 404, "", host)
+            and request(port, "/actuator/health", 404, "", host))
+
+
+def systemctl(*args, check=True):
+    return subprocess.run(["systemctl", *args], env=BASE_ENV, check=check,
+                          timeout=180, stdout=subprocess.PIPE, text=True)
+
+
+def health(release, config, keys, wait=120):
+    role = keys["DS_ROLE"]
+    deadline = time.monotonic() + wait
+    todo = list(ROLES[role])
+    while True:
+        todo = [app for app in todo if not ready(app, config)]
+        if not todo or time.monotonic() >= deadline:
+            break
+        if any(systemctl("is-failed", "--quiet", service, check=False).returncode == 0
+               for service in services(role)):
+            break
+        time.sleep(2)
+    require(not todo, "未就绪 " + ", ".join(todo) + "。请用 journalctl -u dreamspace-服务名 排查")
+    for service in services(role):
+        require(systemctl("is-active", "--quiet", service, check=False).returncode == 0,
+                f"{service} 未运行")
+    if "generation-worker" in ROLES[role]:
+        host_check(release, config, keys, "worker")
+    print("已通过本机检查 " + "、".join(ROLES[role]) + ("、网关及访问隔离" if role != "worker" else ""))
+
+
+def free_ports(config, role):
+    ports = [("127.0.0.1", PORTS[app]) for app in ROLES[role]]
+    if "admin-api" in ROLES[role]:
+        ports.append(("127.0.0.1", int(config["ADMIN_PORT"])))
+    if "user-api" in ROLES[role]:
+        ports.append((config["USER_BIND"], int(config["USER_PORT"])))
+    for host, port in ports:
+        with socket.socket() as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                sock.bind((host, port))
+            except OSError:
+                raise Problem(f"无法监听 {host}:{port}。请检查端口占用、USER_BIND、USER_PORT 或 ADMIN_PORT。") from None
+
+
+def own_units(names):
+    for name in names:
+        target = UNITS / name
+        require(not target.is_symlink() and (not target.exists() or target.read_text().startswith(MANAGED)),
+                f"拒绝覆盖已有服务 {name}")
+        if not target.exists():
+            fragment = systemctl("show", "--property=FragmentPath", "--value", name, check=False).stdout.strip()
+            require(not fragment or fragment == str(target), f"主机已有其他同名服务 {name}")
+
+
+def start_version(version, keys):
+    release, config = checked(version, keys)
+    names = services(keys["DS_ROLE"])
+    for name in names:
+        atomic(UNITS / name, (version / name).read_text(), 0o644)
+    systemctl("daemon-reload")
+    systemctl("reset-failed", *names, check=False)
+    systemctl("start", *names)
+    health(release, config, keys)
+    systemctl("enable", "--quiet", *names)
+    return config
+
+
+def recover(keys):
+    """Rollback an interrupted activation. The state pointer changes only after checks pass."""
+    current, previous = state()
+    pending = json.loads(SWITCHING.read_text())
+    if current and pending["candidate"] == current.name:
+        _, cfg = checked(current, keys)
+        atomic(EDIT, lines(cfg))
+        SWITCHING.unlink()
+        return
+    names = services(keys["DS_ROLE"])
+    own_units(names)
+    print("中断或启动检查失败，正在恢复服务状态。未回退或清空数据库。", flush=True)
+    present = [name for name in names if (UNITS / name).exists()]
+    if present:
+        systemctl("stop", *present)
+    if current:
+        release, cfg = checked(current, keys)
+        host_check(release, cfg, keys, "verify")
+        start_version(current, keys)
+        atomic(EDIT, lines(cfg))
+        print("上一版服务与配置已恢复并通过检查。")
+    elif present:
+        systemctl("disable", "--quiet", *present, check=False)
+        for name in present:
+            (UNITS / name).unlink()
+        systemctl("daemon-reload")
+    SWITCHING.unlink()
+
+
+def activate(version, keys):
+    current, _ = state()
+    names = services(keys["DS_ROLE"])
+    own_units(names)
+    checked(version, keys)
+    atomic(SWITCHING, json.dumps({"candidate": version.name}))
+    try:
+        if current:
+            systemctl("stop", *names)
+        cfg = start_version(version, keys)
+        atomic(EDIT, lines(cfg))
+        atomic(STATE, json.dumps({"current": version.name, "previous": current.name if current else None}))
+        SWITCHING.unlink()
+    except (Exception, KeyboardInterrupt):
+        recover(keys)
+        raise
