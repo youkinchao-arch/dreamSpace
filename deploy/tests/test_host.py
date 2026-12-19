@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import build
 import gateway
 import install
+import maven
 import settings
 import system
 
@@ -209,6 +210,28 @@ class Configuration(unittest.TestCase):
             self.assertEqual(start.call_args.args[0], one)
             self.assertFalse(switching.exists())
             self.assertEqual(settings.read(self.file, system.SETTINGS), self.cfg)
+
+    def test_maven_fallback_requires_a_download_failure(self):
+        with patch.object(maven, "execute", return_value=(1, False)) as run:
+            self.assertEqual(maven.run(["verify"]), 1)
+            run.assert_called_once_with(["verify"])
+        with patch.object(maven, "execute", return_value=(0, True)) as run:
+            self.assertEqual(maven.run(["package"]), 0)
+            run.assert_called_once_with(["package"])
+
+        first = True
+        def command(args):
+            nonlocal first
+            if first:
+                first = False
+                return 1, True
+            self.assertEqual(args[0], "-s")
+            self.assertIn(maven.MIRROR, Path(args[1]).read_text())
+            self.assertEqual(args[-1], "verify")
+            return 0, False
+        with patch.object(maven, "execute", side_effect=command) as run:
+            self.assertEqual(maven.run(["verify"]), 0)
+            self.assertEqual(run.call_count, 2)
 
     def test_invalid_actions_and_flags(self):
         for argv in [["export"], ["status", "--config", "/a"], ["apply", "--backup-confirmed"],

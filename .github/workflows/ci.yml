@@ -73,7 +73,7 @@ jobs:
           export DS_REDIS_SERVER="$(command -v redis-server)"
           export DS_POSTGRES_TEST=true DS_REDIS_TEST=true
           unset DREAMSPACE_LIVE_REPLAY
-          mvn -B -ntp verify
+          python3 deploy/maven.py verify
           python3 scripts/create-release-manifest.py
       - name: Save checksums
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

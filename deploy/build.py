@@ -13,6 +13,7 @@ import tempfile
 import time
 import uuid
 
+from maven import CENTRAL, MIRROR
 from settings import ROLES, atomic, require
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -89,10 +90,20 @@ def provision(name):
     print(f"  下载并校验 {label}", flush=True)
     with tempfile.TemporaryDirectory(dir=TOOLS) as tmp:
         archive = Path(tmp) / "download.tgz"
-        subprocess.run(["curl", "-q", "-fsSL", "--proto", "=https", "--proto-redir", "=https",
-                        "--retry", "4", "--retry-all-errors", "--retry-delay", "3",
-                        "--max-time", "3600", "--connect-timeout", "20", "-o", archive, url],
-                       env=BASE_ENV, check=True)
+        urls = [url]
+        if url.startswith(CENTRAL):
+            urls.append(url.replace(CENTRAL, MIRROR, 1))
+        for candidate in urls:
+            try:
+                subprocess.run(["curl", "-q", "-fsSL", "--proto", "=https", "--proto-redir", "=https",
+                                "--retry", "3", "--retry-all-errors", "--retry-delay", "4",
+                                "--max-time", "3600", "--connect-timeout", "20", "-o", archive, candidate],
+                               env=BASE_ENV, check=True)
+                break
+            except subprocess.CalledProcessError:
+                if candidate == urls[-1]:
+                    raise
+                print("  Maven Central 暂不可达，改用 Google 公共镜像校验同一工具包。", flush=True)
         require(sha(archive, len(expected)) == expected, f"{label} 文件摘要不匹配，未解包")
         extracted = Path(tmp) / "files"
         extracted.mkdir()
@@ -149,7 +160,7 @@ def compile_tree(work, build_user, role, log):
     control = "admin-api" in ROLES[role]
     applications = list(ROLES["all"] if control else ROLES[role])
     print("  正在构建 Java 服务…", flush=True)
-    run("mvn", "-B", "-ntp", "-DskipTests", "-pl", ",".join("services/" + app for app in applications),
+    run("python3", "deploy/maven.py", "-DskipTests", "-pl", ",".join("services/" + app for app in applications),
         "-am", "package")
     if role != "worker":
         print("  正在安装锁定依赖并构建站点…", flush=True)

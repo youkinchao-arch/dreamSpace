@@ -72,7 +72,7 @@ sudo ./install.sh --config /root/dreamspace.env
 | 数据库 | 专用 PostgreSQL 15+ UTF8 数据库，默认 schema 为 public。账号能在该库建表、索引、函数、触发器和 pgcrypto 扩展。托管数据库可由 DBA 预装 pgcrypto。限制账号与可访问来源，勿用全局超级用户 |
 | Redis | 独立 Redis 6.2+ 单写入口，可使用托管服务的主地址。需支持 Streams、消费组、XPENDING、XCLAIM、Lua、会话与 TTL。启用持久化、容量告警和不淘汰队列的策略。不要使用分片 Cluster 地址或只读副本 |
 | 存储 | S3 兼容私有桶和受限密钥，服务支持 SigV4。主机时间同步，TLS 证书有效。不要公开桶 |
-| 构建网络 | 可访问发行版软件源、GitHub 及其下载域名、Corretto、Maven Central、Node.js 和 npm registry。工具 URL 与摘要见 [build.py](../../deploy/build.py)，不需要 GitHub Release 产物或容器运行时 |
+| 构建网络 | 可访问发行版软件源、GitHub 及其下载域名、Corretto、Maven Central、Node.js 和 npm registry。Maven 下载失败时自动换到 Google 公共镜像重试一次。工具 URL 与摘要见 [build.py](../../deploy/build.py)，不需要 GitHub Release 产物或容器运行时 |
 
 推荐先安装到新建的专用主机。首次准备系统工具需系统包管理器可用。使用 [Linux 安装工作流](../../.github/workflows/host.yml) 可以在独立环境重做验证。实际云网络、托管数据库权限、桶策略、证书、流量承载及恢复时间需在自己的环境验收。
 
