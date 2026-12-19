@@ -4,23 +4,28 @@ set -euo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]
 [[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && -f "$RUNNER_TEMP/settings.env" ]]
 umask 077
-role=all
-manifest=CHECKSUM
 case "$DS_GUEST" in
+  ubuntu22-server) role=server ;;
+  debian13-user) role=user ;;
+  rocky9-worker) role=worker ;;
+  ubuntu22|debian12|debian13|rocky9|alma9) role=all ;;
+  *) exit 2 ;;
+esac
+platform="${DS_GUEST%%-*}"
+manifest=CHECKSUM
+case "$platform" in
   ubuntu22)
     base=https://cloud-images.ubuntu.com/jammy/current
     manifest=SHA256SUMS
-    image=jammy-server-cloudimg-amd64.img
-    role=server ;;
+    image=jammy-server-cloudimg-amd64.img ;;
   debian12|debian13)
-    if [[ "$DS_GUEST" == debian12 ]]; then suite=bookworm; else suite=trixie; role=user; fi
+    if [[ "$platform" == debian12 ]]; then suite=bookworm; else suite=trixie; fi
     base="https://cloud.debian.org/images/cloud/$suite/latest"
     manifest=SHA512SUMS
-    image="debian-${DS_GUEST#debian}-genericcloud-amd64.qcow2" ;;
+    image="debian-${platform#debian}-genericcloud-amd64.qcow2" ;;
   rocky9)
     base=https://download.rockylinux.org/pub/rocky/9/images/x86_64
-    image=Rocky-9-GenericCloud-Base.latest.x86_64.qcow2
-    role=worker ;;
+    image=Rocky-9-GenericCloud-Base.latest.x86_64.qcow2 ;;
   alma9)
     base=https://repo.almalinux.org/almalinux/9/cloud/x86_64/images
     image=AlmaLinux-9-GenericCloud-latest.x86_64.qcow2 ;;
@@ -134,9 +139,11 @@ if ! guest "($entry $options) && cd dreamSpace && test \"\$(git rev-parse HEAD)\
   exit 1
 fi
 test "$(psql -XAtc 'select count(*) from dreamspace_schema_history')" = 46
+test "$(psql -XAtc 'select count(*) from generation_tasks')" = 0
+test "$(psql -XAtc 'select count(*) from credit_transactions')" = 0
 guest 'systemctl list-units "dreamspace-*.service" --no-pager --plain'
 if [[ "$role" != all ]]; then
-  guest 'test ! -e /etc/systemd/system/dreamspace-admin-api.service && test ! -e /etc/dreamspace/versions/*/admin-api.env'
+  guest 'test ! -e /etc/systemd/system/dreamspace-admin-api.service && sudo sh -c "test ! -e /etc/dreamspace/versions/*/admin-api.env"'
   sudo ./install.sh status
 fi
-printf 'PASS %s role %s\n' "$DS_GUEST" "$role"
+printf 'PASS %s role %s\n' "$platform" "$role"

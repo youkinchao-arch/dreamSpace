@@ -18,7 +18,7 @@ on:
     inputs:
       guests:
         type: boolean
-        description: 'Also install on Ubuntu 22.04, Debian 12/13, Rocky 9 and AlmaLinux 9 VMs'
+        description: 'Also test default installation on all five guest distributions and three separate node roles'
         default: true
 
 permissions:
@@ -32,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: ${{ fromJSON(inputs.guests && '["native","ubuntu22","debian12","debian13","rocky9","alma9"]' || '["native"]') }}
+        target: ${{ fromJSON(inputs.guests && '["native","ubuntu22","debian12","debian13","rocky9","alma9","ubuntu22-server","debian13-user","rocky9-worker"]' || '["native"]') }}
     name: Install / ${{ matrix.target }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6

@@ -129,11 +129,13 @@ def run(args):
                             "检测到配置修改，执行 sudo ./install.sh apply 以核验并应用")
                     if verify_release(old)["commit"] != revision():
                         print("当前源码与运行版本不同，保留运行版本。升级使用 sudo ./install.sh upgrade。")
-                    systemctl("start", *services(role))
                 for name in services(role):
-                    require((UNITS / name).read_bytes() == (current / name).read_bytes(),
+                    require(not (UNITS / name).is_symlink() and (UNITS / name).is_file()
+                            and (UNITS / name).read_bytes() == (current / name).read_bytes(),
                             f"服务文件发生变化 {name}，请核对")
                 host_check(old, saved, keys, "verify")
+                if args.action == "install":
+                    systemctl("start", *services(role))
                 health(old, saved, keys, wait=60 if args.action == "install" else 3)
                 if not EDIT.is_file() or EDIT.read_text() != lines(saved):
                     print("注意，settings.env 有未应用的更改。")

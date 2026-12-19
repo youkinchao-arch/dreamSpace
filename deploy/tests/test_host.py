@@ -211,6 +211,40 @@ class Configuration(unittest.TestCase):
             self.assertFalse(switching.exists())
             self.assertEqual(settings.read(self.file, system.SETTINGS), self.cfg)
 
+    def test_rerun_checks_units_and_database_before_start(self):
+        version = self.folder / "version"
+        version.mkdir()
+        name = system.services("all")[0]
+        (version / name).write_text("expected")
+        settings.atomic(self.file, settings.lines(self.cfg))
+        with patch.multiple(install, ETC=self.folder, LOG=self.folder, UNITS=self.folder, EDIT=self.file,
+                            SWITCHING=self.folder/"switch"), patch.object(install, "directory"), \
+             patch.object(install, "inputs", return_value=self.keys), \
+             patch.object(install, "state", return_value=(version, None)), \
+             patch.object(install, "checked", return_value=(version, self.cfg)), \
+             patch.object(install, "verify_release", return_value={"commit": "test"}), \
+             patch.object(install, "revision", return_value="test"), \
+             patch.object(install, "host_check", side_effect=settings.Problem("database drift")) as verify, \
+             patch.object(install, "systemctl") as start:
+            for change in ("missing", "changed", "symlink"):
+                target = self.folder / name
+                target.unlink(missing_ok=True)
+                if change == "changed":
+                    target.write_text("unexpected")
+                if change == "symlink":
+                    target.symlink_to(version / name)
+                with self.subTest(change=change), self.assertRaisesRegex(settings.Problem, "服务文件发生变化"):
+                    install.run(install.arguments([]))
+            verify.assert_not_called()
+            target.unlink()
+            for service in system.services("all"):
+                (version / service).write_text("expected")
+                (self.folder / service).write_text("expected")
+            with self.assertRaisesRegex(settings.Problem, "database drift"):
+                install.run(install.arguments([]))
+            verify.assert_called_once_with(version, self.cfg, self.keys, "verify")
+            start.assert_not_called()
+
     def test_maven_fallback_requires_a_download_failure(self):
         with patch.object(maven, "execute", return_value=(1, False)) as run:
             self.assertEqual(maven.run(["verify"]), 1)

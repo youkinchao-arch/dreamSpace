@@ -123,7 +123,8 @@ def prepare(release, config, keys):
         path = gateway_path(version)
         atomic(path, site, 0o644)
         binary = meta["gateway"]
-        subprocess.run([binary, "fmt", "--overwrite", path], check=True, env=BASE_ENV)
+        subprocess.run([binary, "fmt", "--overwrite", path], check=True,
+                       env={**BASE_ENV, "XDG_CONFIG_HOME": str(ETC)})
         path.chmod(0o644)
         subprocess.run([binary, "validate", "--config", path, "--adapter", "caddyfile"],
                        cwd=release, env={**BASE_ENV, "HOME": "/tmp"}, stdout=subprocess.DEVNULL,
@@ -247,7 +248,9 @@ def start_version(version, keys):
     for name in names:
         atomic(UNITS / name, (version / name).read_text(), 0o644)
     systemctl("daemon-reload")
-    systemctl("reset-failed", *names, check=False)
+    failed = [name for name in names if systemctl("is-failed", "--quiet", name, check=False).returncode == 0]
+    if failed:
+        systemctl("reset-failed", *failed)
     systemctl("start", *names)
     health(release, config, keys)
     systemctl("enable", "--quiet", *names)
