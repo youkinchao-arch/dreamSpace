@@ -4,10 +4,16 @@
 
 ## 第一次安装
 
-先备好 **PostgreSQL 15+ 专用空库、独立 Redis 及 S3 兼容私有桶**。在安装了 Git 的 Linux 主机上，用可执行 sudo 的账号粘贴下面这一行。若已是 root，去掉 `sudo`。
+先备好 **PostgreSQL 15+ 专用空库、独立 Redis 及 S3 兼容私有桶**。在 Linux 主机上，用可执行 sudo 的账号粘贴下面这一行。若已是 root，去掉 `sudo`。
 
 ```bash
 git clone --depth 1 --branch main https://github.com/youkinchao-arch/dreamSpace.git && cd dreamSpace && sudo ./install.sh
+```
+
+**主机没有 Git 时**，只需把 [install.sh](https://raw.githubusercontent.com/youkinchao-arch/dreamSpace/main/install.sh) 下载到主机上的空目录，执行 `sudo bash install.sh`。脚本自动安装 Git 并下载 main 到当前目录下的 `dreamSpace`。主机已有 curl 时也可以直接在空目录执行下面这一行。两种首装方式任选一种，安装后进入 `dreamSpace` 目录运行维护命令。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/youkinchao-arch/dreamSpace/main/install.sh -o install.sh && sudo bash install.sh
 ```
 
 **在哪里填写？就在执行这条命令的终端。** 首次安装会依次询问下表中的信息。密码和密钥输入时不会显示字符，输入完成后按回车。只需要设置一次管理员初始密码，内部密钥、队列和节点标识由程序生成。
@@ -68,7 +74,7 @@ sudo ./install.sh --config /root/dreamspace.env
 | --- | --- |
 | 操作系统 | Ubuntu 22.04 / 24.04、Debian 12 / 13、Rocky Linux 9、AlmaLinux 9，x86_64，systemd 启动的物理机或云主机 |
 | 资源 | 同机试运行建议从 4 核、8 GiB 内存、20 GiB 可用磁盘开始。根据图片峰值、编译、日志、保留版本和压测结果扩容，建议值不代表容量保证 |
-| 基础命令 | Git、Bash 和 root 或 sudo。缺少 Git 时，Ubuntu / Debian 用 `sudo apt-get update && sudo apt-get install -y git`，Rocky / AlmaLinux 用 `sudo dnf install -y git` |
+| 基础命令 | Bash 和 root 或 sudo。单独运行安装脚本时由脚本补齐 Git 和其他构建依赖 |
 | 数据库 | 专用 PostgreSQL 15+ UTF8 数据库，默认 schema 为 public。账号能在该库建表、索引、函数、触发器和 pgcrypto 扩展。托管数据库可由 DBA 预装 pgcrypto。限制账号与可访问来源，勿用全局超级用户 |
 | Redis | 独立 Redis 6.2+ 单写入口，可使用托管服务的主地址。需支持 Streams、消费组、XPENDING、XCLAIM、Lua、会话与 TTL。启用持久化、容量告警和不淘汰队列的策略。不要使用分片 Cluster 地址或只读副本 |
 | 存储 | S3 兼容私有桶和受限密钥，服务支持 SigV4。主机时间同步，TLS 证书有效。不要公开桶 |

@@ -4,11 +4,13 @@
 
 ## Linux 一键安装
 
-准备好一个 **PostgreSQL 15+ 专用空库、独立 Redis 和私有 S3 兼容存储桶**。在有 Git 的 x86_64 Linux 主机执行一行命令。已登录 root 时去掉 `sudo`。
+准备好 **PostgreSQL 15+ 专用空库、独立 Redis 和私有 S3 兼容存储桶**。在 x86_64 Linux 主机执行下面这一行。已登录 root 时去掉 `sudo`。
 
 ```bash
 git clone --depth 1 --branch main https://github.com/youkinchao-arch/dreamSpace.git && cd dreamSpace && sudo ./install.sh
 ```
+
+主机没有 Git 也可以装。把 [install.sh](https://raw.githubusercontent.com/youkinchao-arch/dreamSpace/main/install.sh) 单独下载到主机空目录，在那里执行 `sudo bash install.sh`，脚本会自动安装 Git 并拉取 main。
 
 **配置就在运行脚本的终端里填。** 按提示输入数据库地址与账号密码、Redis 连接信息、存储端点和桶的访问配置，再为管理工号 `admin` 设置初始密码。脚本会自动准备工具、构建、生成内部密钥、验证依赖、初始化空库并注册开机启动。无需自行安装 Java、Node.js 或 Docker。
 

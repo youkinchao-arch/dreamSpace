@@ -29,9 +29,6 @@ fail() { printf '安装已停止。%s\n' "$*" >&2; exit 1; }
   fail '请在支持的 x86_64 Linux 主机执行。本机开发启动仍用 scripts/start.sh。'
 [[ $EUID -eq 0 ]] || fail '请使用 sudo ./install.sh，或由 root 运行。'
 [[ -d /run/systemd/system ]] || fail '需要使用 systemd 的 Linux 主机。'
-[[ -f "$root/deploy/install.py" && -d "$root/.git" ]] ||
-  fail '请使用 git clone 获取完整的 main 源码，在工程根目录执行 ./install.sh。'
-
 # shellcheck disable=SC1091
 . /etc/os-release
 case "$ID:$VERSION_ID" in
@@ -39,7 +36,15 @@ case "$ID:$VERSION_ID" in
   rocky:9|rocky:9.*|almalinux:9|almalinux:9.*) family=dnf ;;
   *) fail '支持 Ubuntu 22.04/24.04、Debian 12/13、Rocky Linux 9 和 AlmaLinux 9。' ;;
 esac
-if [[ ! -f /etc/dreamspace/identity.env ]] || ! command -v python3 >/dev/null; then
+standalone=false
+if [[ ! -f "$root/deploy/install.py" || ! -d "$root/.git" ]]; then
+  [[ ! -e "$root/.git" && ! -e "$root/deploy" && ! -e "$root/services" ]] ||
+    fail '源码不完整。请用 Git 获取 main，或在空目录单独运行 install.sh。'
+  [[ ! -e dreamSpace && ! -L dreamSpace ]] ||
+    fail '当前目录已有 dreamSpace，未覆盖。若为已下载的工程，请执行 cd dreamSpace && sudo ./install.sh。'
+  standalone=true
+fi
+if [[ ! -f /etc/dreamspace/identity.env || "$standalone" == true ]] || ! command -v python3 >/dev/null; then
   printf '正在准备系统工具，保留现有数据库、Redis 和系统语言运行时。\n'
   if [[ "$family" == apt ]]; then
     export DEBIAN_FRONTEND=noninteractive
@@ -51,5 +56,17 @@ if [[ ! -f /etc/dreamspace/identity.env ]] || ! command -v python3 >/dev/null; t
     if ! command -v curl >/dev/null; then required+=(curl-minimal); fi
     dnf -y -q install "${required[@]}"
   fi
+fi
+if [[ "$standalone" == true ]]; then
+  printf '正在获取造梦空间 main 源码，安装后请进入 %s/dreamSpace 管理服务。\n' "$PWD"
+  caller=()
+  if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != root ]]; then
+    caller=(runuser -u "$SUDO_USER" --)
+  fi
+  "${caller[@]}" env -i PATH="$PATH" LANG="$LANG" GIT_TERMINAL_PROMPT=0 \
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c core.hooksPath=/dev/null \
+    clone --depth 1 --branch main https://github.com/youkinchao-arch/dreamSpace.git dreamSpace
+  root="$PWD/dreamSpace"
+  cd -- "$root"
 fi
 exec /usr/bin/python3 -I -B "$root/deploy/install.py" "$@"

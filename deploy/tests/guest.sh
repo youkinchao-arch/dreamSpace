@@ -69,12 +69,18 @@ qemu-system-x86_64 -accel kvm -cpu host -smp 2 -m 4608 -display none -monitor no
   -drive "file=$vm/$image,if=virtio,format=qcow2" -drive "file=$vm/seed.img,if=virtio,format=raw,readonly=on" \
   -netdev user,id=net0,hostfwd=tcp:127.0.0.1:2228-:22 -device virtio-net-pci,netdev=net0 &
 qemu=$!
-trap 'kill -TERM "$qemu" 2>/dev/null || true' EXIT
+ssh_args=(-o ConnectTimeout=5 -o BatchMode=yes -o StrictHostKeyChecking=accept-new
+  -o UserKnownHostsFile="$vm/known" -o ServerAliveInterval=25
+  -o IdentitiesOnly=yes -o ExitOnForwardFailure=yes -i "$vm/key" -p 2228)
+stop_vm() {
+  if [[ -S "$vm/services" ]]; then
+    ssh "${ssh_args[@]}" -S "$vm/services" -O exit dsci@127.0.0.1 || true
+  fi
+  kill -TERM "$qemu" 2>/dev/null || true
+}
+trap stop_vm EXIT
 guest() {
-  ssh -o ConnectTimeout=5 -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$vm/known" \
-    -o ServerAliveInterval=25 -o IdentitiesOnly=yes -o ExitOnForwardFailure=yes -i "$vm/key" -p 2228 \
-    -R 127.0.0.1:55493:127.0.0.1:55493 -R 127.0.0.1:56393:127.0.0.1:56393 \
-    -R 127.0.0.1:59092:127.0.0.1:59092 dsci@127.0.0.1 "$@"
+  ssh "${ssh_args[@]}" dsci@127.0.0.1 "$@"
 }
 for turn in {1..75}; do
   if guest true 2>/dev/null; then break; fi
@@ -85,8 +91,19 @@ if ! guest 'grep PRETTY_NAME /etc/os-release && sudo -n true'; then
   grep -Ei 'failed|error|cloud-init|kernel panic' "$vm/boot.log" | tail -20 || true
   exit 1
 fi
-guest 'set -eu
-  cloud-init status --wait || test "$?" = 2
+# Keep the tunnels independent of command sessions. PostgreSQL and Redis
+# connections held by systemd services outlive the installer and block ssh exit.
+ssh "${ssh_args[@]}" -fNM -S "$vm/services" \
+  -R 127.0.0.1:55493:127.0.0.1:55493 -R 127.0.0.1:56393:127.0.0.1:56393 \
+  -R 127.0.0.1:59092:127.0.0.1:59092 dsci@127.0.0.1
+guest 'cloud-init status --wait || test "$?" = 2'
+entry='cd dreamSpace && sudo ./install.sh'
+if [[ "$role" == all ]]; then
+  # Start with just the downloaded script, including on images without Git.
+  guest 'cat > install.sh' < install.sh
+  entry='sudo bash install.sh'
+else
+  guest 'set -eu
   if command -v apt-get >/dev/null; then
     sudo apt-get update -qq
     sudo env DEBIAN_FRONTEND=noninteractive apt-get -y -qq install --no-install-recommends git ca-certificates
@@ -96,18 +113,19 @@ guest 'set -eu
   git clone -q https://github.com/youkinchao-arch/dreamSpace.git dreamSpace
   cd dreamSpace
   git checkout -q --detach '"$GITHUB_SHA"
+fi
 if [[ "$role" == all ]]; then
-  guest 'sudo install -m 600 /dev/stdin /root/test.env' < "$RUNNER_TEMP/settings.env"
+  guest 'sudo sh -c "umask 077 && cat > /root/test.env"' < "$RUNNER_TEMP/settings.env"
   options='--config /root/test.env'
 else
   # A separate, native management machine and one real remote node share only service dependencies.
   sudo install -m 600 "$RUNNER_TEMP/settings.env" /root/dreamspace.env
   sudo ./install.sh --role admin --config /root/dreamspace.env
   sudo ./install.sh export --output /root/dreamspace.join
-  sudo cat /root/dreamspace.join | guest 'sudo install -m 600 /dev/stdin /root/test.join'
+  sudo cat /root/dreamspace.join | guest 'sudo sh -c "umask 077 && cat > /root/test.join"'
   options="--role $role --join /root/test.join"
 fi
-if ! guest "cd dreamSpace && sudo ./install.sh $options && sudo ./install.sh && sudo ./install.sh status"; then
+if ! guest "($entry $options) && cd dreamSpace && test \"\$(git rev-parse HEAD)\" = '$GITHUB_SHA' && sudo ./install.sh && sudo ./install.sh status"; then
   guest 'sudo find /var/log/dreamspace-installer -name "build-*.log" -exec tail -30 {} \; || true
     for role in admin-api user-api generation-worker gateway; do
       sudo systemctl show "dreamspace-$role" -p ActiveState -p Result -p ExecMainStatus

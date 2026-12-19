@@ -38,8 +38,7 @@ if [[ -n "${DS_GUEST:-}" ]]; then
   bash deploy/tests/guest.sh
   exit 0
 fi
-sudo install -m 600 "$RUNNER_TEMP/settings.env" /root/dreamspace.env
-sudo ./install.sh --config /root/dreamspace.env
+timeout 20m python3 -B deploy/tests/interactive.py
 sudo ./install.sh
 sudo ./install.sh status
 check_host() {
