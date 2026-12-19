@@ -1,0 +1,10 @@
+{
+  "name": "dream-space",
+  "private": true,
+  "packageManager": "pnpm@10.15.0",
+  "scripts": {
+    "build:web": "pnpm --filter @dream-space/user-web build && pnpm --filter @dream-space/admin-web build",
+    "check:web": "pnpm --filter @dream-space/user-web typecheck && pnpm --filter @dream-space/admin-web typecheck",
+    "check:contracts": "pnpm --filter @dream-space/api-contract typecheck"
+  }
+}

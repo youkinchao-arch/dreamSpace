@@ -1,0 +1,14 @@
+spring:
+  config:
+    activate:
+      on-profile: dev
+management:
+  endpoint:
+    health:
+      show-details: always
+dream-space:
+  deadline: ${DREAM_SPACE_DEADLINE:2099-12-31T23:59:59+08:00}
+  concurrency:
+    per-user: ${CONCURRENCY_PER_USER:2}
+    per-node: ${CONCURRENCY_PER_NODE:8}
+    platform: ${CONCURRENCY_PLATFORM:32}

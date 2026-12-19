@@ -1,0 +1,6 @@
+package com.dreamspace.shared.api;
+
+public enum ErrorCode {
+  INVALID_REQUEST, UNAUTHORIZED, FORBIDDEN, NOT_FOUND, CONFLICT,
+  RATE_LIMITED, UPSTREAM_UNAVAILABLE, INTERNAL_ERROR
+}

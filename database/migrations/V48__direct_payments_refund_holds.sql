@@ -1,0 +1,14 @@
+ALTER TABLE system_payment_settings DROP CONSTRAINT system_payment_settings_provider_check;
+ALTER TABLE system_payment_settings ADD CONSTRAINT system_payment_settings_provider_check CHECK (provider IN ('epay','stripe','creem','waffo_pancake','waffo','airwallex','paypal','wechat','alipay'));
+ALTER TABLE payment_orders DROP CONSTRAINT payment_orders_provider_check;
+ALTER TABLE payment_orders ADD CONSTRAINT payment_orders_provider_check CHECK (provider IN ('epay','stripe','creem','waffo_pancake','waffo','airwallex','paypal','wechat','alipay'));
+ALTER TABLE payment_events DROP CONSTRAINT payment_events_provider_check;
+ALTER TABLE payment_events ADD CONSTRAINT payment_events_provider_check CHECK (provider IN ('epay','stripe','creem','waffo_pancake','waffo','airwallex','paypal','wechat','alipay'));
+ALTER TABLE payment_orders ADD COLUMN checkout_action jsonb, ADD COLUMN next_query_at timestamptz, ADD COLUMN query_lease_until timestamptz;
+ALTER TABLE credit_accounts ADD COLUMN refund_held_points bigint NOT NULL DEFAULT 0 CHECK (refund_held_points >= 0);
+ALTER TABLE credit_grants ADD COLUMN refund_held_points bigint NOT NULL DEFAULT 0 CHECK (refund_held_points >= 0), ADD COLUMN refunded_points bigint NOT NULL DEFAULT 0 CHECK (refunded_points >= 0);
+ALTER TABLE credit_grants ADD CONSTRAINT credit_grants_refund_balance_check CHECK (consumed_points + refund_held_points + refunded_points <= granted_points);
+ALTER TABLE payment_refunds ADD COLUMN grant_id uuid REFERENCES credit_grants(id), ADD COLUMN hold_transaction_id uuid UNIQUE REFERENCES credit_transactions(id), ADD COLUMN settlement_transaction_id uuid UNIQUE REFERENCES credit_transactions(id);
+ALTER TABLE credit_transactions DROP CONSTRAINT credit_transactions_type_check;
+ALTER TABLE credit_transactions ADD CONSTRAINT credit_transactions_type_check CHECK (type IN ('reserve','charge','release','refund','adjustment','recharge','refund_hold','refund_release','payment_refund'));
+CREATE INDEX payment_orders_direct_query_idx ON payment_orders(next_query_at) WHERE provider IN ('wechat','alipay') AND status IN ('pending','payment_processing');

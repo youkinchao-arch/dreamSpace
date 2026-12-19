@@ -1,0 +1,86 @@
+name: Source and integration checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      TZ: Asia/Shanghai
+      CI: 'true'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check tracked bytes, scripts and migration inventory
+        run: |
+          python3 scripts/check-source.py
+          python3 -m unittest discover -s scripts/tests -p 'test_*.py'
+          for f in scripts/*.sh; do bash -n "$f"; done
+          python3 scripts/create-migration-manifest.py
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Build and test both web apps
+        run: |
+          npm install --global --ignore-scripts pnpm@10.15.0
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm check:contracts
+          pnpm check:web
+          pnpm build:web
+          pnpm --filter @dream-space/admin-web test:review
+          pnpm --filter @dream-space/user-web test
+          node --test packages/ui/*.test.mjs
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          overwrite-settings: false
+      - name: Prepare disposable test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends postgresql postgresql-contrib redis-server
+      - name: Migrate an empty database and run integration tests
+        run: |
+          set -euo pipefail
+          export PATH="$(pg_config --bindir):$PATH"
+          export PGUSER=dsci PGHOST=127.0.0.1 PGPORT=55493 PGDATABASE=ds_ci
+          export PGDATA="$RUNNER_TEMP/postgres"
+          export PGPASSWORD="$(openssl rand -hex 24)"
+          echo "::add-mask::$PGPASSWORD"
+          umask 077
+          printf '%s\n' "$PGPASSWORD" > "$RUNNER_TEMP/pg-init"
+          initdb -U "$PGUSER" --pwfile="$RUNNER_TEMP/pg-init" --auth=scram-sha-256 -E UTF8 --locale=C
+          pg_ctl -l "$RUNNER_TEMP/pg.log" -o "-h 127.0.0.1 -p $PGPORT -k $RUNNER_TEMP" -w start
+          trap 'pg_ctl -m fast -w stop' EXIT
+          createdb "$PGDATABASE"
+          python3 -c 'import json;print("\n".join(m["path"] for m in json.load(open(".runtime/migration-manifest.json"))["migrations"]))' > "$RUNNER_TEMP/migrations"
+          while IFS= read -r sql; do psql -X -q -v ON_ERROR_STOP=1 -f "$sql"; done < "$RUNNER_TEMP/migrations"
+          for i in 1 2; do psql -X -v ON_ERROR_STOP=1 -f database/tests/V1_constraints_test.sql; done
+          test "$(psql -XAtc 'SELECT count(*) FROM users')" = 0
+          export DS_TEST_DATABASE_URL="jdbc:postgresql://$PGHOST:$PGPORT/$PGDATABASE"
+          export DS_TEST_DATABASE_USER="$PGUSER" DS_TEST_DATABASE_PASSWORD="$PGPASSWORD"
+          export DS_REDIS_SERVER="$(command -v redis-server)"
+          export DS_POSTGRES_TEST=true DS_REDIS_TEST=true
+          unset DREAMSPACE_LIVE_REPLAY
+          mvn -B -ntp verify
+          python3 scripts/create-release-manifest.py
+      - name: Save checksums
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: checksums
+          path: |
+            .runtime/migration-manifest.json
+            .runtime/release-manifest.json
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7

@@ -1,0 +1,15 @@
+#app {
+  --admin-accent: #168875;
+  --admin-text: #252b35;
+  --admin-muted: #858b95;
+  --admin-border: #e5e7eb;
+  --admin-divider: #eef0f3;
+  --admin-radius: 8px;
+  --admin-control-height: 42px;
+  --admin-control-small: 34px;
+  --admin-surface: #fff;
+  --control-border: var(--admin-border);
+  --control-text: var(--admin-text);
+  --control-muted: var(--admin-muted);
+  --control-accent: var(--admin-accent);
+}

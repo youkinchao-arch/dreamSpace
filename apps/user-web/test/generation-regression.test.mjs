@@ -1,0 +1,410 @@
+import { workSettings, imageMime, imageExtension, draftFromWork } from '../src/work-image.js';
+import * as localeRuntime from '../src/i18n.js';
+import { newGenerationDraft, draftFromTask, requestedSize, priceTier, estimatedPoints, IMAGE_RATIOS, IMAGE_RESOLUTIONS, IMAGE_QUALITIES, IMAGE_COUNTS, IMAGE_FORMATS } from '../src/generation-parameters.js';
+await localeRuntime.setLocale('zh-CN');
+// Isolated tests of the actual UI handlers. No browser account, real API or model calls.
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+const source = readFileSync(new URL('../src/user-interface.js', import.meta.url), 'utf8');
+function handler(start, end, context) {
+  const code = source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
+  return runInNewContext(`(${code.trim()})`, {...localeRuntime, ...context});
+}
+
+function fakeElement(initial = {}) {
+  const node = {
+    dataset: {},
+    className: '',
+    classList: {
+      contains(name) { return node.className.split(/\s+/).includes(name); },
+      toggle(name, enabled) {
+        const classes = new Set(String(node.className || '').split(/\s+/).filter(Boolean));
+        if (enabled) classes.add(name); else classes.delete(name);
+        node.className = [...classes].join(' ');
+      },
+      add(name) { this.toggle(name, true); },
+      remove(name) { this.toggle(name, false); }
+    },
+    children: [],
+    parentNode: null,
+    style: { setProperty(name,value) { this[name]=value; } },
+    clientWidth: 0,
+    textContent: '',
+    append(...items) { for (const item of items) { item.parentNode = node; node.children.push(item); } },
+    prepend(...items) { for (const item of items.reverse()) { item.parentNode = node; node.children.unshift(item); } },
+    appendChild(item) { node.append(item); return item; },
+    replaceChildren(...items) { node.children = []; node.append(...items); },
+    remove() { node.removed = true; if (node.parentNode) node.parentNode.children = node.parentNode.children.filter(item => item !== node); },
+    removeAttribute(name) { delete node[name]; },
+    setAttribute(name, value) { node[name] = value; },
+    querySelector(selector) { return node.querySelectorAll(selector)[0] || null; },
+    querySelectorAll(selector) {
+      if (selector.includes(',')) return selector.split(',').flatMap(part => node.querySelectorAll(part.trim()));
+      const matches = [];
+      const visit = current => {
+        if (selector.startsWith('.') && String(current.className || '').split(/\s+/).includes(selector.slice(1))) matches.push(current);
+        else if (selector.startsWith('[')) {
+          const match = selector.match(/^\[([^=]+)="([^"]+)"\]$/);
+          if (match) {
+            const key = match[1].startsWith('data-')
+              ? match[1].slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())
+              : match[1];
+            if (current[key] === match[2] || current.dataset?.[key] === match[2]) matches.push(current);
+          }
+        }
+        for (const child of current.children || []) visit(child);
+      };
+      visit(node);
+      return matches;
+    },
+    scrollIntoView() {},
+    getBoundingClientRect() { return { width: 0 }; },
+    ...initial
+  };
+  Object.defineProperty(node, 'innerHTML', {
+    get: () => node._innerHTML || '',
+    set: value => {
+      node._innerHTML = String(value ?? '');
+      if (node.tagName === 'article') {
+        node.children = [];
+        for (const className of ['task-prompt', 'status-line', 'progress-bar', 'progress-meta', 'progress-percent', 'generation-placeholders']) {
+          if (node._innerHTML.includes(`class="${className}`)) node.append(fakeElement({ className }));
+        }
+      } else if (String(node.className).split(/\s+/).includes('task-prompt') && node._innerHTML.includes('task-prompt-text')) {
+        node.children = [fakeElement({ className: 'task-prompt-text' }), fakeElement({ className: 'task-params' })];
+        node.children.forEach(child => { child.parentNode = node; });
+      }
+    }
+  });
+  return node;
+}
+
+function layoutFixture() {
+  let resize;
+  class ResizeObserver {
+    constructor(callback) { resize = callback; }
+    observe() {}
+    disconnect() { resize = () => {}; }
+  }
+  const events = new EventTarget();
+  const controller = new AbortController();
+  const timeline = fakeElement({ clientHeight: 740, scrollTop: 200.5, lastElementChild: {},
+    addEventListener: events.addEventListener.bind(events) });
+  Object.defineProperty(timeline, 'scrollHeight', {
+    get() { return 800 + parseInt(this.style['--composer-height']); }
+  });
+  timeline.style.setProperty('--composer-height', '142px');
+  const composer = { offsetHeight: 245, parentElement: fakeElement() };
+  const observe = handler('function observeComposerSpace(', '// Interaction controller', { ResizeObserver });
+  observe(timeline, composer, controller.signal);
+  return { timeline, composer, resize: () => resize(), events, controller };
+}
+
+test('a growing composer keeps the last actions above it, even on fractional scroll positions', () => {
+  const { timeline, composer, resize, events } = layoutFixture();
+  resize();
+  assert.equal(timeline.style['--composer-height'], '245px');
+  assert.equal(timeline.scrollTop, 305);
+  timeline.scrollTop = 90;
+  events.dispatchEvent(new Event('scroll'));
+  composer.offsetHeight = 160;
+  resize();
+  events.dispatchEvent(new Event('load'));
+  assert.equal(timeline.style['--composer-height'], '160px');
+  assert.equal(timeline.scrollTop, 90, 'reading earlier results does not jump back to the end');
+});
+
+test('viewport reflow and late images follow the end, but never across conversations', () => {
+  const { timeline, resize, events } = layoutFixture();
+  events.dispatchEvent(new Event('scroll'));
+  timeline.clientHeight = 600;
+  events.dispatchEvent(new Event('scroll'));
+  resize();
+  assert.equal(timeline.scrollTop, 445);
+  timeline.clientHeight = 500;
+  events.dispatchEvent(new Event('load'));
+  assert.equal(timeline.scrollTop, 545);
+  timeline.lastElementChild = {};
+  timeline.scrollTop = 0;
+  resize();
+  events.dispatchEvent(new Event('load'));
+  assert.equal(timeline.scrollTop, 0);
+});
+
+test('the centered new conversation and hidden generation page never force a scroll', () => {
+  const { timeline, composer, resize, controller } = layoutFixture();
+  composer.parentElement.classList.add('is-empty');
+  resize();
+  composer.offsetHeight = 0;
+  resize();
+  controller.abort();
+  composer.offsetHeight = 400;
+  resize();
+  assert.equal(timeline.style['--composer-height'], '245px');
+  assert.equal(timeline.scrollTop, 200.5);
+});
+
+test('applying a historical draft and starting a new conversation refresh the account unit cost', () => {
+  const state = { creditsRemaining:100, creditsTotal:100,
+    draft:draftFromTask({prompt:'保持原文\n  包括空格', resolution:'4K', imageCount:3}) };
+  const nodes = {};
+  const document = {documentElement:{lang:'zh-CN'},getElementById(id) {
+    return nodes[id] ??= fakeElement();
+  }};
+  const updateQuota = handler('function updateQuota(', 'function syncAccountState(', {
+    document, state, priceTier, personalHome:null, formatCreditValue:String,
+    generationOptionsLoaded:true, pointsByResolution:{'2K':10,'4K':20}
+  });
+  const apply = handler('function applyDraft(', 'const supported =', {
+    document, state, updateQuota, referencePreviewUrls:new Map(), updatePromptLengthHint(){}, refreshReferences(){}
+  });
+  apply();
+  assert.equal(nodes.generatePrompt.value, '保持原文\n  包括空格');
+  assert.equal(nodes.quotaCostHint.textContent, '每张预计 20 点');
+  state.draft = newGenerationDraft();
+  apply();
+  assert.equal(nodes.quotaCostHint.textContent, '每张预计 10 点');
+  assert.equal(nodes.generatePrompt.value, '');
+});
+
+test('reference transfer waits for capabilities and rejects a stale draft or disabled route', async () => {
+  for (const mode of ['enabled','disabled','switched']) {
+    const requests = [], files = [];
+    const context = {...localeRuntime, imageMime, imageExtension, state:{draft:{}}, referenceImportRequest:null, generationOptionsLoaded:false,
+      referenceImageAvailable:false, draftContextVersion:0, File, showToast(){}, renderParameterOptions(){},
+      loadGenerationOptions:async () => {
+        context.referenceImageAvailable = mode !== 'disabled';
+        if (mode === 'switched') context.draftContextVersion++;
+        return true;
+      },
+      window:{fetch:async src => {
+        requests.push(src);
+        return {ok:true,blob:async () => new Blob(['RIFF0000WEBP'],{type:'image/webp'})};
+      }},
+      upload:{preview:null, upload(file) { files.push(file); this.preview = "blob:test"; }}
+    };
+    const code = source.slice(source.indexOf('async function importPublicReference('), source.indexOf('async function submitGeneration('));
+    await runInNewContext(`(${code.trim()})('/test.webp')`, context);
+    assert.deepEqual(requests, mode === 'enabled' ? ['/test.webp'] : []);
+    assert.equal(files.length, mode === 'enabled' ? 1 : 0);
+    assert.equal(context.referenceImportRequest, null);
+    assert.equal(context.state.draft.importFailed, mode === 'disabled' ? '/test.webp' : undefined);
+  }
+});
+
+for (const status of ['succeeded','partially_succeeded','failed','rejected','cancelled','running']) {
+  test(`status ${status}: terminal actions replace progress, running retains animation`, () => {
+    const article = fakeElement({ className: 'task' });
+    const prompt = fakeElement({ className: 'task-prompt' });
+    prompt.append(fakeElement({ className: 'task-prompt-text' }), fakeElement({ className: 'task-params' }));
+    article.append(
+      fakeElement({ className: 'task-created-at' }), prompt,
+      fakeElement({ className: 'status-line' }),
+      fakeElement({ className: 'progress-bar' }),
+      fakeElement({ className: 'progress-percent' }),
+      fakeElement({ className: 'generation-placeholders' })
+    );
+    let appliedLayout = null;
+    const update = handler('function updateTaskStatus(', 'async function renderTaskAssets(', {
+      serverTasks:new Map(), document:{documentElement:{lang:'zh'},createElement:tag => fakeElement({tagName:tag}),}, window:{}, Date,
+      cssAspectRatio: ratio => ratio.replace(':',' / '), taskPromptMeta: task => `${task.aspectRatio} ${task.imageCount}p`, updateTaskPromptLayout() {},
+      applyResultPreviewLayout: (panel, ratio) => { appliedLayout = { panel, ratio }; }
+    });
+    const task={id:'test',status,createdAt:new Date().toISOString(),prompt:'landscape',aspectRatio:'9:16',resolution:'4K',imageCount:3,chargedPoints:2};
+    const processing=update(task,article);
+    assert.equal(processing,status==='running');
+    assert.equal(Boolean(!article.querySelector('.progress-bar')),status!=='running');
+    if (!processing) {
+      const actions = article.querySelector('.task-actions');
+      assert.ok(actions);
+      assert.match(actions.innerHTML,/data-task-action="delete"/);
+      assert.match(actions.innerHTML,/data-task-action="retry"/);
+      assert.equal(article.querySelector('.generation-placeholders'),null);
+    } else {
+      assert.match(article.querySelector('.generation-placeholders').innerHTML,/%/);
+      assert.equal(appliedLayout.panel,article.querySelector('.generation-placeholders'));
+      assert.equal(appliedLayout.ratio,task.aspectRatio);
+    }
+  });
+}
+
+test('in-progress preview layout follows completed result sizes for every supported aspect ratio', () => {
+  const layout = handler('function applyResultPreviewLayout(', 'function updateTaskPromptLayout(', {
+    cssAspectRatio: value => {
+      const match = String(value || '1:1').match(/^(\d+)\s*:\s*(\d+)$/);
+      return match ? `${match[1]} / ${match[2]}` : '1 / 1';
+    }
+  });
+  const expected = {
+    '21:9': ['400px','2','1'], '16:9': ['400px','2','1'], '3:2': ['350px','2','1'],
+    '4:3': ['320px','3','1'], '1:1': ['280px','3','2'], '3:4': ['240px','4','2'],
+    '2:3': ['231px','4','2'], '9:16': ['220px','4','2'], '智能': ['280px','3','2']
+  };
+  for (const [ratio, values] of Object.entries(expected)) {
+    const style = { values:{}, setProperty(name,value) { this.values[name]=value; } };
+    layout({ style },ratio);
+    assert.deepEqual([
+      style.values['--result-width'], style.values['--result-columns'], style.values['--result-mobile-columns']
+    ],values,ratio);
+  }
+});
+
+function submissionFixture({switchSession=false,fail=false,upload={},referenceImageAvailable=true}={}) {
+  const makeArticle=()=>fakeElement({tagName:'article',className:'task'});
+  let article;
+  const timeline=fakeElement({tagName:'div'});
+  timeline.appendChild = value => { article=value; timeline.append(value); };
+  const background=fakeElement({tagName:'div'});
+  const state={authToken:'isolated-token',currentSessionId:'original-session',draft:{prompt:'different draft',model:'auto'},creditsRemaining:100};
+  const requests=[];
+  const sessions=new Map([['original-session',''],['other-session','']]);
+  const taskPromptMeta=handler('function taskPromptMeta(', 'function cssAspectRatio(', {workSettings});
+  const context={state,generationAvailable:true,referenceImageAvailable,upload,referenceImportRequest:null,
+    choices:{ratio:IMAGE_RATIOS, resolution:IMAGE_RESOLUTIONS, count:IMAGE_COUNTS, quality:IMAGE_QUALITIES, outputFormat:IMAGE_FORMATS},
+    draftContextVersion:0,renderParameterOptions(){},draftFromTask,estimatedPoints,taskPromptMeta,
+    pricingVersion:"test-pricing",pointsByResolution:{"2K":10,"4K":20},loadGenerationOptions:async()=>true,historyReady:true,submitting:false,sessionTimelines:sessions,crypto:{randomUUID:()=> 'new-idempotency-key'},Date,
+    document:{documentElement:{lang:'zh'},createElement(tag){return tag==='article'?makeArticle():fakeElement({tagName:tag});},
+      getElementById(id){return id==='timeline'?timeline:fakeElement({disabled:false,value:'unrelated composer'});},querySelector(){return fakeElement({dataset:{}});}},
+    window:{},showToast(){},loadSession(){},persistCurrentSession(){},persistSessions(){},addDateHeadings(){},sortSessionRows(){},updateQuota(){},applyGenerationFilters(){},
+    updateTaskStatus(task,target){target.dataset.taskId=task.id;},updateTaskPromptLayout(){},pollGenerationTask:async()=>{},
+    fetch:async(url,options)=>{
+      requests.push({url,...JSON.parse(options.body)});
+      if(switchSession) state.currentSessionId='other-session';
+      return {ok:!fail,json:async()=> fail?{message:'isolated rejection'}:{id:'new-task',createdAt:new Date().toISOString(),reservedPoints:4}};
+    }};
+  return {run:handler('async function submitGeneration(', "document.querySelectorAll('[data-route]')",context),requests,state,getArticle:()=>article};
+}
+test('new smart tasks submit the selected tier, preserve the prompt and show no invented pixel size',async()=>{
+  for (const [resolution, cost] of [['2K',10],['4K',20]]) {
+    const f=submissionFixture();
+    f.state.draft={...newGenerationDraft(),prompt:'雪山湖泊',resolution};
+    await f.run();
+    assert.deepEqual(f.requests,[{url:'/api/user/generation/tasks',prompt:'雪山湖泊',aspectRatio:'智能',resolution,
+      imageCount:1,referenceObjectKey:null,sessionId:'original-session',pricingVersion:'test-pricing',privateContent:false,
+      sourceTaskId:null,quality:'medium',outputFormat:'jpeg',outputCompression:100,background:'opaque'}]);
+    assert.equal(f.getArticle().querySelector('.task-params').textContent, '智能 · '+resolution+' · 1 张 · 质量 中 · 格式 JPEG · 预计 '+cost+' 点');
+  }
+});
+test('downloaded assets keep the right extension when reused as a reference', () => {
+  for (const [mime, extension] of [['image/jpeg','jpg'], ['image/webp','webp'], ['image/png','png']]) {
+    const link = fakeElement({click(){ this.clicked = true; }});
+    const source = 'blob:local-result';
+    const download = handler('function downloadGeneratedImage(', 'let imagePreviewTrigger', {
+      assetTypes: new Map([[source, mime]]), showToast(){},
+      document: {createElement:() => link, body:fakeElement()}
+    });
+    download(source);
+    assert.equal(link.clicked, true);
+    assert.equal(link.href, source);
+    assert.equal(link.download.split('.').at(-1), extension);
+  }
+});
+
+test('a new edit retains the server-issued reference and the whole Chinese prompt',async()=>{
+  const f=submissionFixture();
+  const reference='reference/02b76902-232e-4620-96a9-70b413c050a8';
+  const prompt='保持木屋和雪山的位置，\n改为夜景，增加极光。';
+  f.state.draft={...newGenerationDraft(), prompt, reference};
+  await f.run();
+  assert.equal(f.requests.length,1);
+  assert.equal(f.requests[0].referenceObjectKey,reference);
+  assert.equal(f.requests[0].prompt,prompt);
+  assert.equal(f.requests[0].outputFormat,'jpeg');
+});
+
+test('a pending or failed local preview and a disabled reference route cannot silently send text-only tasks',async()=>{
+  for (const config of [{upload:{busy:true}},{upload:{preview:'blob:failed'}},{referenceImageAvailable:false}]) {
+    const f=submissionFixture(config);
+    f.state.draft={...newGenerationDraft(), prompt:'existing',reference:config.upload ? null : 'reference/old'};
+    await f.run();
+    assert.deepEqual(f.requests,[]);
+    assert.equal(f.state.creditsRemaining,100);
+  }
+});
+test('retry copies original full parameters and reference into same session with a new task',async()=>{
+  const f=submissionFixture();
+  await f.run({id:'old-task',sessionId:'original-session',prompt:'original prompt',aspectRatio:'9:16',resolution:'4K',imageCount:4,referenceObjectKey:'references/test.png',privateContent:true,imageParameters:{quality:'auto',outputFormat:'png',outputCompression:null,background:'opaque'}});
+  assert.deepEqual(f.requests,[{url:'/api/user/generation/tasks',prompt:'original prompt',aspectRatio:'9:16',resolution:'4K',imageCount:4,referenceObjectKey:'references/test.png',sessionId:'original-session',pricingVersion:'test-pricing',privateContent:true,sourceTaskId:'old-task',quality:'auto',outputFormat:'png',outputCompression:null,background:'opaque'}]);
+  assert.equal(f.state.creditsRemaining,96);
+  assert.equal(f.getArticle().dataset.taskId,'new-task');
+});
+test('failed submission while switching conversations stops the original pending indicator',async()=>{
+  const f=submissionFixture({switchSession:true,fail:true});
+  await f.run({sessionId:'original-session',prompt:'test',aspectRatio:'1:1',resolution:'2K',imageCount:2,referenceObjectKey:null});
+  assert.equal(f.getArticle().dataset.operation,'失败');
+  assert.equal(f.state.creditsRemaining,100);
+});
+
+const choices = {ratio:IMAGE_RATIOS,resolution:IMAGE_RESOLUTIONS,count:IMAGE_COUNTS,quality:IMAGE_QUALITIES,outputFormat:IMAGE_FORMATS};
+test('recreate transfers only the public prompt and five settings, not private inputs', () => {
+  const item = {prompt:'公开\n  提示词', ratio:'16:9', resolution:'4K', imageCount:3, quality:'high',
+    outputFormat:'png', referenceObjectKey:'private', taskId:'private', model:'private'};
+  const { draft, missing } = draftFromWork(item,choices);
+  assert.deepEqual(missing,[]);
+  assert.deepEqual(draft,{...newGenerationDraft(), prompt:item.prompt, ratio:'16:9', resolution:'4K', count:3,
+    quality:'high', outputFormat:'png',outputCompression:null});
+  assert.equal(estimatedPoints(draft,{'4K':20}),60);
+});
+test('legacy work does not claim current defaults and differs from private retry', () => {
+  const item={ratio:'3:4', resolution:'4K', imageCount:2};
+  const {draft, missing}=draftFromWork(item,choices);
+  assert.deepEqual(missing,['quality','outputFormat']);
+  assert.equal(workSettings(item).quality,'未记录');
+  assert.equal(workSettings(item).outputFormat,'未记录');
+  assert.equal(draft.quality,'medium');
+  assert.equal(draft.outputFormat,'jpeg');
+  assert.equal(draftFromTask(item).outputFormat,'png');
+  const meta=handler('function taskPromptMeta(', 'function cssAspectRatio(', {workSettings});
+  assert.equal(meta({...item, aspectRatio:'3:4', hasImageParameters:false,
+    imageParameters:{quality:'auto', outputFormat:'png'},reservedPoints:40}),'3:4 · 4K · 2 张 · 质量 未记录 · 格式 未记录 · 预计 40 点');
+});
+test('closing the detail composer restores a draft only on an ordinary cancel, never on account reset', () => {
+  for (const keep of [true, false]) {
+    const original={prompt:'private',reference:'old'}, state={draft:{prompt:'public'}};
+    const preview=state.draft;
+    const context={state, previousDraft:original, document:{getElementById:fakeElement,querySelector:fakeElement},
+      changeDraftContext(){}, applyDraft(){}};
+    const close=handler('function closeQuickComposer(', 'function transferToGenerate(',context);
+    close(keep);
+    assert.equal(state.draft,keep?preview:original);
+    state.draft={prompt:'new'};
+    close(false);
+    assert.equal(state.draft.prompt,'new');
+  }
+});
+test('a failed reference cannot silently become a text task through studio navigation', () => {
+  for(const input of [{preview:'blob:failed'}, {busy:true}, {importFailed:'/missing'}]){
+    const state={page:'detail',loggedIn:true,draft:{importFailed:input.importFailed}};
+    let warning;
+    const route=handler('function route(', 'function accountBack(',{
+      state,previousDraft:{},protectedRoutes:new Set(['generate']),upload:input,referenceImportRequest:null,
+      showToast:read=>{warning=read();}
+    });
+    route('generate');
+    assert.equal(state.page,'detail');
+    assert.ok(warning);
+  }
+});
+test('historical task preview and download correct a compatibility PNG header', async () => {
+  const assetUrls = new Map(), assetTypes = new Map(), received = [];
+  const render = handler('async function renderTaskAssets(', 'async function importPublicReference(', {
+    state:{authToken:'fixture'}, assetUrls, assetTypes, serverTasks:new Map([['task',{aspectRatio:'16:9'}]]),
+    document:{createElement:()=>fakeElement()}, bindAttr(){}, applyResultPreviewLayout(){}, imageMime,
+    URL:{createObjectURL(blob){received.push(blob.type);return 'blob:result';}},
+    fetch:async url=>url.endsWith('/assets')
+      ? {ok:true,json:async()=>[{id:'asset',downloadable:true}]}
+      : {ok:true,blob:async()=>new Blob(['RIFF0000WEBP'],{type:'image/png'})}
+  });
+  await render('task',fakeElement(),'session');
+  assert.deepEqual(received,['image/webp']);
+  assert.equal(assetTypes.get(assetUrls.get('asset')),'image/webp');
+});
+test('download type uses the real signature, including legacy mislabeled files',async()=>{
+  for (const [bytes,ext] of [[[255,216,255],'jpg'],[[137,80,78,71],'png'],[[82,73,70,70,0,0,0,0,87,69,66,80],'webp']]) {
+    assert.equal(imageExtension(await imageMime(new Blob([new Uint8Array(bytes)],{type:'image/png'}))),ext);
+  }
+  await assert.rejects(imageMime(new Blob(['<html>'])));
+});

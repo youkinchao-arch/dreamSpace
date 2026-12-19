@@ -1,0 +1,32 @@
+# 数据字典
+
+[核心数据关系](er-diagram.md) · [迁移执行说明](../../database/README.md) · [按表查看字段与外键](schema.md)
+
+本说明按活动迁移 V1 至 V49 整理。版本号允许有间隔。当前结构和数据约束由[活动 SQL](../../database/migrations)定义，归档目录只用于历史核对。
+
+| 领域 | 关键表 | 含义 |
+| --- | --- | --- |
+| 账号 | `users`、`user_auth_identities`、`agreement_acceptances`、`user_profile_audits` | 邮箱、口令哈希、账号状态与展示资料。资料更新时间独立于身份更新 |
+| 授权 | `admin_users`、`roles`、`permissions`、`admin_user_roles`、`role_permissions` | 管理人员、角色、权限点与关联 |
+| 套餐与兑换 | `plans`、`plan_versions`、`subscriptions`、`redemption_batches`、`redemption_codes`、`redemption_records` | 已发布版本、批次、分配与核销。以版本快照复核权益 |
+| 点数 | `credit_accounts`、`credit_grants`、`credit_transactions`、`credit_allocations` | 可用与冻结汇总、FIFO 批次、业务动作和按批次分摊 |
+| 付款 | `payment_orders`、`payment_events`、`payment_refunds`、`paypal_payment_operations`、`refund_orders` | 直接支付使用最小货币单位，订单、通知、发放与退款分开记。保留原兑换退款流程 |
+| 生成 | `generation_sessions`、`generation_tasks`、`generation_reference_uploads`、`task_attempts` | 归属、输入、参考图、价格和画面参数、预占、领取和上游尝试 |
+| 结果 | `generation_assets`、`generation_review_policy`、`generation_privacy_audits` | 逐张审核、对象键与清理进度，私密切换留有审计 |
+| 公开内容 | `inspiration_items`、`inspiration_favorites`、`inspiration_likes`、`author_follows`、`announcements` | 已发布快照、互动和平台公告 |
+| 模型 | `model_providers`、`models`、`model_endpoints`、`provider_credentials` | 厂商、当前单启用模型、主备节点和加密凭据 |
+| 系统 | `image_pricing_config`、`video_pricing_config`、`system_mail_settings`、`system_email_templates`、`system_payment_settings` | 资费、邮件和支付配置。存在配置记录不等于对应功能已开放 |
+| 追溯 | `admin_operation_audits`、`model_configuration_audits`、`pricing_configuration_audits`、`credential_rotation_audits` | 管理动作、配置变更和密钥轮换记录 |
+| 消息 | `outbox_events`、`inbox_events` | 发布尝试、发布时间和消费者完成时间。通过逻辑消费者与事件 ID 唯一识别 |
+| 运行 | `operations_instance_metric_samples`、`operations_job_runs`、`generation_task_lifecycle_events`、`operations_alerts`、`operations_alert_deliveries` | 实例采样、作业、任务事件及告警投递 |
+
+## 账务和生命周期
+
+预占把可用点数转为冻结。只有成功且审核通过的结果实扣，明确失败或未通过的部分释放。`reconciliation_required` 表示上游副作用或持久化结果需要核对，不能只凭队列状态释放。查询流水时同时核对任务、支付或核销标识以及分摊明细。任务记录不接受用户指定模型字段。
+
+## 公开、隐私和删除
+
+- 私人主页以用户归属校验。公开作者来自灵感资产的原生成用户。公开图片要求灵感已发布且审核通过、图片审核通过、源任务非隐私、对象尚未物理清理。公开参数只使用发布快照。
+- `generation_tasks.is_private` 作用于整组结果。设为隐私时移除关联灵感，取消隐私不会重新发布。从源任务重新编辑或生成时由服务端校验归属和隐私继承。
+- 主动删除会话或任务会保留历史记录和账务，并登记清理请求。任务已删除且资产不再有灵感引用时才可清理对象，下架仍算引用。删除灵感但源任务仍在时保留原图。
+- `storage_deleted_at` 标记实际清理完成。检查尝试次数、最近错误和下次尝试时间，不能把请求清理当作删除成功。处理中的任务需先完成相关结算。原固定截止时间和主动删除规则并行生效。

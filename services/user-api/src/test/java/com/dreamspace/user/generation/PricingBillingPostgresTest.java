@@ -1,0 +1,132 @@
+package com.dreamspace.user.generation;
+
+import static org.junit.jupiter.api.Assertions.*;
+import com.dreamspace.shared.credits.GenerationSettlementService;
+import com.dreamspace.shared.storage.LocalObjectStorage;
+import com.dreamspace.shared.storage.StorageProperties;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.nio.file.*;
+import java.time.*;
+import java.util.*;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.*;
+import org.springframework.transaction.support.TransactionTemplate;
+
+@EnabledIfEnvironmentVariable(named="DS_POSTGRES_TEST",matches="true")
+class PricingBillingPostgresTest {
+  JdbcTemplate root,jdbc; String schema; TransactionTemplate tx; UUID user; ImagePricingService pricing; GenerationTaskService tasks;
+  @BeforeEach void setup() throws Exception {
+    String url=System.getenv().getOrDefault("DS_TEST_DATABASE_URL","jdbc:postgresql://127.0.0.1:5432/dreamspace_dev");
+    String name=System.getenv().getOrDefault("DS_TEST_DATABASE_USER","wing"),password=System.getenv().getOrDefault("DS_TEST_DATABASE_PASSWORD","");
+    root=new JdbcTemplate(new DriverManagerDataSource(url,name,password));schema="ds_pricing_user_test_"+UUID.randomUUID().toString().replace("-","");
+    root.execute("create schema "+schema);var ds=new DriverManagerDataSource(url+"?currentSchema="+schema,name,password);
+    jdbc=new JdbcTemplate(ds);tx=new TransactionTemplate(new DataSourceTransactionManager(ds));
+    Path path=Path.of("").toAbsolutePath();while(!Files.isDirectory(path.resolve("database/migrations")))path=path.getParent();
+    try(var files=Files.list(path.resolve("database/migrations"))) {
+      for(Path file:files.filter(p->p.toString().endsWith(".sql")).sorted(Comparator.comparingInt(p->Integer.parseInt(p.getFileName().toString().split("__")[0].substring(1)))).toList())
+        jdbc.execute(Files.readString(file).replace("CREATE EXTENSION IF NOT EXISTS pgcrypto;",""));
+    }
+    user=UUID.randomUUID();jdbc.update("insert into users(id,email,password_hash) values(?,?,'test')",user,user+"@test.invalid");
+    jdbc.update("insert into credit_accounts(user_id,available_points) values(?,100)",user);
+    UUID plan=jdbc.queryForObject("select id from plan_versions limit 1",UUID.class);
+    for(int points:new int[]{25,75}) {
+      UUID sub=UUID.randomUUID();jdbc.update("insert into subscriptions(id,user_id,plan_version_id,plan_code_snapshot,price_cents,granted_points) values(?,?,?,'TEST',1000,?)",sub,user,plan,points);
+      jdbc.update("insert into credit_grants(subscription_id,user_id,granted_points) values(?,?,?)",sub,user,points);
+    }
+    pricing=new ImagePricingService(jdbc);tasks=new GenerationTaskService(jdbc,new ObjectMapper(),pricing);
+  }
+  @AfterEach void cleanup() {if(schema!=null&&schema.matches("ds_pricing_user_test_[0-9a-f]{32}"))root.execute("drop schema "+schema+" cascade");}
+  GenerationTaskService.CreateTask request(String version) {return new GenerationTaskService.CreateTask("test prompt","1:1","4K",3,null,null,version);}
+  @Test void referenceMustBeAvailableOwnedAndUsableBeforeReservation(@org.junit.jupiter.api.io.TempDir Path rootDir) throws Exception {
+    var storage = new LocalObjectStorage(new StorageProperties("local", rootDir.toString(), null, null));
+    var options = new GenerationOptionsService(pricing) {
+      boolean enabled;
+      @Override public RouteStatus routeStatus() { return new RouteStatus(true, enabled); }
+    };
+    var references = new GenerationReferenceImageService(jdbc, storage, options);
+    var service = new GenerationTaskService(jdbc, new ObjectMapper(), pricing, null, null, options);
+    byte[] png = Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/pXcAAAAASUVORK5CYII=");
+    assertThrows(GenerationOptionsService.ReferenceImageUnavailableException.class, () -> references.upload(user, png));
+    options.enabled = true;
+    var key = references.upload(user, png).referenceObjectKey();
+    UUID id = UUID.fromString(key.substring("reference/".length()));
+    try (var stream = references.get(user, id).stream()) { assertArrayEquals(png, stream.readAllBytes()); }
+    UUID other = UUID.randomUUID();
+    assertThrows(GenerationReferenceImageService.ReferenceImageNotFoundException.class, () -> references.get(other, id));
+    var version = pricing.current().version();
+    var edit = new GenerationTaskService.CreateTask("雪山夜景", "智能", "2K", 1, key, null, version, false, null, "medium", "jpeg", 100, "opaque");
+    options.enabled = false;
+    assertThrows(GenerationOptionsService.ReferenceImageUnavailableException.class, () -> tx.execute(s -> service.create(user,"disabled",edit)));
+    options.enabled = true;
+    var invalid = new GenerationTaskService.CreateTask("雪山夜景","智能","2K",1,"reference/"+UUID.randomUUID(),null,version);
+    assertThrows(GenerationTaskService.ReferenceImageOwnershipException.class, () -> tx.execute(s -> service.create(user,"foreign",invalid)));
+    assertEquals(0, jdbc.queryForObject("select count(*) from credit_transactions", Integer.class));
+    var task = tx.execute(s -> service.create(user, "edit", edit));
+    assertEquals(key, task.referenceObjectKey());
+    assertEquals(task.id(), tx.execute(s -> service.create(user, "edit", edit)).id());
+    assertEquals(10L, jdbc.queryForObject("select frozen_points from credit_accounts where user_id=?",Long.class,user));
+    assertTrue(jdbc.queryForObject("select expires_at is null from generation_reference_uploads where id=?",Boolean.class,id));
+    assertThrows(GenerationReferenceImageService.ReferenceImageInUseException.class, () -> references.discard(user, id));
+    var unbound = references.upload(user, png).referenceObjectKey();
+    UUID unusedId = UUID.fromString(unbound.substring("reference/".length()));
+    references.discard(user, unusedId);
+    assertThrows(GenerationReferenceImageService.ReferenceImageNotFoundException.class, () -> references.get(user, unusedId));
+  }
+
+  @Test void automaticSizePreservesSelectedTierFromQuoteThroughReviewAndReplay() {
+    var quote = new GenerationOptionsService(pricing).getAvailableOptions();
+    long available = 100;
+    for (String tier : List.of("2K", "4K")) {
+      int unit = quote.pointsByResolution().get(tier);
+      var request = new GenerationTaskService.CreateTask("portrait", "智能", tier, 2, null, null,
+          quote.pricingVersion(), false, null, "medium", "jpeg", 100, "opaque");
+      var task = tx.execute(s -> tasks.create(user, tier, request));
+      assertEquals(tier, task.resolution());
+      assertEquals("智能", task.aspectRatio());
+      assertEquals(new GenerationTaskService.ImageParameters("auto", "medium", "jpeg", 100, "opaque"), task.imageParameters());
+      assertEquals(unit * 2L, task.reservedPoints());
+      assertEquals(task.id(), tx.execute(s -> tasks.create(user, tier, request)).id());
+      assertEquals(unit * 2L, jdbc.queryForObject("select frozen_points from credit_accounts where user_id=?", Long.class, user));
+      for (int i = 0; i < 2; i++) {
+        jdbc.update("insert into generation_assets(task_id,asset_index,object_key,review_status) values(?,?,?,?)",
+            task.id(), i, "test/" + tier + "/" + i, i == 0 ? "approved" : "rejected");
+      }
+      jdbc.update("update generation_tasks set status='reviewing' where id=?", task.id());
+      var settlement = new GenerationSettlementService(jdbc);
+      settlement.settleReviewed(task.id());
+      settlement.settleReviewed(task.id());
+      available -= unit;
+      assertEquals(unit, tasks.require(user, task.id()).chargedPoints());
+      assertEquals(available, jdbc.queryForObject("select available_points from credit_accounts where user_id=?", Long.class, user));
+      assertEquals(0L, jdbc.queryForObject("select frozen_points from credit_accounts where user_id=?", Long.class, user));
+    }
+  }
+
+  @Test void quoteMatchesReservationAndPartialReviewUsesOriginalSnapshotAfterRepricing() {
+    var options=new GenerationOptionsService(pricing).getAvailableOptions();assertEquals(20,options.pointsByResolution().get("4K"));
+    var task=tx.execute(s->tasks.create(user,"first",request(options.pricingVersion())));assertEquals(60,task.reservedPoints());
+    jdbc.update("update image_pricing_config set standard_4k_points=90,revision=revision+1");
+    assertEquals(task.id(),tx.execute(s->tasks.create(user,"first",request(options.pricingVersion()))).id());
+    assertThrows(GenerationTaskService.PricingChangedException.class,()->tx.execute(s->tasks.create(user,"stale",request(options.pricingVersion()))));
+    assertEquals(1,jdbc.queryForObject("select count(*) from generation_tasks",Integer.class));
+    for(int i=0;i<3;i++)jdbc.update("insert into generation_assets(task_id,asset_index,object_key,review_status) values(?,?,?,?)",task.id(),i,"test/"+i,i==2?"rejected":"approved");
+    jdbc.update("update generation_tasks set status='reviewing' where id=?",task.id());
+    var settlement=new GenerationSettlementService(jdbc);settlement.settleReviewed(task.id());settlement.settleReviewed(task.id());
+    assertEquals(40,tasks.require(user,task.id()).chargedPoints());
+    assertEquals(60,jdbc.queryForObject("select available_points from credit_accounts where user_id=?",Integer.class,user));
+    assertEquals(0,jdbc.queryForObject("select frozen_points from credit_accounts where user_id=?",Integer.class,user));
+    assertEquals(40,jdbc.queryForObject("select sum(consumed_points)::int from credit_grants",Integer.class));
+    assertEquals(1,jdbc.queryForObject("select count(*) from credit_transactions where type='charge'",Integer.class));
+  }
+  @Test void promotionsIncludeStartExcludeEndAndChangeTheQuoteTokenWithoutSaving() {
+    Instant start=Instant.parse("2026-11-26T01:00:00Z"),end=start.plusSeconds(60);
+    jdbc.update("update image_pricing_config set promo_2k_points=3,promo_4k_points=6,promo_starts_at=?,promo_ends_at=?",start.atOffset(ZoneOffset.UTC),end.atOffset(ZoneOffset.UTC));
+    var before=new ImagePricingService(jdbc,Clock.fixed(start.minusNanos(1),ZoneOffset.UTC)).current();
+    var atStart=new ImagePricingService(jdbc,Clock.fixed(start,ZoneOffset.UTC)).current();
+    var atEnd=new ImagePricingService(jdbc,Clock.fixed(end,ZoneOffset.UTC)).current();
+    assertEquals(20,before.points4k());assertEquals(6,atStart.points4k());assertEquals(20,atEnd.points4k());
+    assertNotEquals(before.version(),atStart.version());assertEquals(before.version(),atEnd.version());
+  }
+}

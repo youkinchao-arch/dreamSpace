@@ -1,0 +1,426 @@
+package com.dreamspace.admin.generation;
+
+import com.dreamspace.shared.credits.GenerationSettlementService;
+import com.dreamspace.shared.storage.ObjectStorage;
+import java.io.ByteArrayInputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.web.server.ResponseStatusException;
+import static org.junit.jupiter.api.Assertions.*;
+
+/** Real PostgreSQL, isolated schema owned by this test. No Docker; no application business rows touched. */
+@EnabledIfEnvironmentVariable(named = "DS_POSTGRES_TEST", matches = "true")
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+class GenerationSettlementPostgresTest {
+  private JdbcTemplate jdbc;
+  private JdbcTemplate root;
+  private String schema;
+  private boolean schemaCreated;
+  private GenerationReviewController review;
+  private GenerationSettlementService settlement;
+
+  @BeforeAll void database() throws Exception {
+    String url = System.getenv().getOrDefault("DS_TEST_DATABASE_URL", "jdbc:postgresql://127.0.0.1:5432/dreamspace_dev");
+    String user = System.getenv().getOrDefault("DS_TEST_DATABASE_USER", "wing");
+    String password = System.getenv().getOrDefault("DS_TEST_DATABASE_PASSWORD", "");
+    root = new JdbcTemplate(new DriverManagerDataSource(url, user, password));
+    schema = "ds_settlement_test_" + UUID.randomUUID().toString().replace("-", "");
+    root.execute("create schema " + schema);
+    schemaCreated = true;
+    jdbc = new JdbcTemplate(new DriverManagerDataSource(url + (url.contains("?") ? "&" : "?") + "currentSchema=" + schema, user, password));
+    Path migrations = projectRoot().resolve("database/migrations");
+    try (var paths = Files.list(migrations)) {
+      for (Path path : paths.filter(p -> p.toString().endsWith(".sql"))
+          .sorted(java.util.Comparator.comparingInt(GenerationSettlementPostgresTest::migrationNumber).thenComparing(Path::toString)).toList()) {
+        // Extensions are database-global, so do not create/drop one from a schema-isolated test.
+        jdbc.execute(Files.readString(path).replace("CREATE EXTENSION IF NOT EXISTS pgcrypto;", ""));
+      }
+    }
+    review = new GenerationReviewController(jdbc);
+    settlement = new GenerationSettlementService(jdbc);
+  }
+
+  private static int migrationNumber(Path path) {
+    String name = path.getFileName().toString();
+    return Integer.parseInt(name.substring(1, name.indexOf("__")));
+  }
+
+  private static Path projectRoot() {
+    Path p = Path.of(System.getProperty("ds.projectRoot", System.getProperty("user.dir"))).toAbsolutePath();
+    while (p != null && !Files.isDirectory(p.resolve("database/migrations"))) p = p.getParent();
+    if (p == null) throw new IllegalStateException("database/migrations not found");
+    return p;
+  }
+
+  @AfterAll void cleanup() {
+    if (schemaCreated && root != null && schema != null && schema.matches("ds_settlement_test_[0-9a-f]{32}")) {
+      root.execute("drop schema " + schema + " cascade");
+    }
+  }
+
+  @Test void allApprovedAndDuplicateReviewChargeOnce() {
+    Fixture f = fixture(3, 3);
+    f.assets().forEach(a -> approve(a, true));
+    f.assets().forEach(a -> approve(a, true));
+    settlement.settleReviewed(f.task());
+    balance(f, 7, 0, 3, "succeeded");
+    assertEquals(1, number("select count(*) from credit_transactions where task_id=? and type='charge'", f.task()));
+    grants(f, 1, 2);
+  }
+
+  @Test void previewReadsPendingWithoutSettlementAndDownloadStillRequiresApproval() throws Exception {
+    Fixture f = fixture(2, 2);
+    UUID asset = f.assets().getFirst();
+    String key = "test/" + asset;
+    ObjectStorage storage = org.mockito.Mockito.mock(ObjectStorage.class);
+    org.mockito.Mockito.when(storage.exists(key)).thenReturn(true);
+    org.mockito.Mockito.when(storage.get(key)).thenAnswer(ignored -> new ByteArrayInputStream(new byte[]{1, 2, 3}));
+    var controller = new GenerationReviewController(jdbc, storage);
+    try (var stream = controller.preview(asset).getBody().getInputStream()) {
+      assertArrayEquals(new byte[]{1, 2, 3}, stream.readAllBytes());
+    }
+    balance(f, 8, 2, 0, "reviewing");
+    assertEquals("pending", jdbc.queryForObject("select review_status from generation_assets where id=?", String.class, asset));
+    assertEquals(404, assertThrows(ResponseStatusException.class, () -> controller.download(asset)).getStatusCode().value());
+    approve(asset, true);
+    try (var stream = controller.download(asset).getBody().getInputStream()) {
+      assertArrayEquals(new byte[]{1, 2, 3}, stream.readAllBytes());
+    }
+    UUID rejected = f.assets().get(1);
+    approve(rejected, false);
+    assertEquals(404, assertThrows(ResponseStatusException.class, () -> controller.preview(rejected)).getStatusCode().value());
+    balance(f, 9, 0, 1, "partially_succeeded");
+  }
+
+  @Test void partialSuccessChargesOnlyApprovedAndReleasesTheRestFifo() {
+    Fixture f = fixture(4, 3); // one requested image was not produced
+    approve(f.assets().get(0), true);
+    approve(f.assets().get(1), false);
+    balance(f, 6, 4, 0, "reviewing");
+    approve(f.assets().get(2), true);
+    balance(f, 8, 0, 2, "partially_succeeded");
+    grants(f, 1, 1);
+    assertEquals(2, number("select points from credit_transactions where task_id=? and type='release'", f.task()));
+    assertEquals(2, number("""
+        select sum(ca.points) from credit_allocations ca join credit_transactions ct on ct.id=ca.transaction_id
+        where ct.task_id=? and ct.type='charge'
+        """, f.task()));
+    assertEquals(2, number("""
+        select sum(ca.points) from credit_allocations ca join credit_transactions ct on ct.id=ca.transaction_id
+        where ct.task_id=? and ct.type='release'
+        """, f.task()));
+  }
+
+  @Test void rejectedResultsReleaseOnceAndCannotBeOverwritten() {
+    Fixture f = fixture(2, 2);
+    f.assets().forEach(a -> approve(a, false));
+    f.assets().forEach(a -> approve(a, false));
+    balance(f, 10, 0, 0, "rejected");
+    grants(f, 0, 0);
+    var error = assertThrows(ResponseStatusException.class, () -> approve(f.assets().getFirst(), true));
+    assertEquals(409, error.getStatusCode().value());
+    balance(f, 10, 0, 0, "rejected");
+  }
+
+  @Test void providerFailureReleasesOnce() {
+    Fixture f = fixture(3, 0);
+    settlement.fail(f.task());
+    settlement.fail(f.task());
+    balance(f, 10, 0, 0, "failed");
+    grants(f, 0, 0);
+  }
+
+  @Test void runningTaskCannotClearClaimBeforeFailureSettlement() {
+    Fixture f = fixture(3, 0);
+    assertThrows(org.springframework.dao.DataIntegrityViolationException.class, () ->
+        jdbc.update("update generation_tasks set claim_token=null,claimed_at=null where id=?", f.task()));
+    balance(f, 7, 3, 0, "running");
+    settlement.fail(f.task());
+    jdbc.update("update generation_tasks set claim_token=null,claimed_at=null where id=? and status='failed'", f.task());
+    balance(f, 10, 0, 0, "failed");
+    assertNull(jdbc.queryForObject("select claim_token from generation_tasks where id=?", UUID.class, f.task()));
+  }
+
+  @Test void concurrentReviewOfDifferentAssetsAndDuplicateRequests() {
+    Fixture f = fixture(4, 4);
+    assertTimeoutPreemptively(Duration.ofSeconds(20), () -> {
+      try (var pool = Executors.newFixedThreadPool(8)) {
+        CountDownLatch start = new CountDownLatch(1);
+        var futures = java.util.stream.IntStream.range(0, 8).mapToObj(i -> pool.submit((Callable<Void>) () -> {
+          start.await(); approve(f.assets().get(i % 4), i % 4 < 2); return null;
+        })).toList();
+        start.countDown();
+        for (var future : futures) future.get(10, TimeUnit.SECONDS);
+      }
+    });
+    balance(f, 8, 0, 2, "partially_succeeded");
+    grants(f, 1, 1);
+    assertEquals(2, number("select count(*) from credit_transactions where task_id=? and type in ('charge','release')", f.task()));
+  }
+
+  @Test void inconsistentGrantRollsBackReviewAccountAndLedgerTogether() {
+    Fixture f = fixture(3, 3);
+    approve(f.assets().get(0), true);
+    approve(f.assets().get(1), true);
+    jdbc.update("update credit_grants set consumed_points=granted_points where id=?", f.grants().getLast());
+    assertThrows(IllegalStateException.class, () -> approve(f.assets().get(2), true));
+    balance(f, 7, 3, 0, "reviewing");
+    assertEquals("pending", jdbc.queryForObject("select review_status from generation_assets where id=?", String.class, f.assets().get(2)));
+    assertEquals(0, number("select consumed_points from credit_grants where id=?", f.grants().getFirst()));
+    assertEquals(0, number("select count(*) from credit_transactions where task_id=? and type='charge'", f.task()));
+  }
+
+  @Test void otherUsersBalanceIsUnaffected() {
+    Fixture f = fixture(2, 2);
+    Fixture other = fixture(2, 2);
+    f.assets().forEach(a -> approve(a, true));
+    balance(other, 8, 2, 0, "reviewing");
+    grants(other, 0, 0);
+  }
+
+  @Test void missingDecisionAndMissingAssetHaveExplicitErrors() {
+    assertEquals(400, assertThrows(ResponseStatusException.class,
+        () -> review.review(UUID.randomUUID(), new GenerationReviewController.ReviewRequest(null))).getStatusCode().value());
+    assertEquals(404, assertThrows(ResponseStatusException.class,
+        () -> approve(UUID.randomUUID(), true)).getStatusCode().value());
+  }
+
+  @Test void privateTasksCannotPublishOrRepublishAndDeletedReviewRemainsReachable() {
+    Fixture f=fixture(2,2);f.assets().forEach(a->approve(a,true));
+    jdbc.update("update generation_tasks set is_private=true where id=?",f.task());
+    assertEquals(409,assertThrows(ResponseStatusException.class,()->review.publishInspiration(f.task(),new GenerationReviewController.InspirationRequest(0))).getStatusCode().value());
+    jdbc.update("update generation_tasks set is_private=false where id=?",f.task());
+    @SuppressWarnings("unchecked") var inspiration=(java.util.Map<String,Object>)review.publishInspiration(f.task(),new GenerationReviewController.InspirationRequest(0));
+    UUID inspirationId=(UUID)inspiration.get("id");
+    review.updateInspiration(inspirationId,new GenerationReviewController.InspirationStatusRequest("off_shelf"));
+    jdbc.update("update generation_tasks set is_private=true where id=?",f.task());
+    assertEquals(409,assertThrows(ResponseStatusException.class,()->review.updateInspiration(inspirationId,new GenerationReviewController.InspirationStatusRequest("published"))).getStatusCode().value());
+    jdbc.update("update generation_tasks set is_private=false,deleted_at=now() where id=?",f.task());
+    assertEquals(409,assertThrows(ResponseStatusException.class,()->review.publishInspiration(f.task(),new GenerationReviewController.InspirationRequest(1))).getStatusCode().value());
+    Fixture pending=fixture(2,2);
+    jdbc.update("update generation_tasks set deleted_at=now(),storage_cleanup_requested_at=now() where id=?",pending.task());
+    assertNotNull(review.task(pending.task()));
+    @SuppressWarnings("unchecked") var queue=(List<java.util.Map<String,Object>>)review.tasks("reviewing",null,null,null);
+    assertTrue(queue.stream().anyMatch(t->t.get("id").equals(pending.task())));
+    pending.assets().forEach(a->approve(a,true));
+    balance(pending,8,0,2,"succeeded");
+    assertNotNull(review.task(pending.task())); // accounting/audit metadata remains available after image cleanup
+  }
+
+  @Test void privacyAndPublicationSerializeOnParentTask() throws Exception {
+    Fixture f=fixture(2,2);f.assets().forEach(a->approve(a,true));
+    var tx=new org.springframework.transaction.support.TransactionTemplate(new org.springframework.jdbc.datasource.DataSourceTransactionManager(jdbc.getDataSource()));
+    try(var executor=Executors.newSingleThreadExecutor()) {
+      var started=new CountDownLatch(1);
+      var pending=new java.util.concurrent.atomic.AtomicReference<java.util.concurrent.Future<Integer>>();
+      tx.executeWithoutResult(ignored->{
+        jdbc.queryForList("select id from generation_tasks where id=? for update",f.task());
+        pending.set(executor.submit(()->{
+          started.countDown();
+          try { review.publishInspiration(f.task(),new GenerationReviewController.InspirationRequest(0));return 200; }
+          catch(ResponseStatusException e) { return e.getStatusCode().value(); }
+        }));
+        try { assertTrue(started.await(5,TimeUnit.SECONDS)); } catch(InterruptedException e) { throw new RuntimeException(e); }
+        jdbc.update("update generation_tasks set is_private=true where id=?",f.task());
+      });
+      assertEquals(409,pending.get().get(5,TimeUnit.SECONDS));
+      assertEquals(0,number("select count(*) from inspiration_items where asset_id=?",f.assets().getFirst()));
+    }
+  }
+
+  @Test void deletingInspirationOnlyDeletesFileWhenUserTaskIsDeleted(@org.junit.jupiter.api.io.TempDir Path directory) {
+    var storage=new com.dreamspace.shared.storage.LocalObjectStorage(new com.dreamspace.shared.storage.StorageProperties("local",directory.toString(),"test",""));
+    var lifecycle=new com.dreamspace.shared.storage.GenerationAssetLifecycle(jdbc,storage);
+    var controller=new GenerationReviewController(jdbc,storage,lifecycle);
+    Fixture f=fixture(2,2);f.assets().forEach(a->approve(a,true));
+    for(UUID asset:f.assets()) storage.put("test/"+asset,new ByteArrayInputStream(new byte[]{1}),1,"image/png");
+    @SuppressWarnings("unchecked") var a=(java.util.Map<String,Object>)controller.publishInspiration(f.task(),new GenerationReviewController.InspirationRequest(0));
+    controller.deleteInspiration((UUID)a.get("id"));
+    assertTrue(storage.exists("test/"+f.assets().getFirst()));
+    @SuppressWarnings("unchecked") var b=(java.util.Map<String,Object>)controller.publishInspiration(f.task(),new GenerationReviewController.InspirationRequest(1));
+    jdbc.update("update generation_tasks set deleted_at=now() where id=?",f.task());
+    controller.deleteInspiration((UUID)b.get("id"));controller.deleteInspiration((UUID)b.get("id"));
+    assertFalse(storage.exists("test/"+f.assets().get(1)));
+    assertFalse(storage.exists("test/"+f.assets().getFirst())); // previous explicit deletion becomes eligible after task removal
+    balance(f,8,0,2,"succeeded");
+  }
+
+  @Test void batchInspirationStatusIsAtomicAndIdempotent() {
+    Fixture f=fixture(2,2);f.assets().forEach(a->approve(a,true));
+    UUID first=publishInspiration(f,0,"batch-a"), second=publishInspiration(f,1,"batch-b");
+    var request=new GenerationReviewController.InspirationBatchStatusRequest(List.of(first,second),"off_shelf");
+    Map<String,Object> changed=review.updateInspirationsStatus(request);
+    assertEquals(2,changed.get("updatedCount"));
+    assertEquals(0,changed.get("unchangedCount"));
+    assertEquals(2,number("select count(*) from inspiration_items where id in (?,?) and publish_status='off_shelf'",first,second));
+
+    Map<String,Object> repeated=review.updateInspirationsStatus(request);
+    assertEquals(0,repeated.get("updatedCount"));
+    assertEquals(2,repeated.get("unchangedCount"));
+  }
+
+  @Test @SuppressWarnings("unchecked")
+  void taskAndPublicationReadTheSameSpecsWithoutChangingSettlement() {
+    Fixture f=fixture(2,2);
+    f.assets().forEach(asset->approve(asset,true));
+    assertNull(((Map<?,?>) review.task(f.task())).get("quality"));
+    jdbc.update("""
+        update generation_tasks set image_parameters='{"quality":"high","outputFormat":"jpeg"}',
+          reference_object_key='private-only' where id=?
+        """,f.task());
+    jdbc.update("update generation_assets set pixel_width=1672,pixel_height=941,content_type='image/jpeg',byte_size=1024 where task_id=?",f.task());
+    var row=(Map<?,?>)review.task(f.task());
+    assertEquals("high",row.get("quality"));
+    assertEquals(true,row.get("has_reference_image"));
+    assertFalse(row.toString().contains("private-only"));
+    var tasks=(List<Map<String,Object>>)review.tasks("all",null,null,null);
+    assertEquals("jpeg",tasks.stream().filter(task->f.task().equals(task.get("id"))).findFirst().orElseThrow().get("output_format"));
+    assertEquals(1024L,((List<Map<String,Object>>)review.assets(f.task())).getFirst().get("byte_size"));
+    publishInspiration(f,0,"test");
+    review.publishInspirationsFromTasks(new GenerationReviewController.InspirationBatchTaskRequest(List.of(f.task())));
+    var items=((List<Map<String,Object>>)review.inspirations("published")).stream()
+        .filter(item->f.assets().contains(item.get("asset_id"))).toList();
+    assertEquals(2,items.size());
+    for (var item:items) {
+      assertEquals(2,item.get("image_count"));
+      assertEquals("high",item.get("quality"));
+      assertEquals("jpeg",item.get("output_format"));
+      assertEquals(1672,item.get("pixel_width"));
+    }
+    var users=new com.dreamspace.admin.users.UserAdminController(jdbc);
+    for (boolean allowed : List.of(false,true)) {
+      var rows=(List<Map<String,Object>>)users.tasks(allowed,f.user(),1,20).get("items");
+      assertEquals(allowed, rows.getFirst().containsKey("quality"));
+      var details=new com.dreamspace.admin.operations.OperationsAdminController(jdbc)
+          .reconciliationDetails(allowed, null, null, f.task().toString());
+      assertEquals(allowed, ((List<Map<String,Object>>)details.get("tasks")).getFirst().containsKey("output_format"));
+    }
+    assertEquals(1,number("select count(*) from credit_transactions where task_id=? and type='charge'",f.task()));
+  }
+
+  @Test void batchPublishCreatesOnlyEligibleInspirationsAndSkipsPrivateAndRepeatedAssets() {
+    Fixture visible=fixture(2,2);visible.assets().forEach(asset->approve(asset,true));
+    Fixture privateSource=fixture(2,2);privateSource.assets().forEach(asset->approve(asset,true));
+    long chargesBefore=number("select count(*) from credit_transactions where task_id in (?,?) and type='charge'",visible.task(),privateSource.task());
+    jdbc.update("update generation_tasks set is_private=true where id=?",privateSource.task());
+    UUID eligible=visible.assets().getFirst(),privateAsset=privateSource.assets().getFirst(),missing=UUID.randomUUID();
+    @SuppressWarnings("unchecked") Map<String,Object> first=(Map<String,Object>)review.publishInspirations(new GenerationReviewController.InspirationBatchPublishRequest(List.of(eligible,privateAsset,missing)));
+    assertEquals(3,first.get("requestedCount"));assertEquals(1,first.get("publishedCount"));assertEquals(2,first.get("skippedCount"));
+    assertEquals(1,number("select count(*) from inspiration_items where asset_id=?",eligible));
+    assertEquals(0,number("select count(*) from inspiration_items where asset_id=?",privateAsset));
+    assertEquals("",jdbc.queryForObject("select title from inspiration_items where asset_id=?",String.class,eligible));
+    assertEquals("推荐",jdbc.queryForObject("select category from inspiration_items where asset_id=?",String.class,eligible));
+    assertEquals("test-only",jdbc.queryForObject("select public_prompt from inspiration_items where asset_id=?",String.class,eligible));
+    @SuppressWarnings("unchecked") Map<String,Object> repeated=(Map<String,Object>)review.publishInspirations(new GenerationReviewController.InspirationBatchPublishRequest(List.of(eligible)));
+    assertEquals(0,repeated.get("publishedCount"));assertEquals(1,repeated.get("skippedCount"));
+    assertEquals(chargesBefore,number("select count(*) from credit_transactions where task_id in (?,?) and type='charge'",visible.task(),privateSource.task()));
+  }
+
+  @Test void taskBatchPublishExpandsEligibleAssetsAndSkipsPrivateTasks() {
+    Fixture visible=fixture(2,2); visible.assets().forEach(asset -> approve(asset,true));
+    Fixture privateSource=fixture(2,2); privateSource.assets().forEach(asset -> approve(asset,true));
+    jdbc.update("update generation_tasks set is_private=true where id=?", privateSource.task());
+    @SuppressWarnings("unchecked") Map<String,Object> result=(Map<String,Object>)review.publishInspirationsFromTasks(
+        new GenerationReviewController.InspirationBatchTaskRequest(List.of(visible.task(), privateSource.task())));
+    assertEquals(2,result.get("requestedTaskCount"));
+    assertEquals(2,result.get("publishedCount"));
+    assertEquals(1,result.get("skippedCount"));
+    assertEquals(2,number("select count(*) from inspiration_items where asset_id in (?,?)",visible.assets().getFirst(),visible.assets().get(1)));
+    assertEquals(0,number("select count(*) from inspiration_items where asset_id in (?,?)",privateSource.assets().getFirst(),privateSource.assets().get(1)));
+  }
+
+  @Test void batchInspirationFailureDoesNotPartiallyChangeRows() {
+    Fixture visible=fixture(2,2);approve(visible.assets().getFirst(),true);
+    UUID visibleId=publishInspiration(visible,0,"visible");
+    Fixture privateSource=fixture(2,2);approve(privateSource.assets().getFirst(),true);
+    jdbc.update("update generation_tasks set is_private=true where id=?",privateSource.task());
+    UUID privateAsset=privateSource.assets().getFirst();
+    UUID privateId=UUID.randomUUID();
+    jdbc.update("""
+        insert into inspiration_items(id,asset_id,title,public_prompt,category,authorization_status,review_status,publish_status)
+        values(?,?,?,'test prompt','摄影','internal','approved','off_shelf')
+        """,privateId,privateAsset,"private-source");
+
+    var privateFailure=assertThrows(ResponseStatusException.class,()->review.updateInspirationsStatus(
+        new GenerationReviewController.InspirationBatchStatusRequest(List.of(visibleId,privateId),"published")));
+    assertEquals(409,privateFailure.getStatusCode().value());
+    assertEquals("published",jdbc.queryForObject("select publish_status from inspiration_items where id=?",String.class,visibleId));
+    assertEquals("off_shelf",jdbc.queryForObject("select publish_status from inspiration_items where id=?",String.class,privateId));
+
+    var missingFailure=assertThrows(ResponseStatusException.class,()->review.updateInspirationsStatus(
+        new GenerationReviewController.InspirationBatchStatusRequest(List.of(visibleId,UUID.randomUUID()),"off_shelf")));
+    assertEquals(404,missingFailure.getStatusCode().value());
+    assertEquals("published",jdbc.queryForObject("select publish_status from inspiration_items where id=?",String.class,visibleId));
+  }
+
+  private void approve(UUID asset, boolean result) {
+    review.review(asset, new GenerationReviewController.ReviewRequest(result));
+  }
+
+  @SuppressWarnings("unchecked") private UUID publishInspiration(Fixture f,int index,String title) {
+    var created=(Map<String,Object>)review.publishInspiration(f.task(),new GenerationReviewController.InspirationRequest(index));
+    return (UUID)created.get("id");
+  }
+
+  private Fixture fixture(int requested, int actual) {
+    UUID user = UUID.randomUUID(), task = UUID.randomUUID(), reserve = UUID.randomUUID();
+    jdbc.update("insert into users(id,email,password_hash) values(?,?,?)", user, user + "@test.invalid", "test-only");
+    jdbc.update("insert into credit_accounts(user_id,available_points,frozen_points) values(?,?,?)", user, 10-requested, requested);
+    jdbc.update("""
+        insert into generation_tasks(id,user_id,idempotency_key,prompt,aspect_ratio,resolution,image_count,status,reserved_points,claim_token)
+        values(?,?,?,'test-only','1:1','2K',?,?,?,?)
+        """, task, user, task.toString(), requested, actual == 0 ? "running" : "reviewing", requested,
+        actual == 0 ? UUID.randomUUID() : null);
+    jdbc.update("insert into credit_transactions(id,user_id,task_id,type,points,idempotency_key) values(?,?,?,'reserve',?,?)",
+        reserve, user, task, requested, "task:" + task + ":reserve");
+    UUID plan = jdbc.queryForObject("select v.id from plan_versions v join plans p on p.id=v.plan_id where p.code='PLAN_10'", UUID.class);
+    var grants = new java.util.ArrayList<UUID>();
+    for (int i = 0; i < 2; i++) {
+      UUID sub = UUID.randomUUID(), grant = UUID.randomUUID();
+      int points = i == 0 ? 1 : 9;
+      jdbc.update("""
+          insert into subscriptions(id,user_id,plan_version_id,plan_code_snapshot,price_cents,granted_points)
+          values(?,?,?,'PLAN_10',1000,?)
+          """, sub, user, plan, points);
+      jdbc.update("insert into credit_grants(id,subscription_id,user_id,granted_points,created_at) values(?,?,?,?,?::timestamptz)",
+          grant, sub, user, points, "2026-01-0" + (i + 1) + " 00:00:00+08");
+      jdbc.update("insert into credit_allocations(transaction_id,grant_id,points) values(?,?,?)", reserve, grant, i == 0 ? 1 : requested - 1);
+      grants.add(grant);
+    }
+    var assets = new java.util.ArrayList<UUID>();
+    for (int i = 0; i < actual; i++) {
+      UUID asset = UUID.randomUUID();
+      jdbc.update("insert into generation_assets(id,task_id,asset_index,object_key) values(?,?,?,?)", asset, task, i, "test/" + asset);
+      assets.add(asset);
+    }
+    return new Fixture(user, task, assets, grants);
+  }
+
+  private long number(String sql, Object... args) { return jdbc.queryForObject(sql, Long.class, args); }
+  private void balance(Fixture f, long available, long frozen, long charged, String status) {
+    assertEquals(available, number("select available_points from credit_accounts where user_id=?", f.user()));
+    assertEquals(frozen, number("select frozen_points from credit_accounts where user_id=?", f.user()));
+    assertEquals(charged, number("select charged_points from generation_tasks where id=?", f.task()));
+    assertEquals(status, jdbc.queryForObject("select status from generation_tasks where id=?", String.class, f.task()));
+  }
+  private void grants(Fixture f, long first, long second) {
+    for (int i = 0; i < 2; i++) {
+      long expected = i == 0 ? first : second;
+      assertEquals(expected, number("select consumed_points from credit_grants where id=?", f.grants().get(i)));
+      assertEquals(expected, number("select s.used_points from subscriptions s join credit_grants g on g.subscription_id=s.id where g.id=?", f.grants().get(i)));
+    }
+  }
+  private record Fixture(UUID user, UUID task, List<UUID> assets, List<UUID> grants) {}
+}

@@ -1,0 +1,57 @@
+spring:
+  servlet:
+    multipart:
+      max-file-size: 49MB
+      max-request-size: 50MB
+  application:
+    name: user-api
+  data:
+    redis:
+      url: ${REDIS_URL:redis://127.0.0.1:6379}
+  datasource:
+    url: ${DATABASE_URL:jdbc:postgresql://127.0.0.1:5432/dreamspace_dev}
+    username: ${DATABASE_USERNAME:wing}
+    password: ${DATABASE_PASSWORD:}
+dream-space:
+  user:
+    id: ${USER_DEMO_ID:00000000-0000-0000-0000-000000000001}
+    username: ${USER_DEMO_USERNAME:demo-user}
+    password: ${USER_DEMO_PASSWORD:demo-pass}
+    session-seconds: ${USER_SESSION_SECONDS:28800}
+    credential-encryption-key: ${USER_CREDENTIAL_ENCRYPTION_KEY:${ADMIN_CREDENTIAL_ENCRYPTION_KEY:}}
+    credential-encryption-key-previous: ${USER_CREDENTIAL_ENCRYPTION_KEY_PREVIOUS:${ADMIN_CREDENTIAL_ENCRYPTION_KEY_PREVIOUS:}}
+    payment-success-url: ${USER_PAYMENT_SUCCESS_URL:http://127.0.0.1:5173/#recharge/success}
+    payment-cancel-url: ${USER_PAYMENT_CANCEL_URL:http://127.0.0.1:5173/#recharge/cancel}
+  payment:
+    trusted-proxy-cidrs: ${DREAM_SPACE_PAYMENT_TRUSTED_PROXY_CIDRS:}
+  rate-limit:
+    generation-per-user: ${GENERATION_RATE_LIMIT_PER_USER:60}
+    generation-platform: ${GENERATION_RATE_LIMIT_PLATFORM:300}
+    window-seconds: ${GENERATION_RATE_LIMIT_WINDOW_SECONDS:60}
+  storage:
+    backend: ${OBJECT_STORAGE_BACKEND:local}
+    root: ${OBJECT_STORAGE_ROOT:.runtime/objects}
+    bucket: ${OBJECT_STORAGE_BUCKET:dreamspace}
+    endpoint: ${OBJECT_STORAGE_ENDPOINT:}
+    access-key: ${OBJECT_STORAGE_ACCESS_KEY:}
+    secret-key: ${OBJECT_STORAGE_SECRET_KEY:}
+    region: ${OBJECT_STORAGE_REGION:us-east-1}
+    path-style: ${OBJECT_STORAGE_PATH_STYLE:true}
+    connect-timeout-seconds: ${OBJECT_STORAGE_CONNECT_TIMEOUT_SECONDS:5}
+    read-timeout-seconds: ${OBJECT_STORAGE_READ_TIMEOUT_SECONDS:30}
+  queue:
+    stream: ${QUEUE_STREAM:dreamspace:generation:tasks}
+    consumer-group: ${QUEUE_GROUP:generation-workers}
+    lease-seconds: ${QUEUE_LEASE_SECONDS:60}
+    batch-size: ${QUEUE_BATCH_SIZE:10}
+server:
+  port: ${PORT:8081}
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      probes:
+        enabled: true

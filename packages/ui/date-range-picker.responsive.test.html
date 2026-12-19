@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Date picker viewport matrix</title>
+<style>body{font:14px system-ui;margin:16px}button{padding:10px}iframe{display:block;border:1px solid #ccc;margin-top:12px;height:812px}li[data-pass="false"]{color:#b42318}pre{white-space:pre-wrap}</style>
+<h1>Date picker viewport matrix</h1><button id="run">Run viewport matrix</button><p id="status">Ready</p><ol id="results"></ol><iframe id="frame" title="Component viewport fixture" src="./date-range-picker.browser.test.html"></iframe>
+<script type="module">
+const frame=document.querySelector('#frame'),list=document.querySelector('#results'),status=document.querySelector('#status');
+const tick=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+const ok=(v,message)=>{if(!v)throw new Error(message);};
+function item(name,pass,detail){const li=document.createElement('li');li.dataset.pass=String(pass);li.textContent=`${pass?'PASS':'FAIL'} ${name}: ${detail}`;list.append(li);}
+async function runSuite(){const doc=frame.contentDocument;doc.querySelector('#run').click();await new Promise(resolve=>{const s=doc.querySelector('#status');const obs=new MutationObserver(()=>{if(s.textContent!=='Running'){obs.disconnect();resolve();}});obs.observe(s,{childList:true});});return frame.contentDocument.querySelector('#status').textContent;}
+function panel(){return frame.contentDocument.querySelector('#range').shadowRoot.querySelector('.popover');}
+function trigger(){return frame.contentDocument.querySelector('#range').shadowRoot.querySelector('.trigger');}
+function bounds(){const r=panel().getBoundingClientRect(),w=frame.contentWindow;ok(r.left>=0&&r.right<=w.innerWidth+1&&r.top>=0&&r.bottom<=w.innerHeight+1,JSON.stringify(r));return `${w.innerWidth}x${w.innerHeight}; panel ${Math.round(r.width)}x${Math.round(r.height)}`;}
+document.querySelector('#run').addEventListener('click',async()=>{
+ list.replaceChildren();status.textContent='Running';let count=0,total=0;
+ for(const width of [375,390,560,561,768,1280]){total++;try{frame.style.width=width+'px';await tick();ok(frame.contentWindow.innerWidth===width,'Unexpected iframe viewport');const result=await runSuite();ok(result==='24/24 passed',result);item(`viewport ${width}`,true,result);count++;}catch(e){item(`viewport ${width}`,false,e.message);}}
+ total++;try{
+  frame.style.width='1280px';await tick();trigger().click();await tick();bounds();ok(panel().style.top.length>0,'Desktop coordinates missing');
+  for(const width of [375,768,390,1280]){frame.style.width=width+'px';await tick();bounds();if(width<=560)ok(panel().style.top===''&&panel().style.left==='','Stale desktop coordinates on mobile');else ok(panel().style.top.length>0,'Desktop coordinates not restored');}
+  trigger().click();item('open-panel desktop/mobile round trips',true,'1280 → 375 → 768 → 390 → 1280; no clipped panel');count++;
+ }catch(e){item('open-panel desktop/mobile round trips',false,e.message);}
+ total++;try{
+  frame.style.width='390px';frame.style.height='320px';await tick();trigger().click();await tick();bounds();const p=panel();ok(p.scrollHeight>p.clientHeight,'Short viewport should allow scrolling');p.scrollTop=p.scrollHeight;await tick();const apply=p.querySelector('.apply').getBoundingClientRect();ok(apply.bottom<=frame.contentWindow.innerHeight&&apply.top>=0,'Confirmation is unreachable');trigger().click();item('short viewport overflow recovery',true,'390x320; scroll reaches confirmation');count++;
+ }catch(e){item('short viewport overflow recovery',false,e.message);}
+ frame.style.width='390px';frame.style.height='812px';await tick();
+ status.textContent=`${count}/${total} matrix checks passed`;status.dataset.passed=String(count);status.dataset.total=String(total);
+});
+</script></html>

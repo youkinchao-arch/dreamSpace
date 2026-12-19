@@ -1,0 +1,93 @@
+# 技术架构
+
+[返回首页](../../README.md) · [功能架构](functional-architecture.md) · [数据关系](../data/er-diagram.md) · [部署手册](../operations/deployment.md)
+
+## 组件和信任边界
+
+用户端和管理端是两个独立的 Vue 3 应用。Vite 构建静态文件，生产入口负责同源分发和按前缀转发。三个 Spring Boot 服务各自运行在 Java 21 进程中。共享代码通过 Maven 模块引入，进程间的业务状态保存在公共依赖中。
+
+```mermaid
+flowchart TB
+  U[创作者] --> L[用户入口 / HTTPS]
+  L --> F[user-web 静态资源]
+  L -->|/api/user/| A[user-api 实例池]
+  O[运营人员] --> V[受控管理入口]
+  V --> H[admin-web 单一站点]
+  V -->|/api/admin/| M[admin-api 单实例]
+  A --> P[(PostgreSQL)]
+  M --> P
+  A --> R[(Redis)]
+  M --> R
+  P -->|Outbox 待发送事件| Q[事件发布器]
+  Q -->|XADD| R
+  R -->|Streams 消费组| W[generation-worker]
+  W --> P
+  W --> S[(私有对象存储)]
+  A --> S
+  M --> S
+  W --> T[主节点 / 可选备用节点]
+```
+
+图中的事件发布器是共享模块的定时任务，无需额外部署。管理面保持单实例，管理主机故障会中断管理操作。分离部署时，已有用户节点与 Worker 仍依赖共享数据库、队列、存储及有效配置。共享依赖和入口自身的高可用由部署方负责。
+
+| 组件 | 主要职责 | 关键实现 |
+| --- | --- | --- |
+| 用户服务 | 用户会话、参数与所有权校验、限流、预占、作品和支付 | [user-api](../../services/user-api/src/main/java/com/dreamspace/user) |
+| 管理服务 | 工号会话、角色权限、运营写入、审核及监控 | [admin-api](../../services/admin-api/src/main/java/com/dreamspace/admin) |
+| 生成服务 | 领取、容量判断、调用尝试、结果持久化、恢复 | [GenerationTaskConsumer](../../services/generation-worker/src/main/java/com/dreamspace/worker/GenerationTaskConsumer.java) |
+| 共享逻辑 | 请求标识、加密、队列、存储、结算及观测 | [shared-kernel](../../services/shared-kernel/src/main/java/com/dreamspace/shared) |
+| 接口与前端共用组件 | 类型、接口基线、日期选择器 | [packages](../../packages/README.md) |
+
+## 从提交到结算
+
+```mermaid
+sequenceDiagram
+  actor U as 用户
+  participant A as user-api
+  participant D as PostgreSQL
+  participant R as Redis Streams
+  participant W as Worker
+  participant G as 模型节点
+  participant S as 对象存储
+  U->>A: 提示词、画面参数及幂等标识
+  A->>D: 校验归属与价格，预占、创建任务与 Outbox
+  A-->>U: 返回任务标识
+  D-->>R: 发布器投递待发送事件
+  R->>W: 消费组分配事件
+  W->>D: Inbox 去重，检查并发与领取令牌
+  W->>G: 调用已启用节点
+  alt 得到可用图片
+    G-->>W: 图片及请求标识
+    W->>S: 写入结果
+    W->>D: 保存资产，进入审核流程
+    D->>D: 审核结论触发实扣与释放
+  else 明确失败且无可用备节点
+    W->>D: 标记失败并释放
+  else 上游结果不确定
+    W->>D: 保留预占，记录待核对
+  end
+  W->>D: 完成可确认的 Inbox 事件
+  W->>R: 提交后 ACK
+  U->>A: 查看任务与可下载作品
+```
+
+**任务与消息分开管理。** 消费事件已确认时，任务仍可能处于待人工审核或待核对状态。容量不足时延后执行，未完成的消息保留重试机会。客户端提交超时应先查原任务，避免生成新的业务请求。
+
+- **排队**。任务使用用户范围内的幂等约束。发布器用 `FOR UPDATE SKIP LOCKED` 读取未发送事件，Redis 接受后记录发布时间。出现写入后进程退出等情况，消息可能再次投递。
+- **领取**。持久化 Inbox 用逻辑消费者和事件 ID 去重。任务行锁、领取令牌及用户、模型节点、平台并发限制共同保护执行。机器数量增加不意味着可超过平台限额。
+- **上游**。当前生成路径校验 `openai_images` 协议与 `gpt-image-2`。最多一个启用模型，每个模型最多一个主节点和一个备用节点。明确的厂商失败和指定节点配置错误可尝试备用节点。请求已发出但响应未知、尝试记录失败等情况进入核对流程，不用重复调用猜测结果。
+- **保存**。图片对象与数据库事务分开提交。按任务和图片序号唯一标识结果。过期领取恢复会检查完整对象和上游尝试信息，能恢复时重建资产记录，证据不足时保留待核对状态。默认过期判断为 15 分钟。
+- **审核与点数**。开启人工审核时保留预占至审核完成，关闭时按自动审核策略处理。按到账批次 FIFO 分摊。预占、扣减、释放与退款分别记录，单张失败不应导致整批按成功扣费。
+
+## 横向扩展的条件
+
+同一业务环境的用户节点必须共享数据库、Redis 会话和限流空间、私有桶及解密配置。入口按健康状态分流，无需把用户固定到单台 API。各环境使用独立依赖，防止误读会话和消息。
+
+当前源码基线的 Worker 使用固定 Redis 消费名和轮询租约。跨主机运行还需将实例身份与持久化 Inbox 逻辑名分开，接管故障实例未确认的消息，并通过双节点恢复验证。在完成这些步骤前只运行一个 Worker。扩容不能只复制服务进程。
+
+## 可观测性和数据保护
+
+- 三个后端在本机提供 `/actuator/health`、`/actuator/info` 和指标。健康检查需包含 PostgreSQL 和 Redis。就绪探针、对象存储读写和业务准入分别验证。
+- 使用请求标识、任务 ID、事件 ID、尝试序号和上游请求标识关联问题。监控采样、定时任务运行记录、生命周期事件、告警和通知投递分别持久化。
+- 管理与用户会话使用独立 Redis 前缀。运营权限由服务端验证。访问私有图片先做归属、审核和可见性检查。凭据加密密钥独立于数据库保管。
+- [运行手册](../operations/runbook.md)说明消息堆积、结果不确定和存储故障时的处理方式。

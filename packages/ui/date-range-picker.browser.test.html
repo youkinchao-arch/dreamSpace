@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Date picker browser regression</title>
+<style>
+body{font:14px system-ui;margin:24px;background:#f5f7f8;color:#202938}button{font:inherit;padding:8px;margin:4px}#fixtures{max-width:560px}#results{padding-left:24px}li{margin:4px 0}li[data-pass="false"]{color:#b42318}section{margin:18px 0}#interactive{max-width:560px}pre{white-space:pre-wrap;overflow-wrap:anywhere}.dark{color-scheme:dark;--date-picker-surface:#111a2c;--date-picker-text:#e2e8f0;--date-picker-border:#303b50;--date-picker-muted:#9ca9bc;padding:12px;background:#080e1e}
+</style>
+<h1>Date picker browser regression</h1>
+<button id="run">Run regression suite</button><button id="theme">Toggle fixture theme</button><button id="locale">Toggle fixture locale</button><button id="remount">Destroy and remount</button><button id="disable">Toggle disabled</button>
+<div id="fixtures"></div><p id="status" role="status">Ready</p><ol id="results"></ol>
+<section id="interactive"><h2>Interactive date range</h2><div id="range"></div><h2>Interactive datetime range</h2><div id="datetime"></div><h2>Interactive single date</h2><div id="single"></div><pre id="selection">No selection applied</pre></section>
+<script type="module" src="./date-range-picker.browser.test.js"></script>
+</html>

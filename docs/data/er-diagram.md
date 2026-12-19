@@ -1,0 +1,71 @@
+# 核心数据关系
+
+[技术架构](../architecture/system-architecture.md) · [字段字典](data-dictionary.md) · [全部活动迁移](../../database/migrations)
+
+图中列出主要数据关系。可选外键、唯一索引与状态约束以对应迁移为准。运行时读写必须检查当前用户和对象归属。
+
+## 身份与运营
+
+```mermaid
+erDiagram
+    USERS ||--o{ USER_AUTH_IDENTITIES : authenticates
+    USERS ||--o{ AGREEMENT_ACCEPTANCES : accepts
+    USERS ||--o{ USER_PROFILE_AUDITS : updates
+    ADMIN_USERS ||--o{ ADMIN_USER_ROLES : assigned
+    ROLES ||--o{ ADMIN_USER_ROLES : defines
+    ROLES ||--o{ ROLE_PERMISSIONS : has
+    PERMISSIONS ||--o{ ROLE_PERMISSIONS : grants
+    OPERATIONS_ALERTS ||--o{ OPERATIONS_ALERT_DELIVERIES : delivers
+```
+
+工号与用户分表。后台角色具有多个权限点。普通运营审计、价格变更、模型配置、凭据轮换和运行告警各自保留记录。
+
+## 套餐、兑换、付款与点数
+
+```mermaid
+erDiagram
+    PLANS ||--o{ PLAN_VERSIONS : versions
+    PLAN_VERSIONS ||--o{ REDEMPTION_BATCHES : issues
+    REDEMPTION_BATCHES ||--o{ REDEMPTION_CODES : contains
+    REDEMPTION_CODES ||--o| REDEMPTION_RECORDS : redeems
+    REDEMPTION_CODES o|--o{ REFUND_ORDERS : linked
+    USERS ||--o{ SUBSCRIPTIONS : owns
+    PLAN_VERSIONS ||--o{ SUBSCRIPTIONS : snapshots
+    SUBSCRIPTIONS ||--o| REDEMPTION_RECORDS : created_by
+    USERS ||--o| CREDIT_ACCOUNTS : balance
+    USERS ||--o{ CREDIT_GRANTS : receives
+    USERS ||--o{ CREDIT_TRANSACTIONS : records
+    CREDIT_TRANSACTIONS ||--o{ CREDIT_ALLOCATIONS : splits
+    CREDIT_GRANTS ||--o{ CREDIT_ALLOCATIONS : funds
+    USERS ||--o{ PAYMENT_ORDERS : pays
+    PLAN_VERSIONS ||--o{ PAYMENT_ORDERS : prices
+    PAYMENT_ORDERS ||--o{ PAYMENT_EVENTS : reports
+    PAYMENT_ORDERS ||--o{ PAYMENT_REFUNDS : refunds
+    PAYMENT_ORDERS ||--o{ PAYPAL_PAYMENT_OPERATIONS : tracks
+```
+
+点数账户是汇总。复核时需关联发放批次、流水和分摊。兑换码退款与直接支付退款使用不同业务记录，不能根据相同金额合并。
+
+## 生成与发布
+
+```mermaid
+erDiagram
+    USERS ||--o{ GENERATION_SESSIONS : starts
+    USERS ||--o{ GENERATION_REFERENCE_UPLOADS : uploads
+    GENERATION_SESSIONS o|--o{ GENERATION_TASKS : contains
+    USERS ||--o{ GENERATION_TASKS : submits
+    GENERATION_TASKS ||--o{ TASK_ATTEMPTS : attempts
+    GENERATION_TASKS ||--o{ GENERATION_ASSETS : produces
+    GENERATION_TASKS ||--o{ GENERATION_PRIVACY_AUDITS : changes
+    GENERATION_TASKS o|--o{ CREDIT_TRANSACTIONS : charges
+    GENERATION_ASSETS ||--o| INSPIRATION_ITEMS : publishes
+    INSPIRATION_ITEMS ||--o{ INSPIRATION_FAVORITES : saves
+    INSPIRATION_ITEMS ||--o{ INSPIRATION_LIKES : likes
+    USERS ||--o{ AUTHOR_FOLLOWS : follows
+    MODEL_PROVIDERS ||--o{ PROVIDER_CREDENTIALS : owns
+    MODEL_PROVIDERS ||--o{ MODELS : supplies
+    MODELS ||--o{ MODEL_ENDPOINTS : configures
+    MODEL_ENDPOINTS ||--o{ TASK_ATTEMPTS : serves
+```
+
+事件发布和消费通过业务对象标识、事件 ID 及逻辑消费者关联。Outbox 到 Redis 再到 Inbox 是消息链路，跨存储没有外键。图片二进制位于私有对象存储，数据库保存对象键、尺寸、审核与清理信息。

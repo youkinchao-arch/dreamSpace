@@ -1,0 +1,60 @@
+spring:
+  application:
+    name: admin-api
+  data:
+    redis:
+      url: ${REDIS_URL:redis://127.0.0.1:6379}
+  datasource:
+    url: ${DATABASE_URL:jdbc:postgresql://127.0.0.1:5432/dreamspace_dev}
+    username: ${DATABASE_USERNAME:wing}
+    password: ${DATABASE_PASSWORD:}
+dream-space:
+  admin:
+    employee-no: ${ADMIN_EMPLOYEE_NO:admin}
+    password: ${ADMIN_PASSWORD:ChangeMe2099!}
+    signing-key: ${ADMIN_SIGNING_KEY:dev-only-change-this-key}
+    credential-encryption-key: ${ADMIN_CREDENTIAL_ENCRYPTION_KEY:}
+    credential-encryption-key-previous: ${ADMIN_CREDENTIAL_ENCRYPTION_KEY_PREVIOUS:}
+  storage:
+    backend: ${OBJECT_STORAGE_BACKEND:local}
+    root: ${OBJECT_STORAGE_ROOT:.runtime/objects}
+    bucket: ${OBJECT_STORAGE_BUCKET:dreamspace}
+    endpoint: ${OBJECT_STORAGE_ENDPOINT:}
+    access-key: ${OBJECT_STORAGE_ACCESS_KEY:}
+    secret-key: ${OBJECT_STORAGE_SECRET_KEY:}
+    region: ${OBJECT_STORAGE_REGION:us-east-1}
+    path-style: ${OBJECT_STORAGE_PATH_STYLE:true}
+    connect-timeout-seconds: ${OBJECT_STORAGE_CONNECT_TIMEOUT_SECONDS:5}
+    read-timeout-seconds: ${OBJECT_STORAGE_READ_TIMEOUT_SECONDS:30}
+  backup:
+    directory: ${BACKUP_DIR:.runtime/backups/postgres}
+
+  operations:
+    alert-refresh-ms: ${OPERATIONS_ALERT_REFRESH_MS:30000}
+    alert-initial-delay-ms: ${OPERATIONS_ALERT_INITIAL_DELAY_MS:10000}
+    notifications:
+      webhook-url: ${OPERATIONS_ALERT_WEBHOOK_URL:}
+      webhook-secret: ${OPERATIONS_ALERT_WEBHOOK_SECRET:}
+      batch-size: ${OPERATIONS_ALERT_BATCH_SIZE:10}
+      max-attempts: ${OPERATIONS_ALERT_MAX_ATTEMPTS:8}
+      request-timeout-ms: ${OPERATIONS_ALERT_REQUEST_TIMEOUT_MS:5000}
+      lease-seconds: ${OPERATIONS_ALERT_LEASE_SECONDS:60}
+      retry-base-seconds: ${OPERATIONS_ALERT_RETRY_BASE_SECONDS:10}
+      dispatch-ms: ${OPERATIONS_ALERT_DISPATCH_MS:5000}
+      initial-delay-ms: ${OPERATIONS_ALERT_DISPATCH_INITIAL_DELAY_MS:15000}
+  queue:
+    stream: ${QUEUE_STREAM:dreamspace:generation:tasks}
+    consumer-group: ${QUEUE_GROUP:generation-workers}
+    lease-seconds: ${QUEUE_LEASE_SECONDS:60}
+    batch-size: ${QUEUE_BATCH_SIZE:10}
+server:
+  port: ${PORT:8082}
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      probes:
+        enabled: true

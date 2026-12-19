@@ -1,0 +1,45 @@
+#app .ui-icon { width: 18px; height: 18px; flex: none; stroke-width: 1.75; }
+#app .nav-icon { width: 20px; height: 20px; flex: none; }
+#app .nav-btn { position: relative; }
+#app .toolbar { padding: 10px 14px; gap: 8px; align-items: center; border-color: #eef0f3; }
+#app .toolbar .search { flex: 1 1 240px; max-width: 400px; }
+#app .search::before { content: none; }
+#app .search > .ui-icon { position: absolute; left: 13px; top: 12px; color: #9098a3; pointer-events: none; }
+#app .search .input { padding-left: 40px; }
+#app .toolbar > .select { min-width: 140px; }
+#app .toolbar .right { color: #79818d; font-size: 12px; }
+#app .table-wrap { max-width: 100%; overflow: auto; overscroll-behavior-x: contain; }
+#app table { font-variant-numeric: tabular-nums; }
+#app th { height: 48px; padding: 12px 18px; background: #f8f9fb; color: #727b88; font-size: 12px; font-weight: 500; border-color: #eef0f3; }
+#app td { padding: 16px 18px; height: 60px; color: #3d4653; font-size: 13px; border-color: #eef0f3; line-height: 1.6; }
+#app td strong { color: #252d38; font-weight: 600; }
+#app tbody tr:hover { background: #f8fafb; }
+#app tbody tr:last-child td { border-bottom: 0; }
+#app td .link { min-height: 32px; padding: 6px 9px; margin: 0 2px; border-radius: 6px; font-size: 13px; }
+#app td .link:hover:not(:disabled) { background: #eaf5f1; }
+#app td .link.danger-text:hover:not(:disabled) { background: #fff0f0; }
+#app .link:disabled { opacity: .45; cursor: not-allowed; }
+#app .status { min-height: 25px; padding: 2px 9px; border-radius: 6px; font-size: 12px; white-space: nowrap; line-height: 1.5; }
+#app .status.ok { color: #168263; background: #eaf7ef; }
+#app .status.wait { color: #a06a1c; background: #fff6e6; }
+#app .status.fail { color: #bf4545; background: #fff0f0; }
+#app .status.info { color: #4776c3; background: #edf3ff; }
+#app .status::before { width: 5px; height: 5px; flex: none; }
+#app .empty { height: 160px; padding: 36px 20px; color: #8b929c; white-space: normal; }
+#app .generation-tasks-panel th { position: sticky; top: 0; z-index: 1; }
+#app .pagination { flex-wrap: wrap; padding: 16px 20px; gap: 12px; border-color: #eef0f3; }
+#app .pagination label { display: inline-flex; align-items: center; gap: 8px; margin-right: auto; }
+#app .pagination .btn { height: 34px; font-size: 13px; }
+#app .toast { display: flex; align-items: flex-start; gap: 10px; width: max-content; max-width: min(460px, calc(100vw - 32px)); right: 24px; bottom: 24px; padding: 16px 20px; border: 1px solid #e5e9ed; border-radius: 8px; background: #fff; color: #354150; box-shadow: 0 8px 32px rgb(20 32 45 / 14%); font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; z-index: 100; animation: toast-enter .18s ease-out; }
+#app .toast .ui-icon { color: #168875; margin-top: 3px; }
+@keyframes toast-enter { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+@media (max-width: 760px) {
+  #app .toolbar { padding: 14px; }
+  #app .toolbar .search { max-width: none; flex-basis: 100%; }
+  #app .toolbar > .select { flex: 1 1 140px; }
+  #app .pagination { padding: 14px; gap: 8px; }
+  #app .pagination label { flex-basis: 100%; }
+  #app .nav-badge { position: absolute; right: 0; top: 0; min-width: 15px; height: 15px; padding: 0 3px; font-size: 10px; }
+  #app .toast { right: 16px; bottom: 16px; }
+}
+@media (prefers-reduced-motion: reduce) { #app .toast { animation: none; } }

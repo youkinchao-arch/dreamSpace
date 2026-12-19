@@ -1,0 +1,1812 @@
+openapi: 3.1.0
+info:
+  title: Dream Space Internal API Contract
+  version: 0.1.0
+  description: Business endpoints are added only with their MVP work package.
+paths:
+  /api/user/auth/login:
+    post:
+      operationId: userLogin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UserLoginRequest' }
+      responses:
+        '200': { description: Login success, content: { application/json: { schema: { $ref: '#/components/schemas/UserLoginResponse' } } } }
+        '400': { description: Agreement not accepted }
+        '401': { description: Invalid credentials }
+  /api/user/auth/verification-codes:
+    post:
+      operationId: sendUserRegistrationVerificationCode
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UserVerificationCodeRequest' }
+      responses:
+        '204': { description: Verification email accepted for delivery }
+        '400': { description: Invalid email }
+        '409': { description: Email already registered }
+        '429': { description: Too many verification requests }
+        '503': { description: Email service unavailable }
+  /api/user/auth/register:
+    post:
+      operationId: userRegisterWithEmailVerification
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UserRegisterRequest' }
+      responses:
+        '200':
+          description: Registered and signed in
+          content: { application/json: { schema: { $ref: '#/components/schemas/UserRegisterResponse' } } }
+        '400': { description: Invalid input, agreement or verification code }
+        '409': { description: Email already registered }
+        '429': { description: Too many verification attempts }
+        '503': { description: Email service unavailable }
+  /api/user/auth/me:
+    get:
+      operationId: userMe
+      security: [{ bearerAuth: [] }]
+      responses: { '200': { description: Current user session } }
+  /api/user/auth/logout:
+    post:
+      operationId: userLogout
+      security: [{ bearerAuth: [] }]
+      responses: { '204': { description: Logged out } }
+  /api/user/auth/profile:
+    get:
+      operationId: userPrivateProfile
+      security: [{ bearerAuth: [] }]
+      description: Owner-only account and display identity; never use this response for a public author page.
+      responses:
+        '200': { description: Current private profile, content: { application/json: { schema: { $ref: '#/components/schemas/UserPrivateProfile' } } } }
+        '401': { description: Authentication required }
+  /api/user/auth/profile/identity:
+    patch:
+      operationId: updateUserDisplayIdentity
+      security: [{ bearerAuth: [] }]
+      description: Updates nickname and biography only. Idempotent repeats create no additional audit. Does not change auth timestamp, email, password, balances or existing sessions.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/UserIdentityRequest' } } }
+      responses:
+        '200': { description: Saved private profile, content: { application/json: { schema: { $ref: '#/components/schemas/UserPrivateProfile' } } } }
+        '400': { description: Invalid nickname or biography }
+        '401': { description: Authentication required }
+  /api/user/profile/creations:
+    get:
+      operationId: userOwnCreations
+      security: [{ bearerAuth: [] }]
+      description: Owner-only approved output images, including private tasks. Excludes deleted tasks and physically deleted assets. One row per image; no object keys or provider internals. Sorted by image creation time and asset ID descending. This does not publish any work.
+      parameters:
+        - { in: query, name: cursor, schema: { type: string, maxLength: 180 }, description: Opaque nextCursor from the previous page }
+        - { in: query, name: limit, schema: { type: integer, default: 24, minimum: 1, maximum: 48 } }
+      responses:
+        '200': { description: Private no-store gallery, content: { application/json: { schema: { $ref: '#/components/schemas/OwnCreationsPage' } } } }
+        '400': { description: Invalid cursor or page size }
+        '401': { description: Authentication required }
+  /api/user/social/inspirations/{id}:
+    get:
+      operationId: getInspirationSocialStatus
+      security: [{ bearerAuth: [] }]
+      parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: Current like and favorite state, content: { application/json: { schema: { $ref: '#/components/schemas/SocialStatus' } } } }
+        '401': { description: Authentication required }
+        '404': { description: Inspiration is not currently public }
+  /api/user/social/inspirations/{id}/like:
+    put:
+      operationId: likeInspiration
+      security: [{ bearerAuth: [] }]
+      parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: Idempotent like result, content: { application/json: { schema: { $ref: '#/components/schemas/SocialStatus' } } } }, '401': { description: Authentication required }, '404': { description: Inspiration is not currently public } }
+    delete:
+      operationId: unlikeInspiration
+      security: [{ bearerAuth: [] }]
+      parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: Idempotent unlike result, content: { application/json: { schema: { $ref: '#/components/schemas/SocialStatus' } } } }, '401': { description: Authentication required }, '404': { description: Inspiration is not currently public } }
+  /api/user/social/inspirations/{id}/favorite:
+    put:
+      operationId: favoriteInspiration
+      security: [{ bearerAuth: [] }]
+      parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: Idempotent favorite result, content: { application/json: { schema: { $ref: '#/components/schemas/SocialStatus' } } } }, '401': { description: Authentication required }, '404': { description: Inspiration is not currently public } }
+    delete:
+      operationId: unfavoriteInspiration
+      security: [{ bearerAuth: [] }]
+      parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: Idempotent unfavorite result, content: { application/json: { schema: { $ref: '#/components/schemas/SocialStatus' } } } }, '401': { description: Authentication required }, '404': { description: Inspiration is not currently public } }
+  /api/user/social/authors/{id}:
+    get:
+      operationId: getAuthorFollowStatus
+      security: [{ bearerAuth: [] }]
+      parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: Current follow state and public counts, content: { application/json: { schema: { $ref: '#/components/schemas/FollowStatus' } } } }, '401': { description: Authentication required }, '404': { description: Unknown author } }
+  /api/user/social/authors/{id}/follow:
+    put:
+      operationId: followAuthor
+      security: [{ bearerAuth: [] }]
+      parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: Idempotent follow result, content: { application/json: { schema: { $ref: '#/components/schemas/FollowStatus' } } } }, '401': { description: Authentication required }, '404': { description: Unknown author }, '409': { description: Cannot follow yourself } }
+    delete:
+      operationId: unfollowAuthor
+      security: [{ bearerAuth: [] }]
+      parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: Idempotent unfollow result, content: { application/json: { schema: { $ref: '#/components/schemas/FollowStatus' } } } }, '401': { description: Authentication required }, '404': { description: Unknown author } }
+  /api/user/social/saved/{kind}:
+    get:
+      operationId: getSavedInspirations
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: path, name: kind, required: true, schema: { type: string, enum: [liked, favorites] } }
+        - { in: query, name: cursor, schema: { type: string, maxLength: 180 } }
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 48, default: 24 } }
+      responses: { '200': { description: Private saved list; currently hidden inspirations are omitted, content: { application/json: { schema: { $ref: '#/components/schemas/SavedPage' } } } }, '400': { description: Invalid list type, cursor or page size }, '401': { description: Authentication required } }
+  /api/user/social/following:
+    get:
+      operationId: getFollowingAuthors
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: query, name: cursor, schema: { type: string, maxLength: 180 } }
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 48, default: 24 } }
+      responses: { '200': { description: Private followed author list, content: { application/json: { schema: { $ref: '#/components/schemas/FollowPage' } } } }, '400': { description: Invalid cursor or page size }, '401': { description: Authentication required } }
+  /api/user/social/published:
+    get:
+      operationId: getOwnPublishedInspirations
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: query, name: cursor, schema: { type: string, maxLength: 180 } }
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 48, default: 24 } }
+      responses: { '200': { description: Private list of the current user's published inspirations, content: { application/json: { schema: { $ref: '#/components/schemas/SavedPage' } } } }, '400': { description: Invalid cursor or page size }, '401': { description: Authentication required } }
+  /api/user/credits/history/page:
+    get:
+      operationId: userCreditHistoryPage
+      security: [{ bearerAuth: [] }]
+      description: Owner-only read of existing point ledger. Optional from is inclusive and to is exclusive. Does not create transactions, infer cash payments or change accounting. Stable newest-first keyset paging. The legacy /history array remains available.
+      parameters:
+        - { in: query, name: cursor, schema: { type: string, maxLength: 180 } }
+        - { in: query, name: limit, schema: { type: integer, default: 30, minimum: 1, maximum: 100 } }
+        - { in: query, name: from, schema: { type: string, format: date-time } }
+        - { in: query, name: to, schema: { type: string, format: date-time } }
+      responses:
+        '200': { description: Private no-store ledger page, content: { application/json: { schema: { $ref: '#/components/schemas/UserCreditHistoryPage' } } } }
+        '400': { description: Invalid cursor or page size }
+        '401': { description: Authentication required }
+  /api/user/generation/options:
+    get:
+      operationId: getGenerationOptions
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Server-controlled user-facing generation options
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GenerationOptions' }
+        '401': { description: Authentication required }
+  /api/user/generation/reference-images:
+    post:
+      operationId: uploadGenerationReferenceImage
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary, description: One PNG/JPEG/WebP file, at most 49,000,000 bytes and 16,777,216 decoded pixels }
+      responses:
+        '201': { description: Private temporary image reference, content: { application/json: { schema: { $ref: '#/components/schemas/GenerationReferenceImage' } } } }
+        '400': { description: Unsupported/corrupt image, excess size or dimensions }
+        '401': { description: Authentication required }
+        '503': { description: Configured GPT Image 2 route unavailable }
+  /api/user/generation/reference-images/{id}:
+    get:
+      operationId: getGenerationReferenceImage
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Owner-only private no-store image bytes }
+        '401': { description: Authentication required }
+        '404': { description: Missing, expired or foreign reference }
+    delete:
+      operationId: deleteGenerationReferenceImage
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: Unattached temporary upload scheduled for cleanup }
+        '401': { description: Authentication required }
+        '404': { description: Missing or foreign reference }
+        '409': { description: Reference is retained by a generation task }
+  /api/user/generation/tasks:
+    post:
+      operationId: createGenerationTask
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 128 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateGenerationTaskRequest' }
+      responses:
+        '201':
+          description: Task queued and credits reserved
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GenerationTask' }
+        '400': { description: Invalid generation parameters }
+        '401': { description: Authentication required }
+        '409': { description: Insufficient/unavailable credits, or PRICING_CHANGED before any reservation; refresh prices and confirm again }
+  /api/user/generation/tasks/{taskId}:
+    delete:
+      operationId: deleteGenerationTask
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: path, name: taskId, required: true, schema: { type: string, format: uuid } }
+      description: Retains task and ledger records. Immediately attempts physical deletion of images with no inspiration references. Off-shelf inspirations retain images. Active work finishes safety review and settlement before cleanup. Storage failures are durably retried. Repeated deletion is idempotent.
+      responses:
+        '204': { description: Task hidden and cleanup intent persisted; does not assert storage cleanup succeeded }
+        '401': { description: Authentication required }
+        '404': { description: Task missing or owned by another user }
+    get:
+      operationId: getGenerationTask
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: taskId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Current task state
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GenerationTask' }
+        '401': { description: Authentication required }
+        '404': { description: Task not found }
+  /api/user/generation/tasks/{taskId}/privacy:
+    patch:
+      operationId: setGenerationTaskPrivacy
+      description: Task-wide privacy covers all images, prompt and parameters. Setting true removes all inspiration associations atomically. Setting false never republishes them. Owner only; repeated values are idempotent.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: path, name: taskId, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [privateContent]
+              properties:
+                privateContent: { type: boolean }
+      responses:
+        '200': { description: Updated task, content: { application/json: { schema: { $ref: '#/components/schemas/GenerationTask' } } } }
+        '400': { description: Privacy state required }
+        '401': { description: Authentication required }
+        '404': { description: Task missing, deleted or owned by another user }
+  /api/admin/auth/login:
+    post:
+      operationId: adminLogin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AdminLoginRequest' }
+      responses:
+        '200': { description: Login success, content: { application/json: { schema: { $ref: '#/components/schemas/AdminLoginResponse' } } } }
+        '401': { description: Invalid credentials }
+  /api/admin/auth/me:
+    get:
+      operationId: adminMe
+      security: [{ bearerAuth: [] }]
+      responses: { '200': { description: Current admin session } }
+  /api/admin/auth/logout:
+    post:
+      operationId: adminLogout
+      security: [{ bearerAuth: [] }]
+      responses:
+        '204': { description: Session invalidated }
+        '401': { description: Authentication required }
+  /api/admin/system-settings/pricing/{type}:
+    parameters:
+      - in: path
+        name: type
+        required: true
+        schema: { type: string, enum: [image, video] }
+    get:
+      operationId: getPricingSettings
+      security: [{ bearerAuth: [] }]
+      description: Requires system_settings.read. Video rates are configurable but video task billing is not available.
+      responses:
+        '200':
+          description: Saved configuration with server-computed effective rates
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PricingSettings' }
+        '400': { description: Unknown pricing type }
+        '401': { description: Authentication required }
+        '403': { description: Permission denied }
+    put:
+      operationId: savePricingSettings
+      security: [{ bearerAuth: [] }]
+      description: Requires system_settings.write. Atomic version check and before/after audit; identical retries return the saved configuration.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PricingSettingsInput' }
+      responses:
+        '200':
+          description: Configuration saved
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PricingSettings' }
+        '400': { description: Incomplete promotion, invalid rate or version }
+        '401': { description: Authentication required }
+        '403': { description: Permission denied }
+        '409': { description: Another administrator changed the configuration; reload required }
+  /api/admin/operations/pricing:
+    get:
+      deprecated: true
+      operationId: retiredOperationsPricing
+      security: [{ bearerAuth: [] }]
+      responses:
+        '410': { description: Moved to system-settings/pricing/image; requires system_settings.read }
+    put:
+      deprecated: true
+      operationId: retiredSaveOperationsPricing
+      security: [{ bearerAuth: [] }]
+      responses:
+        '410': { description: Retired write entry; requires system_settings.write }
+  /api/admin/system-settings/mail:
+    get:
+      operationId: getAdminMailSettings
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Non-sensitive SMTP settings and password status
+          content: { application/json: { schema: { $ref: '#/components/schemas/AdminMailSettings' } } }
+        '403': { description: Requires system_settings.read }
+    put:
+      operationId: saveAdminMailSettings
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/AdminMailSettingsRequest' } } }
+      responses:
+        '200': { description: Saved settings, with password redacted, content: { application/json: { schema: { $ref: '#/components/schemas/AdminMailSettings' } } } }
+        '400': { description: Invalid SMTP settings }
+        '403': { description: Requires system_settings.write }
+  /api/admin/system-settings/mail/test-connection:
+    post:
+      operationId: testAdminMailConnection
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/AdminMailSettingsRequest' } } }
+      responses:
+        '200': { description: SMTP connection accepted }
+        '400': { description: Invalid SMTP settings }
+        '502': { description: SMTP connection failed }
+  /api/admin/system-settings/mail/test-email:
+    post:
+      operationId: sendAdminMailTest
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/AdminMailTestRequest' } } }
+      responses:
+        '200': { description: Test message accepted by SMTP server }
+        '400': { description: Invalid recipient, language or template }
+        '502': { description: Test message failed }
+  /api/admin/system-settings/mail/templates/{language}:
+    get:
+      operationId: getAdminMailTemplate
+      security: [{ bearerAuth: [] }]
+      parameters: [{ in: path, name: language, required: true, schema: { type: string, enum: [zh-CN, en] } }]
+      responses:
+        '200': { description: Mail template, content: { application/json: { schema: { $ref: '#/components/schemas/AdminMailTemplate' } } } }
+    put:
+      operationId: saveAdminMailTemplate
+      security: [{ bearerAuth: [] }]
+      parameters: [{ in: path, name: language, required: true, schema: { type: string, enum: [zh-CN, en] } }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/AdminMailTemplateRequest' } } }
+      responses:
+        '200': { description: Saved mail template, content: { application/json: { schema: { $ref: '#/components/schemas/AdminMailTemplate' } } } }
+        '400': { description: Unsupported template variables or HTML }
+  /api/admin/system-settings/mail/templates/{language}/restore:
+    post:
+      operationId: restoreAdminMailTemplate
+      security: [{ bearerAuth: [] }]
+      parameters: [{ in: path, name: language, required: true, schema: { type: string, enum: [zh-CN, en] } }]
+      responses:
+        '200': { description: Default template returned to the editor, content: { application/json: { schema: { $ref: '#/components/schemas/AdminMailTemplate' } } } }
+  /api/admin/dashboard/summary:
+    get:
+      operationId: adminDashboardSummary
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: from
+          schema: { type: string, format: date }
+        - in: query
+          name: to
+          schema: { type: string, format: date }
+      responses:
+        '200':
+          description: Revenue, redemption and generation statistics
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdminDashboardResult' }
+        '400': { description: Invalid date range }
+        '401': { description: Authentication required }
+  /api/admin/dashboard/snapshot:
+    get:
+      operationId: adminDashboardSnapshot
+      description: Alias of summary, with the same Shanghai charge-time basis and read-only database snapshot.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: query, name: from, schema: { type: string, format: date } }
+        - { in: query, name: to, schema: { type: string, format: date } }
+      responses:
+        '200':
+          description: Period summary, trends, ranking, current queue and actual observation range
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdminDashboardResult' }
+        '400': { description: Invalid date range or more than 366 days }
+        '403': { description: Requires dashboard.read }
+  /api/admin/dashboard/details:
+    get:
+      operationId: adminDashboardDetails
+      description: Paginated task rows using the same charge.created_at and approved-image filter as dashboard totals.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: query, name: metric, schema: { type: string, enum: [revenue, charged_points, success_images, all] } }
+        - { in: query, name: from, schema: { type: string, format: date } }
+        - { in: query, name: to, schema: { type: string, format: date } }
+        - { in: query, name: userId, schema: { type: string, format: uuid } }
+        - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+        - { in: query, name: pageSize, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+      responses:
+        '200':
+          description: Bounded settlement details and total under one database snapshot
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdminDashboardDetails' }
+        '400': { description: Invalid metric, UUID, date range or pagination }
+        '403': { description: Requires dashboard.read }
+  /api/admin/users/page:
+    get:
+      operationId: adminUsersPage
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: query, name: q, schema: { type: string } }
+        - { in: query, name: status, schema: { type: string, enum: [active, banned, disabled] } }
+        - { in: query, name: from, schema: { type: string, format: date } }
+        - { in: query, name: to, schema: { type: string, format: date } }
+        - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+        - { in: query, name: pageSize, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+        - { in: query, name: sort, schema: { type: string, enum: [email, status, available_points, generation_count, approved_image_count, created_at], default: created_at } }
+        - { in: query, name: direction, schema: { type: string, enum: [asc, desc], default: desc } }
+      responses:
+        '200': { description: Filtered and paginated users }
+        '400': { description: Invalid dates or pagination }
+        '403': { description: Requires users.read }
+  /api/admin/users/summary:
+    get:
+      operationId: adminUsersSummary
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: query, name: q, schema: { type: string } }
+        - { in: query, name: status, schema: { type: string, enum: [active, banned, disabled] } }
+        - { in: query, name: from, schema: { type: string, format: date } }
+        - { in: query, name: to, schema: { type: string, format: date } }
+      responses:
+        '200': { description: Summary over the same filter scope as users/page }
+        '400': { description: Invalid dates }
+        '403': { description: Requires users.read }
+  /api/admin/users/export:
+    get:
+      operationId: adminUsersExport
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: query, name: q, schema: { type: string } }
+        - { in: query, name: status, schema: { type: string, enum: [active, banned, disabled] } }
+        - { in: query, name: from, schema: { type: string, format: date } }
+        - { in: query, name: to, schema: { type: string, format: date } }
+        - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+        - { in: query, name: pageSize, schema: { type: integer, minimum: 1, maximum: 10000, default: 20 } }
+      responses:
+        '200': { description: Current filtered page as UTF-8 CSV }
+        '400': { description: Invalid dates or export range }
+        '403': { description: Requires users.read }
+  /api/admin/operations/monitor/snapshot:
+    get:
+      operationId: adminMonitorSnapshot
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Current runtime and process-local metric snapshot }
+        '403': { description: Requires operations.read }
+  /api/admin/operations/monitor/trends:
+    get:
+      operationId: adminMonitorTrends
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: query, name: windowHours, schema: { type: integer, minimum: 1, maximum: 168, default: 24 } }
+        - { in: query, name: windowMinutes, schema: { type: integer, minimum: 5, maximum: 10080, description: Overrides windowHours for bounded 5-minute-to-7-day views. Minute granularity is limited to 60 minutes. } }
+        - { in: query, name: granularity, schema: { type: string, enum: [minute, hour, day], default: hour } }
+      responses:
+        '200': { description: Independent task, attempt, message, P50/P95 and completed-call success-rate buckets; null latency or rate means no valid sample }
+        '400': { description: Invalid window or granularity }
+        '403': { description: Requires operations.read }
+  /api/admin/operations/monitor/errors:
+    get:
+      operationId: adminMonitorErrors
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: query, name: windowHours, schema: { type: integer, minimum: 1, maximum: 168, default: 24 } }
+        - { in: query, name: windowMinutes, schema: { type: integer, minimum: 5, maximum: 10080, description: Same bounded window as trends. } }
+      responses:
+        '200': { description: Failed attempts by type and primary/backup node, including completed count, success rate and raw P95 }
+        '403': { description: Requires operations.read }
+  /api/admin/operations/monitor/instances:
+    get:
+      operationId: adminMonitorInstances
+      description: Latest sample per instance seen within 24 hours, bounded to 100 instances; no writes or outbound probes.
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Instance evidence; unavailable means storage cannot be read, not a healthy empty fleet
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdminMonitorInstances' }
+        '401': { description: Authentication required }
+        '403': { description: Requires operations.read }
+  /api/admin/operations/monitor/jobs:
+    get:
+      operationId: adminMonitorJobs
+      description: Recent scheduled job execution evidence. Unavailable means the optional storage migration is not applied.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: query, name: windowHours, schema: { type: integer, minimum: 1, maximum: 168, default: 24 } }
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 100 } }
+      responses:
+        '200': { description: Job status, duration and sanitized error summaries }
+        '400': { description: Invalid query range }
+        '403': { description: Requires operations.read }
+  /api/admin/operations/monitor/lifecycle:
+    get:
+      operationId: adminMonitorLifecycle
+      description: Recent generation task status transitions captured by a database trigger; optional storage.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: query, name: windowHours, schema: { type: integer, minimum: 1, maximum: 168, default: 24 } }
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 100 } }
+      responses:
+        '200': { description: Task lifecycle transitions or explicit unavailable status }
+        '400': { description: Invalid query range }
+        '403': { description: Requires operations.read }
+  /api/admin/users/{id}/tasks:
+    get:
+      operationId: adminUserTasks
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+        - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+        - { in: query, name: pageSize, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+      responses:
+        '200':
+          description: User task history. Extra settings require generation.read.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/AdminTaskSummary' } }
+                  page: { type: integer }
+                  pageSize: { type: integer }
+                  total: { type: integer, format: int64 }
+        '403': { description: Requires users.read }
+  /api/admin/operations/reconciliation/details:
+    get:
+      operationId: adminReconciliationDetails
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: query, name: date, schema: { type: string, format: date } }
+        - { in: query, name: userId, schema: { type: string, format: uuid } }
+        - { in: query, name: taskId, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Reconciliation. Extra task settings require generation.read.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tasks: { type: array, items: { $ref: '#/components/schemas/AdminTaskSummary' } }
+                  transactions: { type: array, items: { type: object } }
+                  grants: { type: array, items: { type: object } }
+                  unreconciledMovements: { type: array, items: { type: object } }
+                  balanceDifferences: { type: array, items: { type: object } }
+        '403': { description: Requires operations.read }
+  /api/admin/users/{id}/recharge-result:
+    get:
+      operationId: adminRechargeResult
+      description: Read-only lookup of an idempotent admin recharge intent; not_found means no committed transaction with that key.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+        - { in: query, name: idempotencyKey, required: true, schema: { type: string, minLength: 1, maxLength: 128 } }
+      responses:
+        '200': { description: Recharge result or explicit not_found status }
+        '400': { description: Invalid idempotency key }
+        '403': { description: Requires users.read }
+  /api/admin/generation/tasks/{taskId}:
+    get:
+      operationId: adminGetGenerationTask
+      description: Direct task lookup for dashboard settlement drill-down; independent of the bounded review list window.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: path, name: taskId, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Generation task detail, content: { application/json: { schema: { $ref: '#/components/schemas/AdminTaskInfo' } } } }
+        '401': { description: Authentication required }
+        '403': { description: Requires generation.read }
+        '404': { description: Task not found }
+  /api/admin/refunds:
+    get:
+      operationId: listAdminRefunds
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: orderNo
+          schema: { type: string, maxLength: 128 }
+      responses:
+        '200': { description: Refund orders }
+        '401': { description: Authentication required }
+    post:
+      operationId: requestAdminRefund
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AdminRefundRequest' }
+      responses:
+        '200': { description: Existing idempotent refund or newly requested refund }
+        '400': { description: Invalid refund request }
+        '401': { description: Authentication required }
+  /api/admin/refunds/{orderNo}:
+    get:
+      operationId: getAdminRefund
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: orderNo
+          required: true
+          schema: { type: string, maxLength: 128 }
+      responses:
+        '200': { description: Refund order }
+        '401': { description: Authentication required }
+        '404': { description: Refund order not found }
+  /api/admin/refunds/{orderNo}/complete:
+    post:
+      operationId: completeAdminRefund
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: orderNo
+          required: true
+          schema: { type: string, maxLength: 128 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AdminRefundCompleteRequest' }
+      responses:
+        '200': { description: Refund completion result }
+        '400': { description: Invalid refund status or points }
+        '401': { description: Authentication required }
+        '404': { description: Refund order not found }
+  /api/admin/generation/tasks:
+    get:
+      operationId: listAdminGenerationTasks
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: status
+          schema: { type: string, enum: [all, reviewing, reconciliation_required, succeeded, partially_succeeded, rejected, failed], default: reviewing }
+      responses:
+        '200': { description: Generation tasks for review/inspection, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/AdminTaskInfo' } } } } }
+        '400': { description: Unsupported task status }
+        '401': { description: Authentication required }
+  /api/admin/generation/tasks/{taskId}/assets:
+    get:
+      operationId: listAdminGenerationAssets
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: taskId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Assets and review state for a task, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/AdminTaskFile' } } } } }
+        '401': { description: Authentication required }
+  /api/admin/generation/tasks/{taskId}/inspirations:
+    post:
+      operationId: publishAdminInspiration
+      security: [{ bearerAuth: [] }]
+      parameters: [{ in: path, name: taskId, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/InspirationRequest' } } }
+      responses: { '200': { description: Published inspiration }, '409': { description: Asset unavailable, private, deleted task or already published } }
+  /api/admin/generation/assets/{assetId}/review:
+    post:
+      operationId: reviewAdminGenerationAsset
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: assetId
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [approved]
+              properties:
+                approved: { type: boolean }
+      responses:
+        '200': { description: Review recorded and settlement recalculated }
+        '400': { description: Missing review decision }
+        '401': { description: Authentication required }
+        '404': { description: Asset or task not found }
+        '409': { description: Review already finalized or task not reviewable }
+  /api/admin/generation/assets/{assetId}/download:
+    get:
+      operationId: downloadAdminGenerationAsset
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: assetId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Inline image for authorized review, content: { image/png: {}, image/jpeg: {}, image/webp: {} } }
+        '401': { description: Authentication required }
+        '404': { description: Image not found or not approved }
+  /api/admin/models:
+    get:
+      operationId: listAdminModelConfigurations
+      security: [{ bearerAuth: [] }]
+      description: Returns one row per endpoint, or one row with null endpoint fields for an unconfigured model. Never returns keys, encrypted credentials or fingerprints. Stored configuration is not evidence that a protocol adapter or provider connection is usable.
+      responses:
+        '200':
+          description: Model and endpoint configuration rows
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/AdminModelRow' } }
+        '401': { description: Authentication required }
+        '503': { $ref: '#/components/responses/ModelConfigurationFailure' }
+  /api/admin/models/configurations/{modelCode}:
+    put:
+      operationId: saveAdminModelConfiguration
+      security: [{ bearerAuth: [] }]
+      description: Atomically upserts provider, model and both primary/backup endpoints. Any error rolls back the entire form. enabled applies to the model and both nodes. Blank keys retain existing active credentials only when provider, protocol and normalized Base URL are unchanged. Changing any of these requires re-entering the key. When enabled is true, this model becomes the sole active model and other models are disabled. No provider connectivity test is performed.
+      parameters:
+        - in: path
+          name: modelCode
+          required: true
+          schema: { $ref: '#/components/schemas/ModelCode' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ModelConfigurationRequest' }
+      responses:
+        '200':
+          description: Entire configuration committed
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ModelSavedResponse' }
+        '400': { $ref: '#/components/responses/ModelConfigurationFailure' }
+        '401': { description: Authentication required }
+        '404': { $ref: '#/components/responses/ModelConfigurationFailure' }
+        '503': { $ref: '#/components/responses/ModelConfigurationFailure' }
+  /api/admin/models/providers:
+    post:
+      operationId: upsertAdminModelProvider
+      security: [{ bearerAuth: [] }]
+      description: Low-level compatibility endpoint; the Demo form should use the aggregate PUT to avoid partial saves.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ModelProviderRequest' }
+      responses:
+        '200': { description: Provider saved, content: { application/json: { schema: { $ref: '#/components/schemas/ModelSavedResponse' } } } }
+        '400': { $ref: '#/components/responses/ModelConfigurationFailure' }
+        '401': { description: Authentication required }
+        '503': { $ref: '#/components/responses/ModelConfigurationFailure' }
+  /api/admin/models/models:
+    post:
+      operationId: upsertAdminModel
+      security: [{ bearerAuth: [] }]
+      description: Low-level compatibility endpoint. Changing provider disables existing endpoints until valid credentials are configured. Use aggregate PUT for the Demo form.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [providerCode, code, displayName, providerModelId]
+              properties:
+                providerCode: { $ref: '#/components/schemas/ModelCode' }
+                code: { $ref: '#/components/schemas/ModelCode' }
+                displayName: { type: string, minLength: 1, maxLength: 128 }
+                providerModelId: { type: string, minLength: 1, maxLength: 128 }
+      responses:
+        '200': { description: Model saved, content: { application/json: { schema: { $ref: '#/components/schemas/ModelSavedResponse' } } } }
+        '400': { $ref: '#/components/responses/ModelConfigurationFailure' }
+        '401': { description: Authentication required }
+        '404': { $ref: '#/components/responses/ModelConfigurationFailure' }
+        '503': { $ref: '#/components/responses/ModelConfigurationFailure' }
+  /api/admin/models/endpoints:
+    post:
+      operationId: upsertAdminModelEndpoint
+      security: [{ bearerAuth: [] }]
+      description: Low-level compatibility endpoint. Retains existing enabled state, while a new node defaults to enabled. Blank-key retention rules match aggregate PUT.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - { $ref: '#/components/schemas/ModelNodeRequest' }
+                - type: object
+                  required: [modelCode, role]
+                  properties:
+                    modelCode: { $ref: '#/components/schemas/ModelCode' }
+                    role: { type: string, enum: [primary, backup] }
+      responses:
+        '200':
+          description: Endpoint saved
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, role]
+                properties:
+                  id: { type: string, format: uuid }
+                  role: { type: string, enum: [primary, backup] }
+        '400': { $ref: '#/components/responses/ModelConfigurationFailure' }
+        '401': { description: Authentication required }
+        '404': { $ref: '#/components/responses/ModelConfigurationFailure' }
+        '503': { $ref: '#/components/responses/ModelConfigurationFailure' }
+  /api/admin/models/{id}:
+    patch:
+      operationId: toggleAdminModel
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: { type: boolean }
+      responses:
+        '200': { description: Model state updated; empty body }
+        '400': { $ref: '#/components/responses/ModelConfigurationFailure' }
+        '401': { description: Authentication required }
+        '404': { $ref: '#/components/responses/ModelConfigurationFailure' }
+
+  /api/admin/models/endpoints/{id}:
+    patch:
+      operationId: toggleAdminModelEndpoint
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: { type: boolean }
+      responses:
+        '200': { description: Endpoint state updated; empty body }
+        '400': { $ref: '#/components/responses/ModelConfigurationFailure' }
+        '401': { description: Authentication required }
+        '404': { $ref: '#/components/responses/ModelConfigurationFailure' }
+        '503': { $ref: '#/components/responses/ModelConfigurationFailure' }
+  /actuator/health:
+    get:
+      operationId: health
+      responses:
+        '200':
+          description: Service health
+          content:
+            application/vnd.spring-boot.actuator.v3+json:
+              schema: { $ref: '#/components/schemas/HealthResponse' }
+  /api/user/announcements:
+    get:
+      operationId: userAnnouncements
+      responses:
+        '200': { description: Active published announcements, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/UserAnnouncement' } } } } }
+  /api/user/inspirations:
+    get:
+      operationId: userInspirations
+      security: []
+      description: Public approved inspirations with the original task owner's public identity. Nonprivate tasks alone are not public. No task IDs, original prompts, account data or storage keys are returned.
+      responses:
+        '200':
+          description: Approved and published inspiration feed
+          headers: { Cache-Control: { schema: { type: string, const: no-store } } }
+          content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/UserInspiration' } } } }
+  /api/user/authors/{id}:
+    get:
+      operationId: publicAuthor
+      security: []
+      description: Public identity only; never returns the owner's email, quota, task IDs or private profile. An existing author without public works has publishedCount zero.
+      parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200':
+          description: Public author profile
+          headers: { Cache-Control: { schema: { type: string, const: no-store } } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/PublicAuthor' } } }
+        '400': { description: Invalid UUID }
+        '404': { description: Unknown author }
+  /api/user/authors/{id}/works:
+    get:
+      operationId: publicAuthorWorks
+      security: []
+      description: Only published and approved inspirations with approved assets, nonprivate source tasks and retained storage. Task soft deletion alone does not hide a retained published inspiration. Use public prompt, ratio, tier and count from the publication snapshot; quality and output format are nullable task snapshot fields. Never return the original task prompt or private inputs. Ordered by publication time and inspiration ID descending.
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 48, default: 24 } }
+        - { in: query, name: cursor, description: Opaque nextCursor from the preceding page, schema: { type: string, maxLength: 180 } }
+      responses:
+        '200':
+          description: Current public works and current total count
+          headers: { Cache-Control: { schema: { type: string, const: no-store } } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/PublicAuthorWorksPage' } } }
+        '400': { description: Invalid UUID, limit or cursor }
+        '404': { description: Unknown author }
+  /api/user/authors/{id}/avatar:
+    get:
+      operationId: publicAuthorAvatar
+      security: []
+      parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200':
+          description: Public avatar image; storage key is not exposed
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+            X-Content-Type-Options: { schema: { type: string, const: nosniff } }
+          content:
+            image/png: { schema: { type: string, format: binary } }
+            image/jpeg: { schema: { type: string, format: binary } }
+        '400': { description: Invalid UUID }
+        '404': { description: Unknown author, missing avatar or missing file }
+  /api/user/inspirations/{assetId}/image:
+    get:
+      operationId: userInspirationImage
+      parameters: [{ in: path, name: assetId, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: Public approved image, content: { image/png: {}, image/jpeg: {}, image/webp: {} } }, '404': { description: Not found or not public } }
+  /api/user/credits/history:
+    get:
+      operationId: userCreditHistory
+      security: [{ bearerAuth: [] }]
+      responses: { '200': { description: Credit ledger entries }, '401': { description: Authentication required } }
+  /api/user/entitlements/redeem:
+    post:
+      operationId: redeemEntitlement
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/RedemptionRequest' } } }
+      responses: { '200': { description: Redeemed entitlement or idempotent retry }, '400': { description: Invalid code }, '401': { description: Authentication required } }
+  /api/admin/announcements:
+    get:
+      operationId: adminAnnouncements
+      security: [{ bearerAuth: [] }]
+      responses: { '200': { description: All announcements } }
+    post:
+      operationId: createAdminAnnouncement
+      security: [{ bearerAuth: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/AnnouncementRequest' } } } }
+      responses: { '200': { description: Draft announcement }, '400': { description: Invalid announcement } }
+  /api/admin/announcements/{id}:
+    patch:
+      operationId: updateAdminAnnouncement
+      security: [{ bearerAuth: [] }]
+      parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/AnnouncementRequest' } } } }
+      responses: { '200': { description: Updated announcement }, '404': { description: Not found } }
+  /api/admin/announcements/{id}/publish:
+    post:
+      operationId: publishAdminAnnouncement
+      security: [{ bearerAuth: [] }]
+      parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: Published announcement } }
+  /api/admin/announcements/{id}/archive:
+    post:
+      operationId: archiveAdminAnnouncement
+      security: [{ bearerAuth: [] }]
+      parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: Archived announcement } }
+  /api/admin/generation/risk-summary:
+    get:
+      operationId: adminRiskSummary
+      security: [{ bearerAuth: [] }]
+      responses: { '200': { description: Read-only review and settlement snapshot, content: { application/json: { schema: { $ref: '#/components/schemas/AdminRiskSummary' } } } } }
+  /api/admin/generation/review-policy:
+    get:
+      operationId: adminReviewPolicy
+      security: [{ bearerAuth: [] }]
+      responses: { '200': { description: Current review policy } }
+    put:
+      operationId: updateAdminReviewPolicy
+      security: [{ bearerAuth: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [reviewRequired], properties: { reviewRequired: { type: boolean } } } } } }
+      responses: { '200': { description: Updated review policy } }
+  /api/admin/generation/inspirations:
+    get:
+      operationId: adminInspirations
+      security: [{ bearerAuth: [] }]
+      parameters: [{ in: query, name: status, schema: { type: string, enum: ['', draft, published, off_shelf] } }]
+      responses:
+        '200':
+          description: Inspiration moderation list with saved generation parameters
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/AdminInspiration' }
+
+  /api/admin/generation/inspirations/{id}:
+    patch:
+      operationId: updateAdminInspirationStatus
+      security: [{ bearerAuth: [] }]
+      parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [publishStatus], properties: { publishStatus: { type: string, enum: [published, off_shelf] } } } } } }
+      responses: { '200': { description: Updated inspiration status }, '409': { description: Private task cannot be published }, '404': { description: Inspiration unavailable } }
+    delete:
+      operationId: deleteAdminInspiration
+      security: [{ bearerAuth: [] }]
+      parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '204': { description: Inspiration association deleted idempotently; task and ledger retained. Image retained if user task exists; otherwise immediate physical cleanup with durable retries }
+        '401': { description: Authentication required }
+        '404': { description: Inspiration not found }
+
+components:
+  responses:
+    ModelConfigurationFailure:
+      description: Safe configuration error without SQL, credentials, raw request or provider response. HTTP 400 means invalid input, 404 missing resource, 503 unavailable database or deployment encryption key.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ModelConfigurationError' }
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer }
+  schemas:
+    UserIdentityRequest:
+      type: object
+      required: [nickname, biography]
+      properties:
+        nickname: { type: string, minLength: 2, maxLength: 24, description: Trimmed Unicode display name; control characters rejected }
+        biography: { type: string, maxLength: 120, description: Plain text; only newline control characters allowed }
+    UserPrivateProfile:
+      type: object
+      required: [userId, email, status, createdAt, availablePoints, frozenPoints, avatarAvailable, nickname, biography]
+      properties:
+        userId: { type: string, format: uuid }
+        email: { type: string }
+        status: { type: string }
+        createdAt: { type: string, format: date-time }
+        availablePoints: { type: integer, format: int64 }
+        frozenPoints: { type: integer, format: int64 }
+        avatarAvailable: { type: boolean }
+        nickname: { type: string, description: Fallback display name contains no email; derived at read time for existing accounts }
+        biography: { type: string }
+    OwnCreation:
+      type: object
+      required: [assetId, taskId, assetIndex, prompt, aspectRatio, resolution, imageCount, createdAt, privateContent, published, imageUrl]
+      properties:
+        quality: { type: [string, 'null'], enum: [auto, low, medium, high, null] }
+        outputFormat: { type: [string, 'null'], enum: [png, jpeg, webp, null] }
+        pixelWidth: { type: [integer, 'null'], minimum: 1 }
+        pixelHeight: { type: [integer, 'null'], minimum: 1 }
+        contentType: { type: [string, 'null'], enum: [image/jpeg, image/png, image/webp, null] }
+        assetId: { type: string, format: uuid }
+        taskId: { type: string, format: uuid }
+        sessionId: { type: [string, 'null'], format: uuid }
+        assetIndex: { type: integer }
+        prompt: { type: string, description: Original prompt; owner-only }
+        aspectRatio: { type: string }
+        resolution: { type: string, description: Requested generation specification, not inferred pixel dimensions }
+        imageCount: { type: integer }
+        createdAt: { type: string, format: date-time }
+        privateContent: { type: boolean }
+        published: { type: boolean, description: True only for currently published and approved inspiration of a non-private task }
+        imageUrl: { type: string, description: Owner-authenticated download endpoint; not a public URL }
+    OwnCreationsPage:
+      type: object
+      required: [items, nextCursor, total]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/OwnCreation' } }
+        nextCursor: { type: [string, 'null'] }
+        total: { type: integer, format: int64 }
+    UserCreditHistoryEntry:
+      type: object
+      required: [id, type, points, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        type: { type: string }
+        points: { type: integer, format: int64 }
+        note: { type: [string, 'null'] }
+        created_at: { type: string, format: date-time }
+        task_id: { type: [string, 'null'], format: uuid }
+        prompt: { type: [string, 'null'] }
+        aspect_ratio: { type: [string, 'null'] }
+        resolution: { type: [string, 'null'] }
+        image_count: { type: [integer, 'null'] }
+    UserCreditHistoryPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/UserCreditHistoryEntry' } }
+        nextCursor: { type: [string, 'null'] }
+    AdminMailSettings:
+      type: object
+      required: [host, port, username, passwordConfigured, fromEmail, fromName, tlsMode]
+      properties:
+        host: { type: string }
+        port: { type: integer, minimum: 1, maximum: 65535 }
+        username: { type: string }
+        passwordConfigured: { type: boolean }
+        fromEmail: { type: string, format: email }
+        fromName: { type: string }
+        tlsMode: { type: string, enum: [none, starttls, ssl] }
+        updatedAt: { type: [string, 'null'], format: date-time }
+    AdminMailSettingsRequest:
+      type: object
+      required: [host, port, username, fromEmail, fromName, tlsMode]
+      properties:
+        host: { type: string, minLength: 1, maxLength: 255 }
+        port: { type: integer, minimum: 1, maximum: 65535 }
+        username: { type: string, maxLength: 320 }
+        password: { type: string, maxLength: 2048, writeOnly: true }
+        fromEmail: { type: string, format: email }
+        fromName: { type: string, maxLength: 120 }
+        tlsMode: { type: string, enum: [none, starttls, ssl] }
+    AdminMailTemplateRequest:
+      type: object
+      required: [subject, htmlBody]
+      properties:
+        subject: { type: string, minLength: 1, maxLength: 200 }
+        htmlBody: { type: string, minLength: 1, maxLength: 40000 }
+    AdminMailTemplate:
+      allOf:
+        - { $ref: '#/components/schemas/AdminMailTemplateRequest' }
+        - type: object
+          required: [event, language]
+          properties:
+            event: { type: string, const: verification_code }
+            language: { type: string, enum: [zh-CN, en] }
+            updatedBy: { type: [string, 'null'] }
+            updatedAt: { type: [string, 'null'], format: date-time }
+    AdminMailTestRequest:
+      type: object
+      required: [settings, recipient, language, template]
+      properties:
+        settings: { $ref: '#/components/schemas/AdminMailSettingsRequest' }
+        recipient: { type: string, format: email }
+        language: { type: string, enum: [zh-CN, en] }
+        template: { $ref: '#/components/schemas/AdminMailTemplateRequest' }
+    UserVerificationCodeRequest:
+      type: object
+      required: [email]
+      properties:
+        email: { type: string, format: email, maxLength: 320 }
+    UserRegisterRequest:
+      type: object
+      required: [email, password, verificationCode, agreementAccepted]
+      properties:
+        email: { type: string, format: email, maxLength: 320 }
+        password: { type: string, minLength: 8, maxLength: 256, writeOnly: true }
+        verificationCode: { type: string, pattern: '^\\d{6}$' }
+        agreementAccepted: { type: boolean, const: true }
+    UserRegisterResponse:
+      type: object
+      required: [userId, email, token, expiresAt, creditsRemaining, creditsTotal]
+      properties:
+        userId: { type: string, format: uuid }
+        email: { type: string, format: email }
+        token: { type: string }
+        expiresAt: { type: string, format: date-time }
+        creditsRemaining: { type: integer, format: int64 }
+        creditsTotal: { type: integer, format: int64 }
+    UserAnnouncement:
+      type: object
+      required: [id, title, content, level, starts_at]
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        content: { type: string }
+        level: { type: string, enum: [info, warning, critical] }
+        starts_at: { type: string, format: date-time }
+        ends_at: { type: [string, 'null'], format: date-time }
+        published_at: { type: [string, 'null'], format: date-time }
+    AdminTaskSummary:
+      type: object
+      description: Extra aspect_ratio, resolution, quality and output_format are only included with generation.read. Unknown historic values are null.
+      required: [image_count, status, created_at, reserved_points, charged_points]
+      properties:
+        image_count: { type: integer }
+        status: { type: string }
+        created_at: { type: string, format: date-time }
+        reserved_points: { type: integer, format: int64 }
+        charged_points: { type: integer, format: int64 }
+        aspect_ratio: { type: string }
+        resolution: { type: string }
+        quality: { type: [string, 'null'], enum: [auto, low, medium, high, null] }
+        output_format: { type: [string, 'null'], enum: [png, jpeg, webp, null] }
+    AdminTaskInfo:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        aspect_ratio: { type: string }
+        resolution: { type: string }
+        image_count: { type: integer }
+        actual_image_count: { type: integer }
+        has_reference_image: { type: boolean }
+        quality: { type: [string, 'null'], enum: [auto, low, medium, high, null] }
+        output_format: { type: [string, 'null'], enum: [png, jpeg, webp, null] }
+    AdminTaskFile:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        task_id: { type: string, format: uuid }
+        pixel_width: { type: [integer, 'null'], minimum: 1 }
+        pixel_height: { type: [integer, 'null'], minimum: 1 }
+        content_type: { type: [string, 'null'], enum: [image/jpeg, image/png, image/webp, null] }
+        byte_size: { type: [integer, 'null'], minimum: 1, format: int64 }
+    AdminInspiration:
+      type: object
+      required: [id, asset_id, title, public_prompt, publish_status]
+      properties:
+        quality: { type: [string, 'null'], enum: [auto, low, medium, high, null] }
+        output_format: { type: [string, 'null'], enum: [png, jpeg, webp, null] }
+        pixel_width: { type: [integer, 'null'], minimum: 1 }
+        pixel_height: { type: [integer, 'null'], minimum: 1 }
+        content_type: { type: [string, 'null'], enum: [image/jpeg, image/png, image/webp, null] }
+        byte_size: { type: [integer, 'null'], minimum: 1, format: int64 }
+        id: { type: string, format: uuid }
+        asset_id: { type: string, format: uuid }
+        title: { type: string }
+        public_prompt: { type: string }
+        aspect_ratio: { type: [string, 'null'] }
+        resolution: { type: [string, 'null'] }
+        image_count: { type: [integer, 'null'], minimum: 1, maximum: 8 }
+        publish_status: { type: string, enum: [draft, published, off_shelf] }
+        authorization_status: { type: string }
+        review_status: { type: string }
+        sort_order: { type: integer }
+        published_at: { type: [string, 'null'], format: date-time }
+    UserInspiration:
+      type: object
+      required: [id, title, public_prompt, image_url, author_id, author_nickname, author_avatar_url, like_count, favorite_count]
+      properties:
+        quality: { type: [string, 'null'], enum: [auto, low, medium, high, null] }
+        output_format: { type: [string, 'null'], enum: [png, jpeg, webp, null] }
+        pixel_width: { type: [integer, 'null'], minimum: 1 }
+        pixel_height: { type: [integer, 'null'], minimum: 1 }
+        content_type: { type: [string, 'null'], enum: [image/jpeg, image/png, image/webp, null] }
+        id: { type: string, format: uuid }
+        title: { type: string }
+        public_prompt: { type: string }
+        aspect_ratio: { type: [string, 'null'] }
+        resolution: { type: [string, 'null'] }
+        image_count: { type: [integer, 'null'], minimum: 1, maximum: 8 }
+        published_at: { type: [string, 'null'], format: date-time }
+        image_url: { type: string }
+        author_id: { type: string, format: uuid, description: Original generation task owner }
+        author_nickname: { type: string }
+        author_avatar_url: { type: [string, 'null'] }
+        like_count: { type: integer, format: int64, minimum: 0 }
+        favorite_count: { type: integer, format: int64, minimum: 0 }
+    PublicAuthor:
+      type: object
+      additionalProperties: false
+      required: [id, nickname, biography, avatarUrl, publishedCount, followerCount, followingCount]
+      properties:
+        id: { type: string, format: uuid }
+        nickname: { type: string, maxLength: 24 }
+        biography: { type: string, maxLength: 120 }
+        avatarUrl: { type: [string, 'null'] }
+        publishedCount: { type: integer, format: int64, minimum: 0 }
+        followerCount: { type: integer, format: int64, minimum: 0 }
+        followingCount: { type: integer, format: int64, minimum: 0 }
+    PublicAuthorWork:
+      $ref: '#/components/schemas/PublicWorkFields'
+      unevaluatedProperties: false
+    PublicWorkFields:
+      type: object
+      required: [id, title, publicPrompt, aspectRatio, resolution, imageCount, publishedAt, imageUrl]
+      properties:
+        quality: { type: [string, 'null'], enum: [auto, low, medium, high, null] }
+        outputFormat: { type: [string, 'null'], enum: [png, jpeg, webp, null] }
+        pixelWidth: { type: [integer, 'null'], minimum: 1 }
+        pixelHeight: { type: [integer, 'null'], minimum: 1 }
+        contentType: { type: [string, 'null'], enum: [image/jpeg, image/png, image/webp, null] }
+        id: { type: string, format: uuid }
+        title: { type: string }
+        publicPrompt: { type: string, description: Publication snapshot only }
+        aspectRatio: { type: [string, 'null'] }
+        resolution: { type: [string, 'null'] }
+        imageCount: { type: [integer, 'null'], minimum: 1, maximum: 8 }
+        publishedAt: { type: string, format: date-time }
+        imageUrl: { type: string }
+    PublicAuthorWorksPage:
+      type: object
+      additionalProperties: false
+      required: [items, nextCursor, total]
+      properties:
+        items: { type: array, maxItems: 48, items: { $ref: '#/components/schemas/PublicAuthorWork' } }
+        nextCursor: { type: [string, 'null'] }
+        total: { type: integer, format: int64, minimum: 0 }
+    SocialStatus:
+      type: object
+      required: [inspirationId, likeCount, favoriteCount, liked, favorited]
+      properties:
+        inspirationId: { type: string, format: uuid }
+        likeCount: { type: integer, format: int64, minimum: 0 }
+        favoriteCount: { type: integer, format: int64, minimum: 0 }
+        liked: { type: boolean }
+        favorited: { type: boolean }
+    FollowStatus:
+      type: object
+      required: [authorId, followerCount, followingCount, following]
+      properties:
+        authorId: { type: string, format: uuid }
+        followerCount: { type: integer, format: int64, minimum: 0 }
+        followingCount: { type: integer, format: int64, minimum: 0 }
+        following: { type: boolean }
+    SavedPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/SavedWork' } }
+        nextCursor: { type: [string, 'null'] }
+    SavedWork:
+      unevaluatedProperties: false
+      allOf:
+        - $ref: '#/components/schemas/PublicWorkFields'
+        - type: object
+          required: [authorId, authorNickname, authorAvatarUrl, likeCount, favoriteCount, liked, favorited]
+          properties:
+            authorId: { type: string, format: uuid }
+            authorNickname: { type: string }
+            authorAvatarUrl: { type: [string, 'null'] }
+            likeCount: { type: integer, format: int64, minimum: 0 }
+            favoriteCount: { type: integer, format: int64, minimum: 0 }
+            liked: { type: boolean }
+            favorited: { type: boolean }
+    FollowPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/FollowedAuthor' } }
+        nextCursor: { type: [string, 'null'] }
+    FollowedAuthor:
+      type: object
+      required: [id, nickname, biography, avatarUrl, followedAt]
+      properties:
+        id: { type: string, format: uuid }
+        nickname: { type: string }
+        biography: { type: string }
+        avatarUrl: { type: [string, 'null'] }
+        followedAt: { type: string, format: date-time }
+    RedemptionRequest:
+      type: object
+      required: [code]
+      properties: { code: { type: string, minLength: 1, maxLength: 128 } }
+    AnnouncementRequest:
+      type: object
+      required: [title, content]
+      properties:
+        title: { type: string, minLength: 1, maxLength: 200 }
+        content: { type: string, minLength: 1, maxLength: 10000 }
+        level: { type: string, enum: [info, warning, critical], default: info }
+        startsAt: { type: [string, 'null'], format: date-time }
+        endsAt: { type: [string, 'null'], format: date-time }
+    AdminRiskSummary:
+      type: object
+      required: [reviewRequired, reviewingTasks, pendingAssets, reconciliationTasks, recentReviewTasks24h, checkedAt]
+      properties:
+        reviewRequired: { type: boolean }
+        policyUpdatedAt: { type: [string, 'null'], format: date-time }
+        reviewingTasks: { type: integer, format: int64 }
+        pendingAssets: { type: integer, format: int64 }
+        reconciliationTasks: { type: integer, format: int64 }
+        recentReviewTasks24h: { type: integer, format: int64 }
+        oldestReviewAt: { type: [string, 'null'], format: date-time }
+        checkedAt: { type: string, format: date-time }
+    InspirationRequest:
+      type: object
+      required: [title, category, assetIndex]
+      properties:
+        title: { type: string, minLength: 1, maxLength: 120 }
+        publicPrompt: { type: [string, 'null'], maxLength: 2000 }
+        category: { type: string, enum: [人像, 摄影, 动漫, 插画, 设计] }
+        assetIndex: { type: integer, minimum: 0 }
+    ModelCode:
+      type: string
+      minLength: 1
+      maxLength: 64
+      pattern: '^[A-Za-z0-9][A-Za-z0-9_-]*$'
+    ModelProtocol:
+      type: string
+      enum: [openai_images, xai_images, custom]
+      description: Current storage enum only; NOT a declaration of tested protocol support. OpenAI Responses is not yet accepted. No real provider identifiers or pricing are fixed by this contract.
+    ModelProviderRequest:
+      type: object
+      required: [code, name, protocol]
+      properties:
+        code: { $ref: '#/components/schemas/ModelCode' }
+        name: { type: string, minLength: 1, maxLength: 128 }
+        protocol: { $ref: '#/components/schemas/ModelProtocol' }
+    ModelNodeRequest:
+      type: object
+      required: [nodeName, protocol, baseUrl]
+      properties:
+        nodeName: { type: string, minLength: 1, maxLength: 128 }
+        protocol: { $ref: '#/components/schemas/ModelProtocol' }
+        baseUrl:
+          type: string
+          format: uri
+          maxLength: 2048
+          description: HTTPS Base URL without userinfo, query or fragment. Trailing slashes are removed. URL validation does not yet provide complete SSRF protection.
+        apiKey:
+          type: [string, 'null']
+          writeOnly: true
+          maxLength: 8192
+          description: Required for new nodes or changed provider/protocol/URL. Null, omitted or blank retains the existing active key if those fields are unchanged. Never returned or stored in browser persistence.
+        timeoutMs: { type: [integer, 'null'], minimum: 1000, maximum: 300000, default: 30000, description: API uses milliseconds; Demo form uses seconds. Null or omitted uses default. }
+        maxRetries: { type: [integer, 'null'], minimum: 0, maximum: 5, default: 1, description: Stored configuration; worker retry execution is not yet verified. Null or omitted uses default. }
+    ModelConfigurationRequest:
+      type: object
+      required: [provider, displayName, providerModelId, referenceImage, enabled, primary, backup]
+      properties:
+        provider: { $ref: '#/components/schemas/ModelProviderRequest' }
+        displayName: { type: string, minLength: 1, maxLength: 128 }
+        providerModelId: { type: string, minLength: 1, maxLength: 128 }
+        referenceImage: { type: boolean, description: Stored capability flag; textToImage is true. Not evidence of tested reference-image support. }
+        enabled: { type: boolean }
+        primary: { $ref: '#/components/schemas/ModelNodeRequest' }
+        backup: { $ref: '#/components/schemas/ModelNodeRequest' }
+    ModelSavedResponse:
+      type: object
+      required: [id, code]
+      properties:
+        id: { type: string, format: uuid }
+        code: { $ref: '#/components/schemas/ModelCode' }
+    ModelConfigurationError:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: string, enum: [MODEL_CONFIGURATION_ERROR, MODEL_CONFIGURATION_UNAVAILABLE] }
+        message: { type: string }
+    AdminModelRow:
+      type: object
+      required: [model_id, provider_code, provider_name, model_code, display_name, provider_model_id, capabilities, model_status, endpoint_id, role, node_name, protocol, base_url, timeout_ms, max_retries, health_status, enabled, credential_configured]
+      properties:
+        model_id: { type: string, format: uuid }
+        provider_code: { type: string }
+        provider_name: { type: string }
+        model_code: { type: string }
+        display_name: { type: string }
+        provider_model_id: { type: string }
+        capabilities: { type: string, description: JSON-encoded object from the existing JSONB capabilities column. }
+        model_status: { type: string, enum: [active, disabled] }
+        endpoint_id: { type: [string, 'null'], format: uuid }
+        role: { type: [string, 'null'], enum: [primary, backup, null] }
+        node_name: { type: [string, 'null'] }
+        protocol: { type: [string, 'null'], enum: [openai_images, xai_images, custom, null] }
+        base_url: { type: [string, 'null'] }
+        timeout_ms: { type: [integer, 'null'] }
+        max_retries: { type: [integer, 'null'] }
+        health_status: { type: [string, 'null'] }
+        enabled: { type: [boolean, 'null'] }
+        credential_configured: { type: boolean, description: Active credential matching the current provider exists; does not expose its value or verify connectivity. }
+    UserLoginRequest:
+      type: object
+      required: [username, password, agreementAccepted]
+      properties:
+        username: { type: string, minLength: 1 }
+        password: { type: string, minLength: 1 }
+        agreementAccepted: { type: boolean }
+    UserLoginResponse:
+      type: object
+      required: [token, username, expiresAt, creditsRemaining, creditsTotal]
+      properties:
+        token: { type: string }
+        username: { type: string }
+        expiresAt: { type: string, format: date-time }
+        creditsRemaining: { type: integer, format: int64 }
+        creditsTotal: { type: integer, format: int64 }
+    PricingSettingsInput:
+      type: object
+      required: [version]
+      description: Image requires standard2k and standard4k; video requires standardPerSecond. Irrelevant type fields must be null. Any promotion requires all rates for its type and both timestamps. Start inclusive, end exclusive.
+      properties:
+        version: { type: integer, format: int64, minimum: 0 }
+        standard2k: { type: [integer, 'null'], minimum: 1, maximum: 1000000 }
+        standard4k: { type: [integer, 'null'], minimum: 1, maximum: 1000000 }
+        promo2k: { type: [integer, 'null'], minimum: 1, maximum: 1000000 }
+        promo4k: { type: [integer, 'null'], minimum: 1, maximum: 1000000 }
+        standardPerSecond: { type: [integer, 'null'], minimum: 1, maximum: 1000000 }
+        promoPerSecond: { type: [integer, 'null'], minimum: 1, maximum: 1000000 }
+        promoStartsAt: { type: [string, 'null'], format: date-time }
+        promoEndsAt: { type: [string, 'null'], format: date-time }
+    PricingSettings:
+      allOf:
+        - $ref: '#/components/schemas/PricingSettingsInput'
+        - type: object
+          required: [type, unit, billingAvailable, effectivePoints, status, updatedBy, updatedAt]
+          properties:
+            type: { type: string, enum: [image, video] }
+            unit: { type: string, enum: [image, second] }
+            billingAvailable: { type: boolean, description: True for image; false for video until its task chain exists }
+            effectivePoints: { type: object, additionalProperties: { type: integer, minimum: 1 } }
+            status: { type: string, enum: [unconfigured, standard, scheduled, promotion] }
+            updatedBy: { type: string }
+            updatedAt: { type: [string, 'null'], format: date-time }
+    GenerationOptions:
+      type: object
+      required: [aspectRatios, resolutions, imageCounts, pointsPerImage, pointsByResolution, pricingVersion, maxImagesPerTask, qualities, outputFormats, backgrounds, maxReferenceBytes, maxReferencePixels, compressionFormats, generationAvailable, referenceImageAvailable]
+      properties:
+        aspectRatios: { type: array, items: { type: string } }
+        resolutions: { type: array, items: { type: string } }
+        imageCounts: { type: array, items: { type: integer } }
+        pointsPerImage: { type: integer }
+        pointsByResolution:
+          type: object
+          required: [2K, 4K]
+          properties:
+            2K: { type: integer, minimum: 1 }
+            4K: { type: integer, minimum: 1 }
+        pricingVersion: { type: string, description: Opaque effective pricing token; changes at saved revisions or effective promotion boundaries }
+        maxImagesPerTask: { type: integer }
+        qualities: { type: array, items: { type: string, enum: [auto, low, medium, high] } }
+        outputFormats: { type: array, items: { type: string, enum: [png, jpeg, webp] } }
+        backgrounds: { type: array, items: { type: string, enum: [auto, opaque, transparent] } }
+        maxReferenceBytes: { type: integer, enum: [49000000] }
+        maxReferencePixels: { type: integer, enum: [16777216] }
+        compressionFormats: { type: array, items: { type: string, enum: [jpeg, webp] } }
+        generationAvailable: { type: boolean, description: True only when every enabled route endpoint is configured for GPT Image 2 }
+        referenceImageAvailable: { type: boolean, description: True only when the complete enabled route supports Images edit }
+    GenerationReferenceImage:
+      type: object
+      required: [referenceObjectKey, contentType, width, height, byteSize]
+      properties:
+        referenceObjectKey: { type: string, pattern: '^reference/[0-9a-fA-F-]{36}$' }
+        contentType: { type: string, enum: [image/png, image/jpeg, image/webp] }
+        width: { type: integer, minimum: 1 }
+        height: { type: integer, minimum: 1 }
+        byteSize: { type: integer, minimum: 1, maximum: 49000000 }
+    CreateGenerationTaskRequest:
+      type: object
+      required: [prompt, aspectRatio, resolution, imageCount]
+      properties:
+        prompt: { type: string, minLength: 1, maxLength: 8000 }
+        aspectRatio: { type: string, enum: [智能, '21:9', '16:9', '3:2', '4:3', '1:1', '3:4', '2:3', '9:16'] }
+        resolution: { type: string, enum: [2K, 4K] }
+        imageCount: { type: integer, minimum: 1, maximum: 8 }
+        referenceObjectKey: { type: [string, 'null'], maxLength: 1024 }
+        sessionId: { type: [string, 'null'], format: uuid }
+        privateContent: { type: boolean, default: false, description: Marks the new task private. }
+        sourceTaskId: { type: [string, 'null'], format: uuid, description: Owned active source task for edit/retry. A private source forces privateContent true. }
+        pricingVersion: { type: [string, 'null'], maxLength: 100, description: New clients send the displayed price token. A stale token returns PRICING_CHANGED without reserving credits. }
+        quality: { type: string, enum: [auto, low, medium, high], default: auto }
+        outputFormat: { type: string, enum: [png, jpeg, webp], default: png }
+        outputCompression: { type: [integer, 'null'], minimum: 0, maximum: 100, description: Omit for PNG; applies only to JPEG/WebP. }
+        background: { type: string, enum: [auto, opaque, transparent], default: opaque }
+    GenerationTask:
+      type: object
+      required: [id, status, prompt, aspectRatio, resolution, imageCount, reservedPoints, chargedPoints, createdAt, updatedAt]
+      properties:
+        privateContent: { type: boolean, description: Task-wide privacy; blocks inspiration publication and public access. }
+        sessionId: { type: [string, 'null'], format: uuid }
+        id: { type: string, format: uuid }
+        status: { type: string, enum: [queued, running, reviewing, reconciliation_required, succeeded, partially_succeeded, failed, rejected, cancelled] }
+        prompt: { type: string }
+        aspectRatio: { type: string }
+        resolution: { type: string }
+        imageCount: { type: integer }
+        reservedPoints: { type: integer, format: int64 }
+        chargedPoints: { type: integer, format: int64 }
+        referenceObjectKey: { type: [string, 'null'] }
+        hasImageParameters: { type: boolean, description: False for historical tasks with retry compatibility defaults only }
+        imageParameters:
+          type: object
+          required: [size, quality, outputFormat, background]
+          properties:
+            size: { type: string, description: Exact GPT Image 2 request size or auto }
+            quality: { type: string, enum: [auto, low, medium, high] }
+            outputFormat: { type: string, enum: [png, jpeg, webp] }
+            outputCompression: { type: [integer, 'null'], minimum: 0, maximum: 100 }
+            background: { type: string, enum: [auto, opaque, transparent] }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    AdminLoginRequest:
+      type: object
+      required: [employeeNo, password]
+      properties:
+        employeeNo: { type: string, minLength: 1 }
+        password: { type: string, minLength: 1 }
+    AdminLoginResponse:
+      type: object
+      required: [token, employeeNo, permissions]
+      properties:
+        token: { type: string }
+        employeeNo: { type: string }
+        permissions: { type: array, items: { type: string } }
+    AdminDashboardResult:
+      type: object
+      required: [from, to, summary, userRanking, dailyTrend]
+      properties:
+        from: { type: string, format: date }
+        to: { type: string, format: date }
+        actualFrom: { type: string, format: date-time }
+        actualTo: { type: string, format: date-time }
+        computedAt: { type: string, format: date-time }
+        eventBasis: { type: string, const: charge.created_at }
+        timezone: { type: string, const: Asia/Shanghai }
+        summary: { $ref: '#/components/schemas/AdminDashboardSummary' }
+        userRanking: { type: array, items: { $ref: '#/components/schemas/AdminUserRankingRow' } }
+        dailyTrend: { type: array, items: { $ref: '#/components/schemas/AdminDailyTrendRow' } }
+    AdminDashboardSummary:
+      type: object
+      required: [revenue_cents, charged_points, success_images, queued_tasks, redemptions]
+      properties:
+        revenue_cents: { type: integer, format: int64 }
+        charged_points: { type: integer, format: int64 }
+        success_images: { type: integer, format: int64 }
+        running_tasks: { type: integer, format: int64 }
+        reviewing_tasks: { type: integer, format: int64 }
+        reconciliation_tasks: { type: integer, format: int64 }
+        queued_tasks: { type: integer, format: int64 }
+        redemptions: { type: integer, format: int64 }
+    AdminUserRankingRow:
+      type: object
+      required: [user_id, email, success_images, charged_points]
+      properties:
+        user_id: { type: string, format: uuid }
+        email: { type: string }
+        success_images: { type: integer, format: int64 }
+        charged_points: { type: integer, format: int64 }
+    AdminDailyTrendRow:
+      type: object
+      required: [trend_day, success_images]
+      properties:
+        trend_day: { type: string, format: date }
+        success_images: { type: integer, format: int64 }
+        charged_points: { type: integer, format: int64 }
+        revenue_cents: { type: number, format: double }
+    AdminDashboardDetails:
+      type: object
+      required: [items, total, page, pageSize, metric, eventBasis, from, to, timezone]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [task_id, user_id, charge_at, charged_points, revenue_cents, success_images, status]
+            properties:
+              task_id: { type: string, format: uuid }
+              user_id: { type: string, format: uuid }
+              email: { type: string }
+              charge_at: { type: string, format: date-time }
+              task_created_at: { type: string, format: date-time }
+              status: { type: string }
+              charged_points: { type: integer, format: int64 }
+              revenue_cents: { type: number, format: double }
+              success_images: { type: integer, format: int64 }
+        total: { type: integer, format: int64 }
+        page: { type: integer, minimum: 1 }
+        pageSize: { type: integer, minimum: 1, maximum: 100 }
+        metric: { type: string, enum: [revenue, charged_points, success_images, all] }
+        eventBasis: { type: string, const: charge.created_at }
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time }
+        computedAt: { type: string, format: date-time }
+        timezone: { type: string, const: Asia/Shanghai }
+    AdminMonitorInstances:
+      type: object
+      required: [status, observedAt, freshnessSeconds, instances]
+      properties:
+        status: { type: string, enum: [available, unavailable] }
+        observedAt: { type: string, format: date-time }
+        freshnessSeconds: { type: integer, const: 180 }
+        instances:
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            required: [instance_id, observed_at, age_seconds, status]
+            properties:
+              instance_id: { type: string }
+              observed_at: { type: string, format: date-time }
+              age_seconds: { type: [integer, 'null'], minimum: 0 }
+              status: { type: string, enum: [current, stale, unknown] }
+              uptime_ms: { type: [integer, 'null'], format: int64 }
+              heap_used_bytes: { type: [integer, 'null'], format: int64 }
+              heap_max_bytes: { type: [integer, 'null'], format: int64 }
+              non_heap_used_bytes: { type: [integer, 'null'], format: int64 }
+              non_heap_committed_bytes: { type: [integer, 'null'], format: int64 }
+              thread_count: { type: [integer, 'null'] }
+              gc_collection_count: { type: [integer, 'null'], format: int64 }
+              gc_collection_time_ms: { type: [integer, 'null'], format: int64 }
+              loaded_class_count: { type: [integer, 'null'] }
+              process_cpu_load: { type: [number, 'null'], minimum: 0, maximum: 1 }
+    AdminRefundRequest:
+      type: object
+      required: [externalOrderNo, userId, idempotencyKey]
+      properties:
+        externalOrderNo: { type: string, minLength: 1, maxLength: 128 }
+        userId: { type: string, format: uuid }
+        idempotencyKey: { type: string, minLength: 1, maxLength: 128 }
+        reason: { type: [string, 'null'] }
+    AdminRefundCompleteRequest:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [completed, rejected] }
+        refundPoints: { type: [integer, 'null'], minimum: 0, format: int64 }
+        reason: { type: [string, 'null'] }
+    HealthResponse:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [UP, DOWN] }
+        groups: { type: array, items: { type: string } }
+    ApiError:
+      type: object
+      required: [code, message, requestId]
+      properties:
+        code:
+          type: string
+          enum: [INVALID_REQUEST, UNAUTHORIZED, FORBIDDEN, NOT_FOUND, CONFLICT, RATE_LIMITED, UPSTREAM_UNAVAILABLE, INTERNAL_ERROR]
+        message: { type: string }
+        requestId: { type: string }
