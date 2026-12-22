@@ -11,7 +11,7 @@ import tempfile
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from build import BOOT, ROOT, jar_path
+from build import BASE_ENV, BOOT, ROOT, jar_path
 from settings import identity
 
 
@@ -49,9 +49,10 @@ def test(release, helper):
             cmd = [java, "-Dloader.path=" + str(helper), "-Dloader.main=com.dreamspace.host." + entry,
                    "-cp", release / jar_path(app), BOOT, mode]
             initial = {**admin_credentials, "DS_INITIAL_ADMIN_ID": str(uuid.uuid4())} if setup else {}
-            environment = {**pg, **keys, **initial, **overrides}
+            # Match the installer's UTF-8 locale even on a minimal Linux runner.
+            environment = {**BASE_ENV, **pg, **keys, **initial, **overrides}
             p = subprocess.Popen(cmd, cwd=work, env=environment,
-                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8")
             if start:
                 return p
             text = p.communicate(timeout=90)[0]
@@ -138,7 +139,10 @@ def test(release, helper):
         check("init", target)
         sql(empty, "DELETE FROM admin_user_roles; DELETE FROM admin_users; " + remove_grant
             + "; DELETE FROM permissions WHERE code='admin.auth'")
-        assert "工号表为空" in check("verify", target)
+        status = check("verify", target)
+        assert "管理工号表为空" in status, status
+        assert sql(empty, "SELECT count(*) FROM admin_users") == "0"
+        assert sql(empty, "SELECT count(*) FROM permissions WHERE code='admin.auth'") == "0"
         check("bootstrap", {**target, "DS_NODE_ID": str(uuid.uuid4())}, fail=True)
         check("bootstrap", {**target, "DS_ROLE": "worker"}, fail=True)
         check("bootstrap", {**target, "ADMIN_PASSWORD": ""}, fail=True)
