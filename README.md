@@ -15,7 +15,8 @@ git clone --depth 1 --branch main https://github.com/youkinchao-arch/dreamSpace.
 **配置就在运行脚本的终端里填。** 按提示输入数据库地址与账号密码、Redis 连接信息、存储端点和桶的访问配置，再为管理工号 `admin` 设置初始密码。脚本会自动准备工具、构建、生成内部密钥、验证依赖、初始化空库并注册开机启动。无需自行安装 Java、Node.js 或 Docker。
 
 - 用户端默认在 `http://主机地址/`。先通过可信网络验证，上公网前接入 HTTPS。
-- 管理端只在主机本地监听。在自己的电脑执行 `ssh -N -L 9080:127.0.0.1:9080 登录用户@主机地址`，再打开 `http://127.0.0.1:9080/`。
+- 管理端默认仅本机访问。在自己的电脑执行 `ssh -N -L 9080:127.0.0.1:9080 登录用户@主机地址`，再打开 `http://127.0.0.1:9080/`。
+- **需要从管理网直接访问时**，先将安全组的 9080 端口限制到管理网。在管理机执行 `sudo ./install.sh apply --admin-bind 10.0.0.15`，把示例地址换成管理机自己的内网 IPv4。首装时可直接用 `sudo ./install.sh --admin-bind 10.0.0.15`。[远程访问与 HTTPS 设置](docs/operations/deployment.md#管理端远程访问)
 - 安装后的连接信息在主机 `/etc/dreamspace/settings.env`。修改后回到仓库执行 `sudo ./install.sh apply`。检查状态用 `sudo ./install.sh status`。
 
 [部署手册含字段示例和故障处理](docs/operations/deployment.md) · [增加用户节点或 Worker](docs/operations/deployment.md#多节点) · [查看主机安装验证](.github/workflows/host.yml)

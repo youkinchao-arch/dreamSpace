@@ -12,6 +12,8 @@ case "${1:-}" in
     cat <<'HELP'
 造梦空间 · Linux 主机安装
   sudo ./install.sh                 首次运行按提示填写 PostgreSQL、Redis、对象存储和管理员初始密码
+  sudo ./install.sh --admin-bind 本机内网IPv4  首装时允许管理网访问，默认仅本机
+  sudo ./install.sh apply --admin-bind 本机内网IPv4  修改管理站点监听地址，设为 127.0.0.1 可恢复
   sudo ./install.sh status          核对本机服务、入口、迁移和 Worker 消费
   sudo ./install.sh apply           应用 /etc/dreamspace/settings.env 的修改
   sudo ./install.sh upgrade         从当前检出的 Git 提交构建并升级
@@ -19,6 +21,8 @@ case "${1:-}" in
   sudo ./install.sh export --output /root/dreamspace.join
   sudo ./install.sh --role server --join /root/dreamspace.join
 可选的首装配置文件使用 --config /root/dreamspace.env，模板见 .env.example。
+管理机可在 /etc/dreamspace/settings.env 设置 ADMIN_BIND、ADMIN_PORT 和 ADMIN_PUBLIC_URL。
+远程访问请先限制安全组来源，生产登录使用 HTTPS。不要将管理端 HTTP 端口直接开放到公网。
 请参阅 docs/operations/deployment.md 了解独立管理机、用户节点和 Worker。
 HELP
     exit 0 ;;

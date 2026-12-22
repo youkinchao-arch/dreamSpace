@@ -35,6 +35,7 @@ DEFAULTS = {
     "OBJECT_STORAGE_PATH_STYLE": "true", "USER_PORT": "80", "ADMIN_PORT": "9080",
     "USER_PUBLIC_URL": "", "USER_BIND": "0.0.0.0",
 }
+ADMIN_SITE = {"ADMIN_BIND": "127.0.0.1", "ADMIN_PUBLIC_URL": ""}
 SHARED = ("DS_CLUSTER_ID", "ADMIN_CREDENTIAL_ENCRYPTION_KEY")
 LOCAL = ("DS_ROLE", "DS_NODE_ID")
 QUEUE = {
@@ -129,10 +130,20 @@ def database_url(value):
     return "jdbc:" + value
 
 
+def admin_bind(value):
+    try:
+        ip = ipaddress.IPv4Address(value)
+    except ValueError:
+        raise Problem("ADMIN_BIND 需要本机 IPv4 地址，例如 127.0.0.1 或 10.0.0.15") from None
+    unicast = not (value.startswith("0.") or ip.is_multicast or ip.is_reserved)
+    require(str(ip) == value and (ip.is_unspecified or unicast),
+            "ADMIN_BIND 请填写本机单播 IPv4 地址或 0.0.0.0")
+
+
 def validate(values, role):
     control = "admin-api" in ROLES[role]
     required = DEPENDENCIES + (ADMIN if control else ())
-    defaults = {**DEFAULTS, **({"ADMIN_EMPLOYEE_NO": "admin"} if control else {})}
+    defaults = {**DEFAULTS, **({"ADMIN_EMPLOYEE_NO": "admin", **ADMIN_SITE} if control else {})}
     require(set(values) <= set(required) | set(defaults), "配置包含不适用于当前角色的字段")
     config = {**defaults, **values}
     for key in required:
@@ -162,6 +173,7 @@ def validate(values, role):
     require(re.fullmatch(r"[a-zA-Z0-9._-]{1,64}", config["OBJECT_STORAGE_REGION"]), "对象存储区域有误")
     require(config["OBJECT_STORAGE_PATH_STYLE"] in {"true", "false"}, "寻址方式应为 true 或 false")
     if control:
+        admin_bind(config["ADMIN_BIND"])
         require(re.fullmatch(r"[a-zA-Z0-9._-]{1,64}", config["ADMIN_EMPLOYEE_NO"]), "管理员工号格式有误")
         password = config["ADMIN_PASSWORD"]
         require(len(password) >= 12 and len(password.encode()) <= 72 and password != "ChangeMe2099!",
@@ -176,11 +188,17 @@ def validate(values, role):
         ipaddress.IPv4Address(config["USER_BIND"])
     except ValueError:
         raise Problem("USER_BIND 需要主机的 IPv4 地址") from None
-    if config["USER_PUBLIC_URL"]:
-        public = parsed("USER_PUBLIC_URL", config["USER_PUBLIC_URL"], {"https"})
+    for key in ("USER_PUBLIC_URL", "ADMIN_PUBLIC_URL"):
+        if not config.get(key):
+            continue
+        public = parsed(key, config[key], {"https"})
         require(public.username is None and public.path in {"", "/"} and not public.query,
-                "USER_PUBLIC_URL 只填 HTTPS 入口，不能包含路径或参数")
-        config["USER_PUBLIC_URL"] = config["USER_PUBLIC_URL"].rstrip("/")
+                f"{key} 只填 HTTPS 入口，不能包含路径或参数")
+        if key == "ADMIN_PUBLIC_URL":
+            require(re.fullmatch(r"(?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\])(?::[0-9]+)?", public.netloc)
+                    and "?" not in config[key] and "#" not in config[key],
+                    "ADMIN_PUBLIC_URL 只填 HTTPS 入口，例如 https://admin.example.com")
+        config[key] = config[key].rstrip("/")
     return config
 
 

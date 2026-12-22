@@ -1,4 +1,4 @@
-"""Serve only the shipped UI and its matching API. The management site is loopback-only."""
+"""Serve each shipped UI and its matching API on the configured listener."""
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -13,9 +13,12 @@ def gateway(config, role, release: Path, ports=None):
         if service not in ROLES[role]:
             continue
         port = config[side.upper() + "_PORT"]
-        bind = config["USER_BIND"] if side == "user" else "127.0.0.1"
+        bind = config[side.upper() + "_BIND"]
+        if side == "admin" and bind == "0.0.0.0":
+            # A wildcard TCP listener can otherwise include IPv6 interfaces as well.
+            bind = "tcp4/0.0.0.0"
         document_root = release / "apps" / (side + "-web") / "dist"
-        public = config["USER_PUBLIC_URL"] if side == "user" else ""
+        public = config[side.upper() + "_PUBLIC_URL"]
         external = ""
         if public:
             # The operator supplied this exact origin, never accept the client's forwarded scheme.

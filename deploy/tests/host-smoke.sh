@@ -51,24 +51,7 @@ check_host() {
   done
   curl -fsS http://127.0.0.1/healthz | grep -qx ok
   curl -fsS http://127.0.0.1:9080/healthz | grep -qx ok
-  python3 - <<'PY'
-import os, json, urllib.request, urllib.error
-base="http://127.0.0.1:9080"
-data=json.dumps({"employeeNo":"admin","password":os.environ["ADMIN_TEST"]}).encode()
-headers={"Content-Type":"application/json","Origin":base}
-with urllib.request.urlopen(urllib.request.Request(base+"/api/admin/auth/login", data=data, headers=headers),timeout=10) as r:
-    token=json.load(r)["token"]
-headers["Authorization"]="Bearer "+token
-for path in ("/api/admin/auth/me","/api/admin/operations/release-preflight"):
-    with urllib.request.urlopen(urllib.request.Request(base+path,headers=headers),timeout=10) as r:
-        resp=json.load(r)
-        if path.endswith("/me"): assert resp["employeeNo"]=="admin"
-        else:
-            assert not [c["code"] for c in resp["checks"] if c["status"]=="critical"], "preflight"
-with urllib.request.urlopen(urllib.request.Request(base+"/api/admin/auth/logout",data=b"{}",headers=headers),timeout=10) as r:
-    assert r.status == 204
-print("PASS admin login, authorization, artifact inventory and logout")
-PY
+  printf '%s' "$ADMIN_TEST" | python3 -I -B deploy/tests/check_admin.py http://127.0.0.1:9080
 }
 check_host
 sudo ./install.sh export --output /root/dreamspace.join
@@ -80,7 +63,8 @@ version=folder/"versions"/json.loads((folder/"state.conf").read_text())["current
 for f in (folder/"identity.env", folder/"settings.env", Path("/root/dreamspace.join"), *version.glob("*.env")):
     assert f.stat().st_mode & 0o777 == 0o600
     if f.name in ("user-api.env","generation-worker.env","dreamspace.join"):
-        assert not any(l.startswith(("ADMIN_PASSWORD=","ADMIN_SIGNING_KEY=","ADMIN_EMPLOYEE_NO=")) for l in f.read_text().splitlines())
+        assert not any(l.startswith(("ADMIN_PASSWORD=","ADMIN_SIGNING_KEY=","ADMIN_EMPLOYEE_NO=",
+                                      "ADMIN_BIND=","ADMIN_PUBLIC_URL=")) for l in f.read_text().splitlines())
         assert "ADMIN_CREDENTIAL_ENCRYPTION_KEY=" in f.read_text()
 print("PASS node role isolation and file modes")
 PY
@@ -108,3 +92,86 @@ curl -fsS http://127.0.0.1:18980/healthz | grep -qx ok
 sudo ./install.sh rollback
 check_host
 echo "PASS native install, rerun, export, upgrade, reconfiguration and rollback"
+
+# A separate network namespace has only this point-to-point link, no external route.
+(
+  sudo ip netns add ds-client
+  cleanup_client() {
+    if [[ -n "${proxy:-}" ]]; then kill -TERM "$proxy" 2>/dev/null || true; fi
+    sudo ip netns del ds-client
+  }
+  trap cleanup_client EXIT
+  sudo ip link add ds-host type veth peer name ds-peer netns ds-client
+  sudo ip addr add 192.0.2.1/30 dev ds-host
+  sudo ip link set ds-host up
+  sudo ip -n ds-client addr add 192.0.2.2/30 dev ds-peer
+  sudo ip -n ds-client link set ds-peer up
+  sudo ip -n ds-client link set lo up
+  remote() {
+    sudo -n ip netns exec ds-client runuser -u "$(id -un)" -- "$@"
+  }
+  remote_login() {
+    printf '%s' "$ADMIN_TEST" | remote python3 -I -B deploy/tests/check_admin.py "$@"
+  }
+  refused() {
+    remote python3 -I -B - "$1" <<'PY'
+import errno, socket, sys
+with socket.socket() as sock:
+    sock.settimeout(5)
+    assert sock.connect_ex(("192.0.2.1", int(sys.argv[1]))) == errno.ECONNREFUSED
+PY
+  }
+  refused 9080
+  refused 8082
+  sudo ./install.sh apply --admin-bind 192.0.2.1
+  sudo ./install.sh status
+  sudo grep -qx 'ADMIN_BIND=192.0.2.1' /etc/dreamspace/settings.env
+  remote_login http://192.0.2.1:9080
+  refused 8082
+  test "$(remote curl -sS --max-time 5 --noproxy '*' -o /dev/null -w '%{http_code}' http://192.0.2.1/api/admin/auth/me)" = 404
+
+  # A repeated command and an address that isn't assigned must preserve the running version.
+  invocation() { systemctl show dreamspace-gateway -p InvocationID --value; }
+  previous=$(invocation)
+  sudo ./install.sh apply --admin-bind 192.0.2.1
+  if sudo ./install.sh apply --admin-bind 203.0.113.71; then exit 1; fi
+  test -n "$previous"
+  test "$previous" = "$(invocation)"
+  sudo grep -qx 'ADMIN_BIND=192.0.2.1' /etc/dreamspace/settings.env
+
+  # Test a real TLS terminator in front of the wildcard listener, including Origin on login.
+  sudo sed -i -e 's|^ADMIN_BIND=.*|ADMIN_BIND=0.0.0.0|' \
+    -e 's|^ADMIN_PUBLIC_URL=.*|ADMIN_PUBLIC_URL=https://192.0.2.1:19443|' /etc/dreamspace/settings.env
+  sudo ./install.sh apply
+  curl -fsS http://127.0.0.1:9080/healthz | grep -qx ok
+  remote curl -fsS --noproxy '*' http://192.0.2.1:9080/healthz | grep -qx ok
+  refused 8082
+  cert="$RUNNER_TEMP/edge.crt"
+  openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=admin-test' -addext 'subjectAltName=IP:192.0.2.1' \
+    -keyout "$RUNNER_TEMP/edge.key" -out "$cert" 2>/dev/null
+  cat > "$RUNNER_TEMP/edge.conf" <<EOF
+{
+  admin off
+  auto_https off
+  persist_config off
+}
+https://192.0.2.1:19443 {
+  bind 192.0.2.1
+  tls $cert $RUNNER_TEMP/edge.key
+  reverse_proxy 127.0.0.1:9080
+}
+EOF
+  caddy=$(find /opt/dreamspace/tools -type f -name caddy -print -quit)
+  "$caddy" run --config "$RUNNER_TEMP/edge.conf" --adapter caddyfile > "$RUNNER_TEMP/edge.log" 2>&1 &
+  proxy=$!
+  curl -fsS --noproxy '*' --cacert "$cert" --retry 5 --retry-connrefused --max-time 5 \
+    https://192.0.2.1:19443/healthz | grep -qx ok
+  remote_login https://192.0.2.1:19443 "$cert"
+  sudo ./install.sh rollback
+  remote_login http://192.0.2.1:9080
+  sudo ./install.sh apply --admin-bind 127.0.0.1
+  refused 9080
+  refused 8082
+  check_host
+  echo "PASS remote admin, private API, HTTPS login, idempotence, rollback and return to loopback"
+)
