@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.util.UUID;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.env.Environment;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -15,10 +16,15 @@ public class AdminAuthService {
   private final String employeeNo;
   private final String passwordHash;
   private final JdbcTemplate jdbc;
+  private final boolean production;
   public AdminAuthService(@Value("${dream-space.admin.employee-no:admin}") String employeeNo,
       @Value("${dream-space.admin.password:ChangeMe2099!}") String password,
-      StringRedisTemplate redis, JdbcTemplate jdbc) {
-    this.employeeNo = employeeNo; this.passwordHash = encoder.encode(password); this.redis = redis; this.jdbc = jdbc;
+      StringRedisTemplate redis, JdbcTemplate jdbc, Environment environment) {
+    this.production = environment.matchesProfiles("prod", "production");
+    this.employeeNo = employeeNo;
+    this.passwordHash = production ? null : encoder.encode(password);
+    this.redis = redis;
+    this.jdbc = jdbc;
   }
   public LoginResult login(String no, String password) {
     if (no == null || no.isBlank() || password == null || password.isBlank()) throw new UnauthorizedException();
@@ -29,7 +35,7 @@ public class AdminAuthService {
     } catch (org.springframework.dao.DataAccessException unavailable) {
       // Keep the development bootstrap fallback only for the configured account
       // when the initial account lookup itself is unavailable.
-      if (employeeNo.equals(loginNo) && encoder.matches(password, passwordHash)) {
+      if (!production && employeeNo.equals(loginNo) && encoder.matches(password, passwordHash)) {
         return issueSession(loginNo, allPermissions());
       }
       throw new DependencyUnavailableException();
@@ -55,9 +61,12 @@ public class AdminAuthService {
       return issueSession(String.valueOf(row.get("employee_no")), permissions);
     }
 
-    // A missing database row is the supported first-start bootstrap path.
-    if (!employeeNo.equals(loginNo) || !encoder.matches(password, passwordHash)) throw new UnauthorizedException();
-    return issueSession(loginNo, allPermissions());
+    // Development can still start without a migrated database. Installed production
+    // accounts are created transactionally by the host installer and must exist here.
+    if (!production && employeeNo.equals(loginNo) && encoder.matches(password, passwordHash)) {
+      return issueSession(loginNo, allPermissions());
+    }
+    throw new UnauthorizedException();
   }
 
   private LoginResult issueSession(String loginNo, String[] permissions) {

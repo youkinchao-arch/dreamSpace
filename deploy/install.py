@@ -108,6 +108,8 @@ def summary(release, config, keys):
     role = keys["DS_ROLE"]
     commit = json.loads((release / "inventory.json").read_text())["commit"]
     print(f"\n造梦空间已就绪，角色 {role}，提交 {commit[:12]}。")
+    if "admin-api" in ROLES[role]:
+        print("下方工号来自初始配置。已有工号的密码、状态和角色以数据库为准。")
     if "user-api" in ROLES[role]:
         host = config["USER_BIND"] if config["USER_BIND"] != "0.0.0.0" else "主机地址"
         url = config["USER_PUBLIC_URL"] or "http://" + host + ":" + config["USER_PORT"]
@@ -219,14 +221,21 @@ def run(args):
             if not current:
                 mode = "init"
             elif args.action == "upgrade":
+                mode = "bootstrap"
+
                 def migrations(folder):
                     return json.loads((folder / ".runtime/migration-manifest.json").read_text())["migrations"]
                 if migrations(old) != migrations(release):
                     require(args.backup_confirmed, "检测到迁移变化。完成备份恢复验证和兼容性评审后，使用 upgrade --backup-confirmed")
                     mode = "upgrade"
-        host_check(release, config, keys, mode)
+        needs_login = host_check(release, config, keys, mode)
         print("正在由 systemd 启动并核对各角色…", flush=True)
-        activate(version, keys)
+        if mode != "verify" and needs_login:
+            activate(version, keys, bootstrap_admin=True)
+        else:
+            activate(version, keys)
+        if mode != "verify":
+            (ETC / "initial-admin.pending").unlink(missing_ok=True)
         summary(release, config, keys)
 
 

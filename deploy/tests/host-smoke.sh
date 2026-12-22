@@ -39,6 +39,11 @@ if [[ -n "${DS_GUEST:-}" ]]; then
   exit 0
 fi
 timeout 20m python3 -B deploy/tests/interactive.py
+test "$(psql -XAtc "SELECT count(*) FROM admin_users WHERE status='active' AND last_login_at IS NOT NULL")" = 1
+test "$(psql -XAtc "SELECT count(*) FROM admin_operation_audits WHERE request_id LIKE 'install-check-%' AND status=204")" = 1
+sessions="$(redis-cli -p 56393 --scan --pattern 'dreamspace:admin:session:*')"
+test -z "$sessions"
+sudo test ! -e /etc/dreamspace/initial-admin.pending
 sudo ./install.sh
 sudo ./install.sh status
 check_host() {
@@ -82,7 +87,23 @@ mkdir -p "$RUNNER_TEMP/java-probe"
   java -cp ".:BOOT-INF/lib/*:$install_dir/host.jar" com.dreamspace.host.CheckWorkers 56393
 )
 python3 -B deploy/tests/check_migrations.py "$install_dir" "$install_dir/host.jar"
+python3 -I -B deploy/tests/check_install_login.py
+# Remove just the initial grant in the disposable fixture. The unchanged-manifest
+# upgrade must restore it without replacing the manually named permission or accounts.
+psql -Xq -v ON_ERROR_STOP=1 <<'SQL'
+UPDATE permissions SET name='Manual audit grant' WHERE code='admin.auth';
+DELETE FROM role_permissions WHERE permission_id=(SELECT id FROM permissions WHERE code='admin.auth');
+SQL
+admin_snapshot() {
+  psql -XAtc "SELECT u.*,ur.role_id FROM admin_users u JOIN admin_user_roles ur ON ur.admin_user_id=u.id ORDER BY u.id" | sha256sum
+}
+before="$(admin_snapshot)"
 sudo ./install.sh upgrade
+test "$before" = "$(admin_snapshot)"
+test "$(psql -XAtc "SELECT count(*) FROM role_permissions rp JOIN permissions p ON p.id=rp.permission_id
+  JOIN roles r ON r.id=rp.role_id WHERE r.code='SUPER_ADMIN' AND p.code='admin.auth' AND p.name='Manual audit grant'")" = 1
+test "$(psql -XAtc "SELECT count(*) FROM admin_operation_audits WHERE request_id LIKE 'install-check-%'")" = 1
+check_host
 sudo ./install.sh rollback
 check_host
 # Generated config versions also support switching the web listener and restoring it.

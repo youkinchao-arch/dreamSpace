@@ -65,11 +65,16 @@ final class Database {
     }
   }
 
-  static void run(String mode) throws Exception {
-    require(Set.of("init", "verify", "upgrade").contains(mode), "未知数据库操作");
+  @FunctionalInterface
+  interface AdminSetup {
+    boolean initialize(Connection db) throws SQLException;
+  }
+
+  static void run(String mode, AdminSetup setup) throws Exception {
+    require(Set.of("init", "verify", "bootstrap", "upgrade").contains(mode), "未知数据库操作");
     boolean control = Set.of("all", "admin").contains(env("DS_ROLE"));
     boolean verify = mode.equals("verify");
-    require(verify || control, "仅管理机可初始化或升级数据库");
+    require(verify || (control && setup != null), "仅管理机可初始化或升级数据库");
     List<Migration> inventory = inventory();
     var cluster = UUID.fromString(env("DS_CLUSTER_ID"));
     var node = UUID.fromString(env("DS_NODE_ID"));
@@ -142,12 +147,42 @@ final class Database {
               AND to_regclass('public.generation_tasks') IS NOT NULL AND to_regclass('public.inbox_events') IS NOT NULL
               AND to_regclass('public.outbox_events') IS NOT NULL
             """), "核心表缺失，请检查数据库与恢复记录");
+        // "bootstrap" is a management upgrade with an unchanged SQL inventory.
+        // Unlike "upgrade", it cannot apply a migration missing from the ledger.
+        stage = "管理账号与权限";
+        boolean needsLogin = !verify && setup.initialize(db);
+        String adminStatus = control ? adminStatus(db, verify) : null;
         db.commit();
         System.out.printf("PostgreSQL 已核对 %d 个迁移，本次新增 %d 个。%n", inventory.size(), inventory.size() - applied);
+        if (adminStatus != null) System.out.println(adminStatus);
+        if (!verify) System.out.println(needsLogin ? "ADMIN_LOGIN_CHECK_REQUIRED" : "ADMIN_BOOTSTRAP_EXISTING");
       } catch (Exception failure) {
         db.rollback();
         throw failure;
       }
     }
+  }
+
+  private static String adminStatus(Connection db, boolean verify) throws SQLException {
+    if (!query(db, "SELECT EXISTS (SELECT 1 FROM public.admin_users)")) {
+      require(verify, "管理员初始化未完成");
+      return "管理工号表为空，请在原管理机核对初始配置后执行 sudo ./install.sh upgrade。";
+    }
+    if (!query(db, """
+        SELECT EXISTS (SELECT 1 FROM public.role_permissions rp
+          JOIN public.roles r ON r.id=rp.role_id JOIN public.permissions p ON p.id=rp.permission_id
+          WHERE r.code='SUPER_ADMIN' AND p.code='admin.auth')
+        """)) {
+      require(verify, "未能补齐超级管理员审计权限");
+      return "超级管理员缺少审计权限，请在原管理机执行 sudo ./install.sh upgrade。";
+    }
+    if (!query(db, """
+        SELECT EXISTS (SELECT 1 FROM public.admin_users u
+          JOIN public.admin_user_roles ur ON ur.admin_user_id=u.id JOIN public.roles r ON r.id=ur.role_id
+          WHERE u.status='active' AND r.code='SUPER_ADMIN')
+        """)) {
+      return "注意，未发现启用的超级管理员。请由授权人员核查工号状态和角色，安装器不会重置账号。";
+    }
+    return "已核对数据库中的启用超级管理员及审计权限。";
   }
 }

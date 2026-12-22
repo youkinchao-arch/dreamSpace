@@ -79,6 +79,15 @@ class AdminUserControllerTest {
     verify(jdbc, never()).update(startsWith("delete from role_permissions"), any(Object[].class));
   }
 
+  @Test void auditPermissionCannotBeAssignedToOrdinaryRoles() {
+    when(jdbc.queryForObject(contains("select count(*) from roles"), eq(Integer.class), eq("OPS_ADMIN"))).thenReturn(1);
+    when(jdbc.queryForObject(contains("select count(*) from permissions"), eq(Integer.class), eq("admin.auth"))).thenReturn(0);
+    var error = assertThrows(ResponseStatusException.class,
+        () -> controller.updateRolePermissions("OPS_ADMIN", new AdminUserController.PermissionAssignment(List.of("admin.auth"))));
+    assertEquals(400, error.getStatusCode().value());
+    verify(jdbc, never()).update(startsWith("delete from role_permissions"), any(Object[].class));
+  }
+
   @Test void assigningPermissionsUpdatesOnlySelectedExistingRole() {
     when(jdbc.queryForObject(contains("select count(*) from roles"), eq(Integer.class), eq("OPS_ADMIN"))).thenReturn(1);
     when(jdbc.queryForObject(contains("select count(*) from permissions"), eq(Integer.class), eq("users.read"))).thenReturn(1);

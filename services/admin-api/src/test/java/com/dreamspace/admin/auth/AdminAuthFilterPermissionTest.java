@@ -30,7 +30,7 @@ class AdminAuthFilterPermissionTest {
   @BeforeEach void setUp() {
     auth = mock(AdminAuthService.class);
     jdbc = mock(JdbcTemplate.class);
-    mvc = MockMvcBuilders.standaloneSetup(new ProbeController())
+    mvc = MockMvcBuilders.standaloneSetup(new ProbeController(), new AdminAuthController(auth))
         .addFilters(new AdminAuthFilter(auth, jdbc)).build();
   }
 
@@ -40,6 +40,29 @@ class AdminAuthFilterPermissionTest {
         .andExpect(header().string("X-Request-Id", "req-auth-1"))
         .andExpect(jsonPath("$.code").value("UNAUTHORIZED"))
         .andExpect(jsonPath("$.requestId").value("req-auth-1"));
+  }
+
+  @Test void ownSessionAndLogoutNeedAuthenticationButNoAdministrativePermission() throws Exception {
+    when(auth.require("session-token")).thenReturn(new AdminAuthService.Session("E001", Instant.now().plusSeconds(60), new String[0]));
+    mvc.perform(get("/api/admin/auth/me").header("Authorization", "Bearer session-token"))
+        .andExpect(status().isOk());
+    mvc.perform(post("/api/admin/auth/logout").header("Authorization", "Bearer session-token"))
+        .andExpect(status().isNoContent());
+    mvc.perform(get("/api/admin/auth/me")).andExpect(status().isUnauthorized());
+    mvc.perform(post("/api/admin/auth/logout")).andExpect(status().isUnauthorized());
+    verify(auth).logout("session-token");
+    verify(jdbc).update(contains("insert into admin_operation_audits"), eq("E001"), eq("POST"),
+        eq("/api/admin/auth/logout"), eq(204), anyString());
+  }
+
+  @Test void auditReadRemainsRestrictedToAdminAuthPermission() throws Exception {
+    when(auth.require("session-token")).thenReturn(new AdminAuthService.Session("E001", Instant.now().plusSeconds(60), new String[]{"access.read"}));
+    when(auth.require("audit-token")).thenReturn(new AdminAuthService.Session("E001", Instant.now().plusSeconds(60), new String[]{"admin.auth"}));
+    mvc.perform(get("/api/admin/access/audits").header("Authorization", "Bearer session-token"))
+        .andExpect(status().isForbidden());
+    mvc.perform(get("/api/admin/access/audits").header("Authorization", "Bearer audit-token"))
+        .andExpect(status().isOk());
+    verifyNoInteractions(jdbc);
   }
 
   @Test void readPermissionAllowsGet() throws Exception {
@@ -199,6 +222,7 @@ class AdminAuthFilterPermissionTest {
 
   @Controller
   static class ProbeController {
+    @GetMapping("/api/admin/access/audits") @ResponseBody List<String> audit() { return List.of("ok"); }
     @GetMapping("/api/admin/payments/refunds") @ResponseBody List<String> paymentRefundsRead() { return List.of("ok"); }
     @PostMapping("/api/admin/payments/refunds/{id}/complete") @ResponseBody String paymentRefundsWrite() { return "ok"; }
     @GetMapping("/api/admin/operations/monitor/instances") @ResponseBody List<String> instances() { return List.of("ok"); }

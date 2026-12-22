@@ -171,8 +171,11 @@ def compile_tree(work, build_user, role, log):
             run("pnpm", "--filter", "@dream-space/user-web", "build")
     print("  正在构建主机组件并生成校验清单…", flush=True)
     run("jar", "xf", jar_path(applications[0]), "BOOT-INF/lib")
+    sources = sorted((work / "deploy/runtime").glob("*.java"))
+    if control:
+        sources.append(work / "deploy/runtime/admin/InstallAdmin.java")
     run("javac", "-proc:none", "-encoding", "UTF-8", "-cp", "BOOT-INF/lib/*", "-d", "host-classes",
-        *sorted((work / "deploy/runtime").glob("*.java")))
+        *sources)
     run("jar", "--create", "--file", "host.jar", "-C", "host-classes", ".")
     run("python3", "scripts/create-migration-manifest.py")
     if control:

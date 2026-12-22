@@ -32,13 +32,36 @@ SETTINGS = DEPENDENCIES + ADMIN + tuple(DEFAULTS) + tuple(ADMIN_SITE)
 def host_check(release, config, keys, mode):
     meta = json.loads((release / "inventory.json").read_text())
     service = ROLES[keys["DS_ROLE"]][0]
+    setup = mode in ("init", "bootstrap", "upgrade")
+    environment = {**BASE_ENV, **common_env(config, keys)}
+    if setup:
+        require(service == "admin-api", "仅管理机可初始化或升级数据库")
+        environment.update({key: config[key] for key in ADMIN})
+        # The database commits before systemd starts. Keep a non-secret, host-local ID
+        # so a retry can finish a failed check without trying passwords on other users.
+        pending = ETC / "initial-admin.pending"
+        if not pending.exists():
+            atomic(pending, str(uuid.uuid4()))
+        environment["DS_INITIAL_ADMIN_ID"] = str(uuid.UUID(pending.read_text()))
+    entry = "InstallAdmin" if setup else "HostCheck"
     process = subprocess.run([meta["java"], "-Xmx192m", "-XX:ActiveProcessorCount=2",
                               "-Dloader.path=" + str(release / "host.jar"),
-                              "-Dloader.main=com.dreamspace.host.HostCheck", "-cp",
+                              "-Dloader.main=com.dreamspace.host." + entry, "-cp",
                               release / jar_path(service), BOOT, mode],
-                             env={**BASE_ENV, **common_env(config, keys)}, cwd=release,
-                             **as_user(account(CHECKER)), timeout=600)
+                             env=environment, cwd=release, stdout=subprocess.PIPE if setup else None,
+                             text=True, encoding="utf-8", **as_user(account(CHECKER)), timeout=600)
     require(process.returncode == 0, f"主机依赖检查未通过（{mode}）")
+    if not setup:
+        return False
+    messages = process.stdout.splitlines()
+    require(messages and messages[-1] in ("ADMIN_LOGIN_CHECK_REQUIRED", "ADMIN_BOOTSTRAP_EXISTING"),
+            "未能确认管理员初始化结果，请核对数据库和构建版本")
+    for message in messages[:-1]:
+        print(message)
+    needs_login = messages[-1] == "ADMIN_LOGIN_CHECK_REQUIRED"
+    print("初始管理员已入库，服务启动后将检查登录。" if needs_login else
+          "已有管理工号，原密码、状态和角色不变。请使用数据库中的工号登录。")
+    return needs_login
 
 
 def unit(name, work, command, *, environment=None):
@@ -310,7 +333,49 @@ def recover(keys):
     SWITCHING.unlink()
 
 
-def activate(version, keys):
+def admin_bootstrap_smoke(config):
+    """Only for a newly committed account. Always contact the on-host gateway, never an external URL."""
+    bind = config.get("ADMIN_BIND", "127.0.0.1")
+    host = "127.0.0.1" if bind == "0.0.0.0" else bind
+    port = int(config["ADMIN_PORT"])
+    origin = config.get("ADMIN_PUBLIC_URL") or f"http://{host}:{port}"
+
+    def call(path, expected, data=None, token=None):
+        headers = {"Content-Type": "application/json", "Origin": origin,
+                   "X-Request-Id": "install-check-" + uuid.uuid4().hex}
+        if token:
+            headers["Authorization"] = "Bearer " + token
+        body = json.dumps(data).encode() if data is not None else None
+        conn = HTTPConnection(host, port, timeout=10)
+        try:
+            conn.request("POST" if body else "GET", "/api/admin/" + path, body, headers)
+            response = conn.getresponse()
+            require(response.status == expected,
+                    f"初始管理员自检 {path} 返回 HTTP {response.status}，请核查管理端认证、权限和网关")
+            if expected == 200:
+                return json.loads(response.read(65536))
+        except (OSError, HTTPException, ValueError):
+            raise Problem(f"初始管理员自检 {path} 无法获取有效响应，请检查管理端和网关") from None
+        finally:
+            conn.close()
+
+    employee = config["ADMIN_EMPLOYEE_NO"]
+    login = call("auth/login", 200, {"employeeNo": employee, "password": config["ADMIN_PASSWORD"]})
+    token = login.get("token") if isinstance(login, dict) else None
+    require(isinstance(token, str) and re.fullmatch("[0-9a-f-]{36}", token), "初始管理员登录未返回有效会话")
+    try:
+        session = call("auth/me", 200, token=token)
+        require(isinstance(session, dict) and session.get("employeeNo") == employee
+                and isinstance(session.get("permissions"), list) and "admin.auth" in session["permissions"],
+                "初始管理员会话的工号或权限不正确")
+        require(isinstance(call("access/audits?limit=1", 200, token=token), list), "初始管理员无法读取操作日志")
+    finally:
+        call("auth/logout", 204, {}, token)
+    call("auth/me", 401, token=token)
+    print("新管理员登录、会话、审计、退出和失效检查通过。")
+
+
+def activate(version, keys, *, bootstrap_admin=False):
     current, _ = state()
     names = services(keys["DS_ROLE"])
     own_units(names)
@@ -320,6 +385,8 @@ def activate(version, keys):
         if current:
             systemctl("stop", *names)
         cfg = start_version(version, keys)
+        if bootstrap_admin:
+            admin_bootstrap_smoke(cfg)
         atomic(EDIT, lines(cfg))
         atomic(STATE, json.dumps({"current": version.name, "previous": current.name if current else None}))
         SWITCHING.unlink()
