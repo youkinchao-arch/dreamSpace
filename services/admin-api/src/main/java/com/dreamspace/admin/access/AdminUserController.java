@@ -32,13 +32,13 @@ public class AdminUserController {
 
   @GetMapping("/permissions")
   public List<Map<String,Object>> permissions() {
-    return jdbc.queryForList("select code,name from permissions where code not in ('access.roles.write','models.credentials.rotate') order by code");
+    return jdbc.queryForList("select code,name from permissions where code not in ('access.roles.write','models.credentials.rotate','admin.auth') order by code");
   }
 
   @GetMapping("/roles/{code}/permissions")
   public List<Map<String,Object>> rolePermissions(@PathVariable String code) {
     ensureRole(code);
-    return jdbc.queryForList("select p.code,p.name,(rp.permission_id is not null) enabled from permissions p left join role_permissions rp on rp.permission_id=p.id and rp.role_id=(select id from roles where code=?) where p.code not in ('access.roles.write','models.credentials.rotate') order by p.code",code);
+    return jdbc.queryForList("select p.code,p.name,(rp.permission_id is not null) enabled from permissions p left join role_permissions rp on rp.permission_id=p.id and rp.role_id=(select id from roles where code=?) where p.code not in ('access.roles.write','models.credentials.rotate','admin.auth') order by p.code",code);
   }
 
   @PutMapping("/roles/{code}/permissions") @Transactional
@@ -114,7 +114,7 @@ public class AdminUserController {
     for (String roleCode : roleCodes) jdbc.update("insert into admin_user_roles(admin_user_id,role_id) select ?,id from roles where code=?",id,roleCode);
   }
   private void ensureRole(String roleCode){if(count("select count(*) from roles where code=?",roleCode)==0) throw bad("角色不存在");}
-  private void ensurePermission(String permissionCode){if(count("select count(*) from permissions where code=? and code not in ('access.roles.write','models.credentials.rotate')",permissionCode)==0) throw bad("权限不存在或不可分配");}
+  private void ensurePermission(String permissionCode){if(count("select count(*) from permissions where code=? and code not in ('access.roles.write','models.credentials.rotate','admin.auth')",permissionCode)==0) throw bad("权限不存在或不可分配");}
   private List<String> currentRoles(UUID id){return jdbc.queryForList("select r.code from roles r join admin_user_roles aur on aur.role_id=r.id where aur.admin_user_id=?",String.class,id);}
   private void protectLastSuperAdmin(UUID id,List<String> nextRoles,String nextStatus){
     jdbc.queryForObject("select id from roles where code='SUPER_ADMIN' for update",UUID.class);

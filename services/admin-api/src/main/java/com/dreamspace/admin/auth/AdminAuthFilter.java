@@ -67,6 +67,9 @@ public class AdminAuthFilter extends OncePerRequestFilter {
   private static String requiredPermission(HttpServletRequest req) {
     String path = req.getRequestURI();
     String method = req.getMethod();
+    // Authentication above is still mandatory for both personal session operations.
+    if ((path.equals("/api/admin/auth/me") && method.equals("GET"))
+        || (path.equals("/api/admin/auth/logout") && method.equals("POST"))) return null;
     if (path.startsWith("/api/admin/auth/") || path.startsWith("/api/admin/access/audits")) return "admin.auth";
     if (path.matches("/api/admin/access/roles/[^/]+/permissions")) return method.equals("GET") ? "access.read" : "access.roles.write";
     if (path.startsWith("/api/admin/access")) return method.equals("GET") ? "access.read" : "access.write";

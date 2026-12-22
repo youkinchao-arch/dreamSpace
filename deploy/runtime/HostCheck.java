@@ -31,6 +31,10 @@ public final class HostCheck {
   }
 
   public static void main(String[] args) {
+    run(args, null);
+  }
+
+  static void run(String[] args, Database.AdminSetup setup) {
     try {
       require(args.length == 1, "需要指定检查项");
       switch (args[0]) {
@@ -44,9 +48,9 @@ public final class HostCheck {
           stage = "Worker 消费心跳";
           redis(true);
         }
-        case "init", "upgrade", "verify" -> {
+        case "init", "upgrade", "bootstrap", "verify" -> {
           stage = "PostgreSQL 连接与账本";
-          Database.run(args[0]);
+          Database.run(args[0], setup);
         }
         default -> throw new Invalid("未知检查项");
       }
