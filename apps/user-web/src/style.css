@@ -596,7 +596,7 @@
     .composer-footer .cost-label { margin-left: 0; }
     @keyframes pulse-progress { from { transform: translateX(-30%); } to { transform: translateX(70%); } }
 
-    .login-page { padding-left: 0; display: grid; grid-template-columns: minmax(420px, 1.2fr) minmax(420px, .8fr); background: var(--surface); }
+    .login-page { padding-left: 0; display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(420px, .8fr); background: var(--surface); }
     .login-visual { min-height: 100vh; position: relative; overflow: hidden; isolation: isolate; background: #08151d; }
     .login-scene { position: absolute; inset: -6%; z-index: -3; background: url("/assets/inspiration/photography-08.webp") center 48% / cover no-repeat; filter: saturate(.92) contrast(1.08); animation: login-drift 20s cubic-bezier(.45,0,.55,1) infinite alternate; }
     .login-visual::before { content: ""; position: absolute; inset: 0; z-index: -2; background: rgba(3,13,21,.34); box-shadow: inset 0 0 180px rgba(2,9,14,.62); }
@@ -610,7 +610,8 @@
     .login-quote { position: absolute; left: 42px; bottom: 62px; color: white; max-width: 520px; text-shadow: 0 3px 24px rgba(0,0,0,.36); }
     .login-quote strong { display: block; max-width: 480px; font-size: clamp(30px, 3vw, 48px); line-height: 1.18; font-weight: 520; }
     .login-quote span { display: block; margin-top: 16px; color: rgba(255,255,255,.72); font-size: 12px; }
-    .login-form-wrap { display: grid; place-items: center; padding: 40px; position: relative; }
+    /* Keep the form centered, with room for the close button (24 + 36 + 8px) on short screens. */
+    .login-form-wrap { display: grid; place-items: center; padding: 68px 40px; position: relative; }
     .login-close { position: absolute; top: 24px; right: 24px; }
     .login-form { width: min(380px, 100%); }
     .login-form h1 { font-size: 24px; font-weight: 500; margin: 0 0 8px; }
@@ -766,7 +767,7 @@
       .detail-layout.has-detail-composer .detail-image { max-height: 54vh; }
       .login-page { display: block; min-height: 100vh; }
       .login-visual { display: none; }
-      .login-form-wrap { min-height: 100vh; padding: 28px 22px; }
+      .login-form-wrap { min-height: 100vh; padding-inline: 22px; }
       .image-preview-backdrop { padding: 56px 12px 18px; }
       .image-preview-backdrop img { max-width: 100%; max-height: calc(100dvh - 74px); }
       .image-preview-actions { top: 10px; right: 10px; }
