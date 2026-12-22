@@ -36,8 +36,7 @@ public class UserAuthService {
     this.jdbc = jdbc;
   }
 
-  public LoginResult login(String suppliedUsername, String suppliedPassword, boolean agreementAccepted) {
-    if (!agreementAccepted) throw new AgreementRequiredException();
+  public LoginResult login(String suppliedUsername, String suppliedPassword) {
     UUID loginUserId = userId;
     String loginUsername = username;
     String loginHash = passwordHash;
@@ -61,7 +60,6 @@ public class UserAuthService {
     String key = SESSION_PREFIX + token;
     redis.opsForHash().put(key, "username", loginUsername);
     redis.opsForHash().put(key, "userId", loginUserId.toString());
-    redis.opsForHash().put(key, "agreementVersion", "V1");
     if (loginAuthUpdatedAt != null) redis.opsForHash().put(key, "authUpdatedAt", loginAuthUpdatedAt.toString());
     redis.opsForHash().put(key, "expiresAt", expiresAt.toString());
     redis.expire(key, Duration.ofSeconds(sessionSeconds));

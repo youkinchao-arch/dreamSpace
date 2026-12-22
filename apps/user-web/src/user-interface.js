@@ -509,6 +509,7 @@ const demoArtworks = [
       if(state.page==='recharge'&&page!=='recharge')paymentUi.stopPolling();
       if (state.page === 'profile' && page !== 'profile') personalHome?.leave();
       if (state.page === 'author' && page !== 'author') publicAuthor?.leave();
+      if (state.page === 'login' && page !== 'login' && state.authMode === 'register') setAuthMode('login');
       state.previousPage = state.page;
       state.page = page;
       document.getElementById('accountMenu').classList.add('hidden');
@@ -2238,9 +2239,9 @@ const demoArtworks = [
     document.getElementById('loginClose').addEventListener('click', () => route(state.previousPage === 'login' ? 'inspiration' : state.previousPage, { skipAuth: true }));
     const loginModeButton = document.getElementById('loginModeButton');
     const registerModeButton = document.getElementById('registerModeButton');
-    const verificationCodeRow = document.getElementById('verificationCodeRow');
+    const registrationFields = document.querySelectorAll('#loginForm .register-only');
     const sendVerificationButton = document.getElementById('sendVerificationButton');
-    const passwordHelp = document.getElementById('passwordHelp');
+    const agreement = document.getElementById('agreement');
     let verificationCountdown = 0;
     function setAuthMode(mode) {
       state.authMode = mode;
@@ -2249,8 +2250,9 @@ const demoArtworks = [
       registerModeButton.classList.toggle('active', registering);
       loginModeButton.setAttribute('aria-selected', String(!registering));
       registerModeButton.setAttribute('aria-selected', String(registering));
-      verificationCodeRow.classList.toggle('hidden', !registering);
-      passwordHelp.classList.toggle('hidden', !registering);
+      registrationFields.forEach(field => field.classList.toggle('hidden', !registering));
+      agreement.disabled = !registering;
+      agreement.checked = false;
       bindText(document.getElementById('loginTitle'), () => registering ? t("auth.registerTitle") : t("auth.loginTitle"));
       bindText(document.getElementById('loginSubtitle'), () => registering ? t("auth.registerCopy") : t("auth.loginCopy"));
       bindText(document.getElementById('usernameLabel'), () => registering ? t("auth.email") : t("auth.emailOrAccount"));
@@ -2300,7 +2302,7 @@ const demoArtworks = [
       if (registering && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(username)) { bindText(error, () => t('errors.emailInvalid')); return; }
       if (registering && !/^\d{6}$/.test(verificationCode)) { bindText(error, () => t("errors.verificationRequired")); return; }
       if (!password || (registering && (password.length < 8 || password.length > 72))) { bindText(error, () => t("errors.passwordLength")); return; }
-      if (!document.getElementById('agreement').checked) { bindText(error, () => t("errors.agreementRequired")); return; }
+      if (registering && !agreement.checked) { bindText(error, () => t("errors.agreementRequired")); return; }
       bindText(error, () => registering ? t("auth.creatingAccount") : t("auth.signingIn"));
       let loginResult;
       try {
@@ -2308,8 +2310,8 @@ const demoArtworks = [
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(registering
-            ? { email: username, password, verificationCode, agreementAccepted: true }
-            : { username, password, agreementAccepted: true })
+            ? { email: username, password, verificationCode, agreementAccepted: agreement.checked }
+            : { username, password })
         });
         loginResult = await response.json();
         if (!response.ok) throw apiError(loginResult, registering ? "errors.registerFailed" : "errors.invalidCredentials");

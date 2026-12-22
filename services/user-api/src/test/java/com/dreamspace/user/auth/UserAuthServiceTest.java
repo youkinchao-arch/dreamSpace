@@ -6,16 +6,25 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.dreamspace.shared.storage.ObjectStorage;
 import java.time.Duration;
 import java.time.Instant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.data.redis.core.HashOperations;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 class UserAuthServiceTest {
   private StringRedisTemplate redis;
@@ -44,22 +53,37 @@ class UserAuthServiceTest {
   }
 
   @Test
-  void loginCreatesExpiringRedisSession() {
-    UserAuthService.LoginResult result = service.login("demo-user", "demo-pass", true);
+  void loginCreatesExpiringRedisSessionWithoutRecordingConsent() {
+    UserAuthService.LoginResult result = service.login("demo-user", "demo-pass");
 
     assertEquals("demo-user", result.username());
     assertEquals(80, result.creditsRemaining());
     assertTrue(result.expiresAt().isAfter(Instant.now()));
-    verify(hashes).put(UserAuthService.SESSION_PREFIX + result.token(), "agreementVersion", "V1");
+    verify(hashes, never()).put(any(), eq("agreementVersion"), any());
     verify(redis).expire(eq(UserAuthService.SESSION_PREFIX + result.token()), any(Duration.class));
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {
+      "{\"username\":\"demo-user\",\"password\":\"demo-pass\"}",
+      "{\"username\":\"demo-user\",\"password\":\"demo-pass\",\"agreementAccepted\":false}",
+      "{\"username\":\"demo-user\",\"password\":\"demo-pass\",\"agreementAccepted\":true}"
+  })
+  void loginAcceptsCredentialsAloneAndIgnoresLegacyAgreement(String body) throws Exception {
+    var controller = new UserAuthController(service, mock(EmailVerificationService.class), mock(ObjectStorage.class));
+    MockMvcBuilders.standaloneSetup(controller).setControllerAdvice(new UserAuthErrorHandler()).build()
+        .perform(post("/api/user/auth/login").contentType("application/json").content(body))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.username").value("demo-user"))
+        .andExpect(jsonPath("$.token").isNotEmpty());
+    verify(hashes, never()).put(any(), eq("agreementVersion"), any());
+  }
+
   @Test
-  void loginRejectsInvalidCredentialsAndMissingAgreement() {
+  void loginRejectsInvalidCredentialsWithoutCreatingASession() {
     assertThrows(UserAuthService.UnauthorizedException.class,
-        () -> service.login("demo-user", "wrong", true));
-    assertThrows(UserAuthService.AgreementRequiredException.class,
-        () -> service.login("demo-user", "demo-pass", false));
+        () -> service.login("demo-user", "wrong"));
+    verifyNoInteractions(hashes);
   }
 
   @Test
@@ -114,6 +138,7 @@ class UserAuthServiceTest {
     assertTrue(result.token() != null && !result.token().isBlank());
     verify(verification).verifyAndConsume("new@example.com", "123456");
     verify(jdbc).update("insert into credit_accounts(user_id) values(?)", registeredId);
+    verify(hashes).put(UserAuthService.SESSION_PREFIX + result.token(), "agreementVersion", "V1");
   }
 
   @Test
@@ -121,6 +146,6 @@ class UserAuthServiceTest {
     EmailVerificationService verification = mock(EmailVerificationService.class);
     assertThrows(UserAuthService.AgreementRequiredException.class,
         () -> service.register("new@example.com", "strong-password", "123456", false, verification));
-    org.mockito.Mockito.verifyNoInteractions(verification);
+    verifyNoInteractions(verification, jdbc, hashes);
   }
 }

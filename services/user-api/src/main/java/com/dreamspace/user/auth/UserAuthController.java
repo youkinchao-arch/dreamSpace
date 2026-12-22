@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.util.UUID;
 import javax.imageio.ImageIO;
 import com.dreamspace.shared.storage.ObjectStorage;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import org.springframework.core.io.InputStreamResource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -33,7 +34,7 @@ public class UserAuthController {
 
   @PostMapping("/login")
   public UserAuthService.LoginResult login(@RequestBody LoginRequest request) {
-    return auth.login(request.username(), request.password(), request.agreementAccepted());
+    return auth.login(request.username(), request.password());
   }
 
   @GetMapping("/me")
@@ -133,7 +134,8 @@ public class UserAuthController {
     return header.substring(7);
   }
 
-  public record LoginRequest(String username, String password, boolean agreementAccepted) {}
+  @JsonIgnoreProperties("agreementAccepted")
+  public record LoginRequest(String username, String password) {}
   public record RegisterRequest(String email, String password, String verificationCode, boolean agreementAccepted) {}
   public record VerificationCodeRequest(String email) {}
   public record ProfileRequest(String email, String password, String currentPassword) {}

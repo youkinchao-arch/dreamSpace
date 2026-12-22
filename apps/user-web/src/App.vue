@@ -262,7 +262,10 @@ onUnmounted(() => { dispose?.(); });
           <label class="form-label" for="passwordInput" id="passwordLabel" v-once><span data-message="auth.password">{{ t('auth.password') }}</span></label>
           <input class="form-input" id="passwordInput" type="password" autocomplete="current-password">
           <p class="password-help register-only hidden" id="passwordHelp">{{ t('auth.passwordHintPeriod') }}</p>
-          <label class="agreement"><input id="agreement" type="checkbox"><span>{{ t('legal.acceptPrefix') }}<button class="agreement-link" type="button" data-legal="legal.terms">{{ t('legal.terms') }}</button>{{ t('legal.comma') }}<button class="agreement-link" type="button" data-legal="legal.privacy">{{ t('legal.privacy') }}</button>{{ t('common.and') }}<button class="agreement-link" type="button" data-legal="legal.aiTerms">{{ t('legal.aiTerms') }}</button>{{ t('legal.period') }}</span></label>
+          <label class="agreement register-only hidden">
+            <input id="agreement" type="checkbox" autocomplete="off" disabled>
+            <span>{{ t('legal.acceptPrefix') }}<button class="agreement-link" type="button" data-legal="legal.terms">{{ t('legal.terms') }}</button>{{ t('legal.comma') }}<button class="agreement-link" type="button" data-legal="legal.privacy">{{ t('legal.privacy') }}</button>{{ t('common.and') }}<button class="agreement-link" type="button" data-legal="legal.aiTerms">{{ t('legal.aiTerms') }}</button>{{ t('legal.period') }}</span>
+          </label>
           <div class="login-error" id="loginError"></div>
           <button class="action-btn primary login-submit" id="loginSubmit" type="submit" v-once><span data-message="auth.loginContinue">{{ t('auth.loginContinue') }}</span></button>
         </form>
