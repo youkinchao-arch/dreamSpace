@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -13,24 +14,29 @@ import time
 # install.sh invokes python -I. Only the checked-out installer directory is added.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from build import ROOT, build, directory, revision, verify_release
-from settings import (LOCAL, ROLES, SHARED, Problem, atomic, check_identity, identity, join_data,
+from settings import (LOCAL, ROLES, SHARED, Problem, admin_bind, atomic, check_identity, identity, join_data,
                       lines, prompt, read, require, validate)
-from system import (EDIT, ETC, IDENTITY, SETTINGS, STATE, SWITCHING, activate, checked, free_ports, health,
-                    host_check, own_units, prepare, recover, services, state, systemctl, UNITS)
+from system import (EDIT, ETC, IDENTITY, SETTINGS, STATE, SWITCHING, UNITS, activate, check_admin_change,
+                    checked, free_ports, health, host_check, own_units, prepare, recover, services, state, systemctl)
 
 LOG = Path("/var/log/dreamspace-installer")
 
 
 def arguments(argv):
-    parser = argparse.ArgumentParser(description="造梦空间 Linux 主机管理")
+    parser = argparse.ArgumentParser(description="造梦空间 Linux 主机管理", allow_abbrev=False)
     parser.add_argument("action", nargs="?", default="install",
                         choices=["install", "status", "upgrade", "apply", "rollback", "export"])
     parser.add_argument("--role", choices=list(ROLES))
+    parser.add_argument("--admin-bind", metavar="IPv4", help="首装或 apply 时设置管理站点监听地址")
     parser.add_argument("--config", type=Path)
     parser.add_argument("--join", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--backup-confirmed", action="store_true")
     args = parser.parse_args(argv)
+    if args.admin_bind is not None:
+        require(args.action in ("install", "apply") and not args.join and args.role in (None, "all", "admin"),
+                "--admin-bind 仅用于管理机首装或 apply")
+        admin_bind(args.admin_bind)
     require(not (args.join and args.config), "--join 不能和 --config 同用")
     require(not (args.role or args.config or args.join) or args.action == "install", "角色和输入文件只在首装时使用")
     require((args.action == "export") == bool(args.output), "导出必须指定 --output /root/dreamspace.join")
@@ -42,6 +48,21 @@ def outside(path):
     require(not path.is_symlink() and not path.resolve().is_relative_to(ROOT),
             "请在源码目录之外使用独立配置文件，不允许符号链接")
     return path
+
+
+def requested(raw, role, bind):
+    if bind is not None:
+        require("admin-api" in ROLES[role], "只有管理机可以指定 --admin-bind")
+        raw = {**raw, "ADMIN_BIND": bind}
+    return validate(raw, role)
+
+
+def pending_settings(saved, role):
+    # Versions installed before ADMIN_BIND lack the optional management fields.
+    try:
+        return validate(read(EDIT, SETTINGS), role) != saved
+    except (Problem, OSError, UnicodeError):
+        return True
 
 
 def inputs(args):
@@ -67,7 +88,7 @@ def inputs(args):
             raw = read(EDIT, SETTINGS)
         else:
             raw = prompt()
-    config = validate(raw, role)
+    config = requested(raw, role, args.admin_bind)
     atomic(EDIT, lines(config))
     atomic(IDENTITY, lines(keys))
     print("主机配置已保存。连接信息位于 /etc/dreamspace/settings.env，内部密钥在 identity.env。")
@@ -94,9 +115,21 @@ def summary(release, config, keys):
         if not config["USER_PUBLIC_URL"]:
             print("请先通过可信内网或 SSH 验证，向公网开放前配置 HTTPS。")
     if "admin-api" in ROLES[role]:
-        print(f"管理端  工号 {config['ADMIN_EMPLOYEE_NO']}，请在自己电脑执行")
-        print(f"  ssh -N -L 9080:127.0.0.1:{config['ADMIN_PORT']} 登录用户@主机地址")
-        print("再打开  http://127.0.0.1:9080/")
+        bind, port = config["ADMIN_BIND"], config["ADMIN_PORT"]
+        local = ipaddress.IPv4Address(bind).is_loopback
+        print(f"管理端  工号 {config['ADMIN_EMPLOYEE_NO']}，监听 {bind}:{port}")
+        if config["ADMIN_PUBLIC_URL"]:
+            print(f"  {config['ADMIN_PUBLIC_URL']}/ （需已配置 HTTPS 代理，仅允许代理访问后端）")
+        elif local:
+            print("请在自己电脑执行")
+            print(f"  ssh -N -L 9080:{bind}:{port} 登录用户@主机地址")
+            print("再打开  http://127.0.0.1:9080/")
+            print("可选远程访问  sudo ./install.sh apply --admin-bind 管理机内网IPv4")
+        else:
+            host = bind if bind != "0.0.0.0" else "管理机地址"
+            print(f"  http://{host}:{port}/ （仅在可信内网验证，正式登录请使用 HTTPS）")
+        if not local:
+            print("请在防火墙和安全组限制管理入口的来源，禁止向公网直接开放 HTTP。")
     print("配置文件  /etc/dreamspace/settings.env     检查  sudo ./install.sh status")
     print("请加密备份 /etc/dreamspace、数据库及对象存储。")
 
@@ -119,13 +152,23 @@ def run(args):
         current, previous = state()
         if not current:
             require(args.action == "install", "请先执行 sudo ./install.sh 完成首装")
-        else:
+        if args.action in ("install", "apply", "upgrade"):
+            # Do not persist an override on an existing installation before health checks.
+            bind = args.admin_bind if not current or args.action == "apply" else None
+            raw = read(EDIT, SETTINGS)
+            config = requested(raw, role, bind)
+        if current:
             old, saved = checked(current, keys)
             if args.action == "export":
                 return export_node(args.output, saved, keys)
-            if args.action in ("install", "status"):
+            if args.action == "install" and args.admin_bind is not None:
+                require("admin-api" in ROLES[role], "只有管理机可以指定 --admin-bind")
+                require(args.admin_bind == saved["ADMIN_BIND"],
+                        "已有管理机修改监听地址请执行 sudo ./install.sh apply --admin-bind 本机IPv4")
+            unchanged = args.action == "apply" and args.admin_bind is not None and config == saved
+            if args.action in ("install", "status") or unchanged:
                 if args.action == "install":
-                    require(validate(read(EDIT, SETTINGS), role) == saved,
+                    require(config == saved,
                             "检测到配置修改，执行 sudo ./install.sh apply 以核验并应用")
                     if verify_release(old)["commit"] != revision():
                         print("当前源码与运行版本不同，保留运行版本。升级使用 sudo ./install.sh upgrade。")
@@ -137,7 +180,10 @@ def run(args):
                 if args.action == "install":
                     systemctl("start", *services(role))
                 health(old, saved, keys, wait=60 if args.action == "install" else 3)
-                if not EDIT.is_file() or EDIT.read_text() != lines(saved):
+                if unchanged:
+                    if raw.get("ADMIN_BIND") != args.admin_bind:
+                        atomic(EDIT, lines(saved))
+                elif pending_settings(saved, role):
                     print("注意，settings.env 有未应用的更改。")
                 return summary(old, saved, keys)
             if args.action == "rollback":
@@ -147,10 +193,14 @@ def run(args):
                 host_check(target, cfg, keys, "probe")
                 activate(previous, keys)
                 return summary(target, cfg, keys)
-        config = validate(read(EDIT, SETTINGS), role)
         own_units(services(role))
+        if "admin-api" in ROLES[role] and not ipaddress.IPv4Address(config["ADMIN_BIND"]).is_loopback:
+            print(f"管理站点将监听 {config['ADMIN_BIND']}:{config['ADMIN_PORT']}。"
+                  "请确保只允许管理网或可信 HTTPS 代理访问。", flush=True)
         if not current:
             free_ports(config, role)
+        elif args.action == "apply":
+            check_admin_change(config, saved, role)
         if args.action == "apply":
             release = old
         else:

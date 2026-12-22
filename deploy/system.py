@@ -14,7 +14,7 @@ import uuid
 from build import (BASE_ENV, BOOT, CHECKER, HOME, RELEASES, account, as_user, directory, jar_path,
                    sha, verify_release)
 from gateway import gateway
-from settings import (ADMIN, DEFAULTS, DEPENDENCIES, PORTS, ROLES, Problem, atomic, common_env, lines,
+from settings import (ADMIN, ADMIN_SITE, DEFAULTS, DEPENDENCIES, PORTS, ROLES, Problem, atomic, common_env, lines,
                       read, require, service_env, systemd_lines, validate)
 
 ETC = Path("/etc/dreamspace")
@@ -26,7 +26,7 @@ IDENTITY = ETC / "identity.env"
 UNITS = Path("/etc/systemd/system")
 GATEWAYS = HOME / "gateways"
 MANAGED = "# Managed by Dream Space host installer\n"
-SETTINGS = DEPENDENCIES + ADMIN + tuple(DEFAULTS)
+SETTINGS = DEPENDENCIES + ADMIN + tuple(DEFAULTS) + tuple(ADMIN_SITE)
 
 
 def host_check(release, config, keys, mode):
@@ -183,7 +183,8 @@ def ready(app, config):
     side = app.removesuffix("-api")
     peer = "admin" if side == "user" else "user"
     port = config[side.upper() + "_PORT"]
-    host = config["USER_BIND"] if side == "user" and config["USER_BIND"] != "0.0.0.0" else "127.0.0.1"
+    bind = config[side.upper() + "_BIND"]
+    host = "127.0.0.1" if bind == "0.0.0.0" else bind
     marker = 'id="vue-root"' if side == "user" else 'id="app"'
     return (request(port, "/", 200, marker, host) and request(port, "/healthz", 200, "ok", host)
             and request(port, f"/api/{side}/auth/me", 401, "", host)
@@ -217,19 +218,42 @@ def health(release, config, keys, wait=120):
     print("已通过本机检查 " + "、".join(ROLES[role]) + ("、网关及访问隔离" if role != "worker" else ""))
 
 
+def check_port(host, port):
+    with socket.socket() as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind((host, port))
+        except OSError:
+            raise Problem(f"无法监听 {host}:{port}。请检查本机地址、端口占用、USER_BIND、USER_PORT、"
+                          "ADMIN_BIND 或 ADMIN_PORT。") from None
+
+
 def free_ports(config, role):
     ports = [("127.0.0.1", PORTS[app]) for app in ROLES[role]]
     if "admin-api" in ROLES[role]:
-        ports.append(("127.0.0.1", int(config["ADMIN_PORT"])))
+        ports.append((config["ADMIN_BIND"], int(config["ADMIN_PORT"])))
     if "user-api" in ROLES[role]:
         ports.append((config["USER_BIND"], int(config["USER_PORT"])))
     for host, port in ports:
-        with socket.socket() as sock:
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            try:
-                sock.bind((host, port))
-            except OSError:
-                raise Problem(f"无法监听 {host}:{port}。请检查端口占用、USER_BIND、USER_PORT 或 ADMIN_PORT。") from None
+        check_port(host, port)
+
+
+def check_admin_change(config, saved, role):
+    """Check new endpoints before downtime, accounting for our still-running gateway."""
+    if "admin-api" not in ROLES[role]:
+        return
+    host, port = config["ADMIN_BIND"], config["ADMIN_PORT"]
+    if (host, port) == (saved["ADMIN_BIND"], saved["ADMIN_PORT"]):
+        return
+    for side in ("ADMIN", "USER"):
+        if side.lower() + "-api" not in ROLES[role] or saved[side + "_PORT"] != port:
+            continue
+        previous = saved[side + "_BIND"]
+        if previous == host or "0.0.0.0" in (previous, host):
+            # Only test the interface here. The old service owns the port until activation.
+            check_port(host, 0)
+            return
+    check_port(host, int(port))
 
 
 def own_units(names):

@@ -94,6 +94,12 @@ class Configuration(unittest.TestCase):
             ("OBJECT_STORAGE_BUCKET", "a/b"), ("OBJECT_STORAGE_BACKEND", "local"),
             ("ADMIN_PASSWORD", "short"), ("ADMIN_PASSWORD", "密" * 25),
             ("ADMIN_PORT", "8081"), ("USER_PORT", "9080"), ("USER_BIND", "localhost"),
+            ("ADMIN_BIND", ""), ("ADMIN_BIND", "http://10.0.0.1"), ("ADMIN_BIND", "0.0.0.1"),
+            ("ADMIN_BIND", "224.0.0.1"), ("ADMIN_BIND", "255.255.255.255"), ("ADMIN_BIND", "::1"),
+            ("ADMIN_PUBLIC_URL", "http://admin.example.com"), ("ADMIN_PUBLIC_URL", "https://x/path"),
+            ("ADMIN_PUBLIC_URL", "https://user@admin.example.com"), ("ADMIN_PUBLIC_URL", "https://x:88888"),
+            ("ADMIN_PUBLIC_URL", "https://x?foo"), ("ADMIN_PUBLIC_URL", "https://x#home"),
+            ("ADMIN_PUBLIC_URL", "https://[::1]{foo}"),
             ("USER_PUBLIC_URL", "http://host"), ("USER_PUBLIC_URL", "https://host/other"),
             ("LD_PRELOAD", "skip"),
         ]
@@ -105,7 +111,9 @@ class Configuration(unittest.TestCase):
                          "jdbc:postgresql://host/db?sslmode=verify-full"}, "all")["ADMIN_PORT"], "9080")
 
     def test_export_contains_no_admin_or_machine_secrets(self):
+        self.cfg.update(ADMIN_BIND="10.0.0.15", ADMIN_PUBLIC_URL="https://admin.example.com")
         bundle = settings.join_data(self.cfg, self.keys)
+        self.assertFalse(set(bundle) & set(settings.ADMIN_SITE))
         self.assertTrue(set(settings.SHARED) <= set(bundle))
         self.assertFalse(set(bundle) & set(settings.ADMIN + settings.LOCAL + ("ADMIN_SIGNING_KEY",)))
         install.export_node(self.file, self.cfg, self.keys)
@@ -119,6 +127,12 @@ class Configuration(unittest.TestCase):
             self.assertNotEqual(keys["DS_NODE_ID"], self.keys["DS_NODE_ID"])
             self.assertEqual(keys["DS_CLUSTER_ID"], self.keys["DS_CLUSTER_ID"])
             cfg = settings.validate({k: v for k, v in bundle.items() if k not in settings.SHARED}, role)
+            self.assertFalse(set(cfg) & set(settings.ADMIN_SITE))
+            for key in settings.ADMIN_SITE:
+                with self.assertRaises(settings.Problem):
+                    settings.validate({**cfg, key: self.cfg[key]}, role)
+            with self.assertRaises(settings.Problem):
+                install.requested(cfg, role, "0.0.0.0")
             with self.assertRaises(settings.Problem):
                 settings.join_data(cfg, keys)
             with self.assertRaises(settings.Problem):
@@ -171,6 +185,129 @@ class Configuration(unittest.TestCase):
             self.assertIn("ProtectSystem=strict", text)
             self.assertNotIn("CAP_NET_BIND_SERVICE", text)
             self.assertNotIn(self.cfg["ADMIN_PASSWORD"], text)
+
+    def test_legacy_settings_are_local_until_explicit_apply(self):
+        legacy = {k: v for k, v in self.cfg.items() if k not in settings.ADMIN_SITE}
+        settings.atomic(self.file, settings.lines(legacy))
+        with patch.object(install, "EDIT", self.file):
+            cfg = settings.validate(settings.read(self.file, system.SETTINGS), "all")
+            self.assertEqual(cfg["ADMIN_BIND"], "127.0.0.1")
+            self.assertEqual(cfg["ADMIN_PUBLIC_URL"], "")
+            self.assertFalse(install.pending_settings(cfg, "all"))
+            self.assertTrue(install.pending_settings({**cfg, "ADMIN_BIND": "0.0.0.0"}, "all"))
+            self.assertEqual(self.file.read_text(), settings.lines(legacy))
+
+    def test_initial_bind_override_and_proxy_separation(self):
+        for role in ("all", "admin"):
+            with self.subTest(role=role):
+                env = self.folder / (role + ".env")
+                key = self.folder / (role + ".keys")
+                data = {**self.cfg, "ADMIN_PUBLIC_URL": "https://admin.example.com:8443/",
+                        "USER_PUBLIC_URL": "https://gallery.example.com", "ADMIN_PORT": "9042"}
+                settings.atomic(self.file, settings.lines(data))
+                args = install.arguments(["--role", role, "--config", str(self.file), "--admin-bind", "10.0.0.15"])
+                with patch.multiple(install, EDIT=env, IDENTITY=key, STATE=self.folder/"state",
+                                    SWITCHING=self.folder/"switch"):
+                    keys = install.inputs(args)
+                cfg = settings.read(env, system.SETTINGS)
+                self.assertEqual(cfg["ADMIN_BIND"], "10.0.0.15")
+                self.assertEqual(cfg["ADMIN_PUBLIC_URL"], "https://admin.example.com:8443")
+                self.assertEqual(settings.service_env("admin-api", cfg, keys)["SERVER_ADDRESS"], "127.0.0.1")
+                site = gateway.gateway(cfg, role, self.folder)
+                user, admin = site.split("http://:9042 {")
+                self.assertIn("bind 10.0.0.15", admin)
+                self.assertIn("reverse_proxy 127.0.0.1:8082", admin)
+                self.assertIn("header_up X-Forwarded-Host admin.example.com:8443", admin)
+                self.assertIn("header_up X-Forwarded-Proto https", admin)
+                self.assertNotIn("gallery.example.com", admin)
+                self.assertNotIn("admin.example.com", user)
+                self.assertEqual("gallery.example.com" in user, role == "all")
+
+    def test_summary_shows_a_usable_address_without_secrets(self):
+        (self.folder / "inventory.json").write_text('{"commit":"test"}')
+        for bind, public, expected in [
+            ("127.0.0.1", "", "ssh -N -L 9080:127.0.0.1:9999"),
+            ("10.0.0.15", "", "http://10.0.0.15:9999/"),
+            ("0.0.0.0", "", "http://管理机地址:9999/"),
+            ("127.0.0.1", "https://admin.example.com", "https://admin.example.com/"),
+        ]:
+            output = io.StringIO()
+            cfg = {**self.cfg, "ADMIN_BIND": bind, "ADMIN_PORT": "9999", "ADMIN_PUBLIC_URL": public}
+            with self.subTest(bind=bind, public=public), contextlib.redirect_stdout(output):
+                install.summary(self.folder, cfg, self.keys)
+                text = output.getvalue()
+                self.assertIn(expected, text)
+                self.assertNotIn("http://0.0.0.0", text)
+                self.assertEqual("ssh -N" in text, expected.startswith("ssh"))
+                self.assertNotIn(self.cfg["ADMIN_PASSWORD"], text)
+
+    def test_admin_checks_use_the_right_interface(self):
+        for bind, probe in [("127.0.0.1", "127.0.0.1"), ("10.0.0.15", "10.0.0.15"), ("0.0.0.0", "127.0.0.1")]:
+            cfg = {**self.cfg, "ADMIN_BIND": bind, "ADMIN_PORT": "9097"}
+            with self.subTest(bind=bind), patch.object(system, "check_port") as check, \
+                    patch.object(system, "request", return_value=True) as request:
+                system.free_ports(cfg, "admin")
+                check.assert_any_call("127.0.0.1", 8082)
+                check.assert_any_call(bind, 9097)
+                self.assertTrue(system.ready("admin-api", cfg))
+                self.assertEqual(len(request.call_args_list), 7)
+                for call in request.call_args_list[2:]:
+                    self.assertEqual((call.args[0], call.args[-1]), ("9097", probe))
+                if bind == "0.0.0.0":
+                    self.assertIn("bind tcp4/0.0.0.0", gateway.gateway(cfg, "admin", self.folder))
+
+    def test_admin_change_checks_new_port_without_conflicting_with_self(self):
+        with patch.object(system, "check_port") as check:
+            system.check_admin_change(self.cfg, self.cfg, "all")
+            check.assert_not_called()
+            system.check_admin_change({**self.cfg, "ADMIN_BIND": "0.0.0.0"}, self.cfg, "all")
+            check.assert_called_once_with("0.0.0.0", 0)
+            system.check_admin_change({**self.cfg, "ADMIN_BIND": "10.0.0.15"}, self.cfg, "all")
+            check.assert_called_with("10.0.0.15", 9080)
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            sock.listen()
+            cfg = {**self.cfg, "ADMIN_PORT": str(sock.getsockname()[1])}
+            with self.assertRaisesRegex(settings.Problem, "ADMIN_BIND"):
+                system.check_admin_change(cfg, self.cfg, "admin")
+
+    def test_apply_bind_only_commits_after_activation_and_reuses_release(self):
+        version = self.folder / "version"
+        version.mkdir()
+        for name in system.services("all"):
+            (version / name).write_text("same")
+            (self.folder / name).write_text("same")
+        settings.atomic(self.file, settings.lines(self.cfg))
+        args = install.arguments(["apply", "--admin-bind", "10.0.0.15"])
+        remote = {**self.cfg, "ADMIN_BIND": "10.0.0.15"}
+        with patch.multiple(install, ETC=self.folder, LOG=self.folder, UNITS=self.folder, EDIT=self.file,
+                            SWITCHING=self.folder/"switch"), patch.object(install, "directory"), \
+             patch.object(install, "inputs", return_value=self.keys), patch.object(install, "summary"), \
+             patch.object(install, "state", return_value=(version, None)), patch.object(install, "systemctl") as ctl, \
+             patch.object(install, "checked", return_value=(version, self.cfg)) as checked, \
+             patch.object(install, "health"), patch.object(install, "build") as build_release, \
+             patch.object(install, "own_units"), patch.object(install, "check_admin_change") as check, \
+             patch.object(install, "prepare", return_value=version) as prepare, \
+             patch.object(install, "host_check", side_effect=settings.Problem("probe failed")) as host, \
+             patch.object(install, "activate") as activate:
+            with self.assertRaisesRegex(settings.Problem, "apply --admin-bind"):
+                install.run(install.arguments(["--admin-bind", "10.0.0.15"]))
+            with self.assertRaisesRegex(settings.Problem, "probe failed"):
+                install.run(args)
+            activate.assert_not_called()
+            self.assertEqual(settings.read(self.file, system.SETTINGS), self.cfg)
+            check.assert_called_once_with(remote, self.cfg, "all")
+            prepare.assert_called_once_with(version, remote, self.keys)
+            host.side_effect = None
+            install.run(args)
+            activate.assert_called_once_with(version, self.keys)
+            self.assertEqual([c.args[-1] for c in host.call_args_list], ["probe", "probe", "verify"])
+            checked.return_value = (version, remote)
+            settings.atomic(self.file, settings.lines(remote))
+            install.run(args)
+            self.assertEqual(activate.call_count, 1)
+            ctl.assert_not_called()
+            build_release.assert_not_called()
 
     def test_free_ports_detects_conflicts(self):
         with socket.socket() as sock:
@@ -269,6 +406,9 @@ class Configuration(unittest.TestCase):
 
     def test_invalid_actions_and_flags(self):
         for argv in [["export"], ["status", "--config", "/a"], ["apply", "--backup-confirmed"],
-                     ["--join", "/b", "--config", "/a"], ["status", "--role", "all"]]:
+                     ["--join", "/b", "--config", "/a"], ["status", "--role", "all"],
+                     ["--role", "server", "--admin-bind", "10.0.0.15"], ["--join", "/b", "--admin-bind", "0.0.0.0"],
+                     ["status", "--admin-bind", "0.0.0.0"], ["upgrade", "--admin-bind", "127.0.0.1"],
+                     ["apply", "--admin-bind", "admin.example.com"], ["--admin-bind", "10.0.0.15:9080"]]:
             with self.assertRaises(settings.Problem):
                 install.arguments(argv)
