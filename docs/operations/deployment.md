@@ -62,9 +62,9 @@ sudo ./install.sh apply --admin-bind 10.0.0.15
 | --- | --- |
 | `ADMIN_BIND` | 默认 `127.0.0.1`。推荐指定管理机内网 IPv4。`0.0.0.0` 监听所有 IPv4 网卡，包括可能对公网可达的网卡，须提前限制来源。浏览器使用实际地址 |
 | `ADMIN_PORT` | 默认 `9080`。若有冲突，可改用其他空闲端口，并同步调整安全组、代理或 SSH 转发目标 |
-| `ADMIN_PUBLIC_URL` | 默认留空。已有 HTTPS 代理时填写浏览器使用的完整入口，如 `https://admin.example.com` 或 `https://admin.example.com:8443`，不含路径、参数和凭据 |
+| `ADMIN_PUBLIC_URL` | 默认留空。HTTPS 代理改写 Host 时，填写浏览器使用的完整入口，如 `https://admin.example.com` 或 `https://admin.example.com:8443`，不含路径、参数和凭据 |
 
-**使用 HTTPS 管理域名**时，让可信代理终止 TLS，保留 Host，将该域名的页面和 `/api/admin/` 一起转发至管理站点的 HTTP 端口。代理和管理端同机可保留 `127.0.0.1`，异机则绑定管理机内网地址，并限制仅代理可连接。将 `ADMIN_PUBLIC_URL` 设为实际 HTTPS 入口，应用后通过该域名登录。此字段只设置转发给管理 API 的外部主机和协议，域名解析、证书、访问控制由代理和网络侧负责。不要向公网开放明文管理端口或内部 8082。
+**使用 HTTPS 管理域名**时，可信代理和管理端同机可保留 `127.0.0.1`，异机则绑定管理机内网地址，并限制仅代理可连接。参见[HTTPS 反向代理与隧道](#https-反向代理与隧道)。不要向公网开放明文管理端口或内部 8082。
 
 **核验与收回访问**。运行 `sudo ./install.sh status` 查看当前监听地址。在管理网验证页面、登录和退出，检查非授权网络无法访问。若要恢复本机监听，执行 `sudo ./install.sh apply --admin-bind 127.0.0.1`。如另有 HTTPS 代理，需同时关闭代理的对外路由、清空 `ADMIN_PUBLIC_URL` 后应用，并收回相关安全组规则。切换失败时安装器会尝试恢复上一份可用配置，详见[升级、回退和故障处理](#升级回退和故障处理)。
 
@@ -121,6 +121,40 @@ sudo ./install.sh --config /root/dreamspace.env
 
 各入口同源转发，各自拒绝另一端 API 和 `/actuator/*`。负载均衡对用户入口使用 `GET /healthz`，健康时返回 200 和 `ok`。HTTPS 域名用于转发头及用户支付返回地址。使用前核对渠道配置、可信来源和回调地址。安装器不会自动开放防火墙、配置域名、签发证书或接管其他网站。8081 至 8083 只需在相应角色主机的本地可用。
 
+### HTTPS 反向代理与隧道
+
+让外层代理处理证书并限制可访问的域名。管理域名的整个根路径转发到管理站点（默认 HTTP 9080），用户域名转发到用户站点（默认 HTTP 80）。每个站点的首页、静态资源和 API 走同一个入口。保留浏览器发送的 `Origin`、`Referer` 和 `Authorization`，禁用 API 缓存。无需改 Java 白名单或手改生成的网关文件。
+
+| 外层代理的行为 | 需要的设置 |
+| --- | --- |
+| 保留浏览器访问的 Host，包括非标准端口 | 登录可免填公开地址。未配置时，内置网关仅在 HTTPS 来源的主机和端口与 Host 完全一致时恢复 HTTPS 协议 |
+| 把 Host 改为内网地址或去掉非标准端口 | 在对应站点的主机上设置下方的公开地址，填浏览器实际使用的 HTTPS 域名和端口 |
+| 用户端启用支付或部署多个用户节点 | 在所有用户节点填写相同的 `USER_PUBLIC_URL`。它还决定支付成功和取消后的返回地址 |
+
+用 `sudoedit /etc/dreamspace/settings.env` 修改对应行。下例为一体机，分开部署时只在管理机设置 `ADMIN_PUBLIC_URL`。域名和端口换成自己的，默认 443 可省略。请勿填路径、通配符或多个地址。
+
+```dotenv
+ADMIN_PUBLIC_URL=https://admin.example.com:8443
+USER_PUBLIC_URL=https://gallery.example.com
+```
+
+保存后执行 `sudo ./install.sh apply` 和 `sudo ./install.sh status`。已指定入口时，只匹配该站点配置的 HTTPS 来源，同时保留内网 HTTP 同源直连。修改域名时同步更新此处。旧版本请先按[升级步骤](#升级回退和故障处理)更新程序，升级前保持已生效的配置不变。
+
+同机 Nginx 可在管理域名的 HTTPS 虚拟主机内使用以下配置。只接收预期域名的流量，管理网以外的来源应在入口处限制。非标准端口用 `$http_host` 一并传递。
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:9080;
+    proxy_set_header Host $http_host;
+}
+```
+
+从实际域名验证时，把下面示例的两个地址一起替换。匿名请求应返回 **401**，表示已通过同源检查并到达会话校验。用户端使用用户域名和 `/api/user/auth/me`。再从浏览器登录、刷新并退出，确认会话查询返回 200，退出返回 204。
+
+```bash
+curl -sS -o /dev/null -w '%{http_code}\n' -H 'Origin: https://admin.example.com:8443' https://admin.example.com:8443/api/admin/auth/me
+```
+
 ### 管理端登录排查
 
 **先看浏览器中失败的请求。** 在开发者工具的“网络”面板核对请求路径、状态码和响应类型。不要复制密码、Authorization 请求头或会话令牌。匿名打开 `/api/admin/auth/me` 应得到 HTTP 401 的 JSON 错误，这可以用来确认代理把请求送到了管理 API。
@@ -128,18 +162,14 @@ sudo ./install.sh --config /root/dreamspace.env
 | 现象 | 处理方法 |
 | --- | --- |
 | 内网或 SSH 正常，域名能打开首页，接口返回 404、HTML 或跳转 | 把整个管理域名的根路径代理至管理站点，完整保留 `/assets/` 和 `/api/admin/`，不要去掉前缀或套一层 `/admin/` |
-| HTTPS 登录返回 403 和 `Invalid CORS request` | 检查外部协议、域名、端口与 `ADMIN_PUBLIC_URL` 是否一致，保留 Host 和 Origin。不要关闭跨域检查 |
+| HTTPS 登录返回 403 和 `Invalid CORS request`，或提示请求来源不一致 | 先看[代理与隧道配置](#https-反向代理与隧道)，核对浏览器来源、代理发往站点的 Host 及公开地址。不要删除 Origin、关闭跨域检查或修改账号权限 |
 | `POST /api/admin/auth/login` 返回 401 | 检查数据库工号、当前密码和启用状态。已有账号不能用初始配置密码兜底 |
 | 登录返回 403 的 JSON | 账号没有有效权限，请由已有超级管理员检查角色。只有配置工号且旧库为空时，按下文先升级原管理机 |
 | 登录成功后刷新或退出返回 403，或超管读取日志返回 403 | 执行管理机升级，再退出并重新登录。新版仅对操作日志要求 `admin.auth`，普通工号的本人会话和退出仍需有效登录 |
 | 登录后查询会话返回 401 | 核对代理保留 Authorization、Redis 正常、会话未过期。退出后查询原会话返回 401 属于正常结果 |
 | 登录返回 503 | 核对数据库连接与表权限。生产服务查库失败会停止登录，不使用配置密码签发会话 |
 
-**已有 HTTPS 代理时**，使用独立管理域名，例如 `https://admin.example.com/`。先检查 `./install.sh --help` 是否已包含 `--admin-bind`。只有支持此参数的版本才识别 `ADMIN_BIND` 和 `ADMIN_PUBLIC_URL`。如果当前版本尚不支持，请继续用 SSH 隧道，暂不向 `settings.env` 添加未知字段，等包含管理端监听配置的版本发布后再配置 HTTPS 入口。
-
-支持该参数后，在管理机的 `/etc/dreamspace/settings.env` 中填写 `ADMIN_PUBLIC_URL=https://admin.example.com`（替换成真实入口，非标准端口也要写上），保存并执行 `sudo ./install.sh apply`。同机反向代理可保留默认的回环监听。
-
-以下是同机外层 Caddy 的转发示例，只添加到已有的受控 HTTPS 入口。证书和管理来源限制由入口负责。使用 Nginx 时同样转发整个 `location /`，例如 `proxy_pass http://127.0.0.1:9080;`，保留 Host 和 Authorization。不要把 API 直接暴露到 8082。
+使用同机外层 Caddy 时，在受控入口中配置管理域名，保留既有证书和来源限制。
 
 ```caddyfile
 https://admin.example.com {
@@ -147,7 +177,7 @@ https://admin.example.com {
 }
 ```
 
-代理在另一台主机时，需在支持 `--admin-bind` 的版本把管理站点绑定到管理机内网地址，并只允许可信代理访问。验证时从管理网打开域名，登录后刷新、查看“操作日志”、退出。会话查询和日志应返回 200，退出应返回 204。
+代理在另一台主机时，改用管理机内网地址，并只允许可信代理访问。具备操作日志权限的工号可在登录后打开“操作日志”验证权限。
 
 ## 多节点
 
@@ -199,6 +229,8 @@ sudo ./install.sh status
 
 [值班手册](runbook.md)包含备份、停写、故障分析及恢复。只在排空流量与在途任务、核验备份可恢复并确认版本兼容后升级。以下适用于跟踪 main 的首机，固定提交的从机需另行检出目标提交。
 
+先运行 `git status --short`。如果曾手改 `deploy/gateway.py` 等文件，请先另存并核对差异，再使用干净的 main 工作区升级。不要强制覆盖现场改动。升级和修改配置分开执行。
+
 ```bash
 git fetch origin main
 git merge --ff-only FETCH_HEAD
@@ -207,6 +239,7 @@ sudo ./install.sh status
 ```
 
 - 同一台机器重复执行 `sudo ./install.sh` 会复用已有密钥、启动并检查原版本。更新 Git 后需显式升级，避免误换运行版本。
+- `upgrade` 会按当前提交构建应用并生成网关配置。`apply` 只把配置应用到已安装的产物。就绪检查会比对该机网关实际返回的首页与发布目录的 `index.html`，并携带来源检查会话接口。若本机检查通过但公网仍显示旧页面，核对负载均衡中的其他节点、代理和浏览器缓存，再通过真实域名复验登录。
 - **旧版管理机修复登录**也用上面的 `upgrade`。即使 46 个迁移文件未变，原管理机仍会补齐 `admin.auth` 及其与 `SUPER_ADMIN` 的关联。现场手工补过的权限名称和关联保留。若管理员表为空，先核对 `/etc/dreamspace/settings.env` 中的初始工号和密码。若已有任意账号，升级不会新增工号、重置密码、解禁或改派角色，也不会用初始密码试登。升级前请确认已有可用的数据库超级管理员，尤其是曾经依赖配置工号登录的环境。
 - `status`、`apply`、回退、已安装主机重跑默认命令和加入的服务节点都不会补建管理员。若首次创建失败，数据库事务回滚。若事务已提交而服务检查中断，保留账号和 `/etc/dreamspace/initial-admin.pending` 中的临时标识，修复后重试原安装或升级命令。仅当新账号仍匹配时继续登录自检。成功后自动清除标识。
 - 初始化在 PostgreSQL 事务锁内执行，按整数版本和文件 SHA-256 核对全部迁移。历史 SQL 有漂移、无账本的存量库、环境或密钥不匹配、第二管理机、降级会被拒绝。首次探测仅接入准备好的依赖，已有系统迁移请先从备份恢复到独立环境评估。

@@ -143,11 +143,17 @@ export function createAdminApi(options: {
         throw new AdminApiError(401, authenticated ? '登录状态已失效，请重新登录。' : '工号或密码错误。');
       }
       if (!response.ok) {
-        const failure = await response.json().catch(() => null);
+        const content = await response.text().catch(() => '');
+        if (response.status === 403 && content.trim() === 'Invalid CORS request') {
+          throw new AdminApiError(403, '请求来源与管理站点不一致，请检查反向代理和 ADMIN_PUBLIC_URL 配置。');
+        }
+        let failure;
+        try { failure = JSON.parse(content); } catch { /* Never display raw proxy errors. */ }
         const safe = failure && ['MODEL_CONFIGURATION_ERROR', 'MODEL_CONFIGURATION_UNAVAILABLE', 'SYSTEM_SETTINGS_ERROR'].includes(failure.code)
           && typeof failure.message === 'string' && failure.message.length <= 300;
         throw new AdminApiError(response.status, safe ? failure.message
-          : response.status === 403 ? '当前工号没有此操作权限。' : '服务请求失败，请稍后重试。');
+          : response.status !== 403 ? '服务请求失败，请稍后重试。'
+          : failure?.code === 'FORBIDDEN' ? '当前工号没有此操作权限。' : '请求被拒绝，请检查站点访问限制。');
       }
       if (response.status === 204) return undefined as T;
       // Successful mutation endpoints may return HTTP 200 with no body.

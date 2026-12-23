@@ -1,8 +1,21 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createReferenceUpload } from '../src/reference-upload.js';
+import { createReferenceUpload, referenceUploadHint } from '../src/reference-upload.js';
 import { setLocale } from '../src/i18n.js';
 await setLocale('zh-CN');
+
+test('the reference button distinguishes loading, retry, text-only, no route and ready', () => {
+  const route = { loaded: true, generation: true, reference: true };
+  for (const [state, key] of [
+    [{}, 'referenceLoading'],
+    [{ failed: true }, 'referenceLoadFailed'],
+    [{ loaded: true, reference: true, generation: false }, 'noModelRoute'],
+    [{ ...route, reference: false }, 'referenceOff'],
+    [route, 'addReference'],
+    [{ ...route, busy: true }, 'referenceUploadInProgress'],
+    [{ ...route, submitting: true }, 'submitting']
+  ]) assert.equal(referenceUploadHint(state), 'generation.' + key);
+});
 
 function fixture(test, enabled = true) {
   const nodes = new Map(), accepted = [], requests = [], messages = [];

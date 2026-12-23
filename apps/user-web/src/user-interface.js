@@ -9,7 +9,7 @@ import { mountDateRangePicker } from '../../../packages/ui/date-range-picker.js'
 import { IMAGE_RATIOS, IMAGE_RESOLUTIONS, IMAGE_COUNTS, IMAGE_QUALITIES, IMAGE_FORMATS,
   newGenerationDraft, draftFromTask, normalizedSettings, priceTier, estimatedPoints } from './generation-parameters.js';
 import { mountGenerationPicker } from './generation-picker.js';
-import { createReferenceUpload } from './reference-upload.js';
+import { createReferenceUpload, referenceUploadHint } from './reference-upload.js';
 
 const MAX_PROMPT_LENGTH = 8000;
 
@@ -883,7 +883,8 @@ const demoArtworks = [
     }, lifecycle.signal);
     const upload = createReferenceUpload({
       session: () => state.authToken,
-      canUpload: () => referenceImageAvailable && generationOptionsLoaded && !submitting,
+      canUpload: () => generationOptionsLoaded && generationAvailable && referenceImageAvailable && !submitting,
+      unavailableHint: referenceHint,
       refresh: refreshReferences, notify: showToast,
       accept: (reference, url) => {
         disposePreview(state.draft.reference);
@@ -914,7 +915,11 @@ const demoArtworks = [
       if (!state.authToken) return false;
       if (generationOptionsRequest) return generationOptionsRequest;
       const token = state.authToken;
-      generationOptionsRequest = (async () => {
+      if (pricingFailed) {
+        pricingFailed = false;
+        renderParameterOptions();
+      }
+      const pending = (async () => {
         try {
           const response = await fetch('/api/user/generation/options', {
             headers: { Authorization: `Bearer ${token}` }, cache: 'no-store'
@@ -935,7 +940,7 @@ const demoArtworks = [
           choices = available;
           pointsByResolution = options.pointsByResolution;
           generationAvailable = options.generationAvailable === true;
-          referenceImageAvailable = options.referenceImageAvailable === true;
+          referenceImageAvailable = generationAvailable && options.referenceImageAvailable === true;
           pricingVersion = options.pricingVersion;
           generationOptionsLoaded = true;
           pricingFailed = false;
@@ -952,6 +957,7 @@ const demoArtworks = [
         } catch (error) {
           if (token !== state.authToken) return false;
           generationOptionsLoaded = false;
+          generationAvailable = false;
           pricingFailed = true;
           referenceImageAvailable = false;
           renderParameterOptions();
@@ -960,8 +966,9 @@ const demoArtworks = [
           return false;
         }
       })();
-      try { return await generationOptionsRequest; }
-      finally { generationOptionsRequest = null; }
+      generationOptionsRequest = pending;
+      try { return await pending; }
+      finally { if (generationOptionsRequest === pending) generationOptionsRequest = null; }
     }
     window.addEventListener('focus', () => { if (state.loggedIn && window.location.hash === '#generate') loadGenerationOptions(); }, {signal: lifecycle.signal});
     listenDocument('visibilitychange', () => { if (!document.hidden && state.loggedIn && window.location.hash === '#generate') loadGenerationOptions(); });
@@ -1011,6 +1018,13 @@ const demoArtworks = [
 
     function guestQuickDraft() { return state.page === 'detail' && !state.loggedIn; }
 
+    function referenceHint() {
+      return referenceUploadHint({
+        loaded: generationOptionsLoaded, failed: pricingFailed, generation: generationAvailable,
+        reference: referenceImageAvailable, submitting, busy: upload.busy || Boolean(referenceImportRequest)
+      });
+    }
+
     function renderParameterOptions() {
       picker.update(state.draft, choices, submitting || (!generationOptionsLoaded && !guestQuickDraft()));
       document.getElementById('costLabel').textContent = guestQuickDraft() ? t('generation.signInToEstimate') : estimatedCostLabel();
@@ -1021,10 +1035,10 @@ const demoArtworks = [
       document.getElementById('referenceImportError').classList.toggle('hidden', !state.draft.importFailed);
       document.getElementById('pricingRetry').classList.toggle('hidden', !pricingFailed);
       const button = document.getElementById('referenceUploadButton');
-      const unavailable = (!referenceImageAvailable && !guestQuickDraft()) || upload.busy || submitting || Boolean(referenceImportRequest);
+      const hint = guestQuickDraft() ? 'auth.signIn' : referenceHint();
+      const unavailable = !guestQuickDraft() && hint !== 'generation.addReference';
       button.setAttribute('aria-disabled', String(unavailable));
-      button.title = t(guestQuickDraft() ? 'auth.signIn' : !referenceImageAvailable ? 'generation.referenceOff' : submitting
-        ? 'generation.submitting' : unavailable ? 'generation.referenceUploadInProgress' : 'generation.addReference');
+      button.title = t(hint);
       button.setAttribute('aria-label', t('generation.addReference'));
       document.getElementById('referenceFileInput').disabled = unavailable;
       updateSubmitState();
@@ -1188,6 +1202,7 @@ const demoArtworks = [
       // A detail draft can only restore the previous composer within the same signed-in session.
       closeQuickComposer(true);
       upload.reset();
+      generationOptionsRequest = null;
       generationOptionsLoaded = pricingFailed = referenceImageAvailable = generationAvailable = false;
       pricingVersion = null;
       if (state.pendingIntent?.type !== 'transfer') state.draft = newGenerationDraft();

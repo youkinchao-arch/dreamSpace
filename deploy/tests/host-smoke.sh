@@ -59,6 +59,7 @@ check_host() {
   printf '%s' "$ADMIN_TEST" | python3 -I -B deploy/tests/check_admin.py http://127.0.0.1:9080
 }
 check_host
+python3 -I -B deploy/tests/check_origins.py
 sudo ./install.sh export --output /root/dreamspace.join
 sudo python3 - <<'PY'
 from pathlib import Path
@@ -97,14 +98,30 @@ SQL
 admin_snapshot() {
   psql -XAtc "SELECT u.*,ur.role_id FROM admin_users u JOIN admin_user_roles ur ON ur.admin_user_id=u.id ORDER BY u.id" | sha256sum
 }
+gateway_revision() {
+  # Verify the actual process, not just a changed systemd start timestamp.
+  sudo python3 -I -B - "$(systemctl show dreamspace-gateway -p MainPID --value)" <<'PY'
+import json, sys
+from pathlib import Path
+current = json.loads(Path("/etc/dreamspace/state.conf").read_text())["current"]
+args = Path("/proc", sys.argv[1], "cmdline").read_bytes().decode().split("\0")
+assert args[args.index("--config") + 1] == f"/opt/dreamspace/gateways/{current}.conf"
+print(current)
+PY
+}
 before="$(admin_snapshot)"
+gateway_before=$(gateway_revision)
 sudo ./install.sh upgrade
+gateway_after=$(gateway_revision)
+test "$gateway_before" != "$gateway_after"
 test "$before" = "$(admin_snapshot)"
 test "$(psql -XAtc "SELECT count(*) FROM role_permissions rp JOIN permissions p ON p.id=rp.permission_id
   JOIN roles r ON r.id=rp.role_id WHERE r.code='SUPER_ADMIN' AND p.code='admin.auth' AND p.name='Manual audit grant'")" = 1
 test "$(psql -XAtc "SELECT count(*) FROM admin_operation_audits WHERE request_id LIKE 'install-check-%'")" = 1
 check_host
+python3 -I -B deploy/tests/check_origins.py
 sudo ./install.sh rollback
+test "$gateway_before" = "$(gateway_revision)"
 check_host
 # Generated config versions also support switching the web listener and restoring it.
 sudo sed -i -e 's/^USER_PORT=80$/USER_PORT=18980/' /etc/dreamspace/settings.env
@@ -160,13 +177,7 @@ PY
   test "$previous" = "$(invocation)"
   sudo grep -qx 'ADMIN_BIND=192.0.2.1' /etc/dreamspace/settings.env
 
-  # Test a real TLS terminator in front of the wildcard listener, including Origin on login.
-  sudo sed -i -e 's|^ADMIN_BIND=.*|ADMIN_BIND=0.0.0.0|' \
-    -e 's|^ADMIN_PUBLIC_URL=.*|ADMIN_PUBLIC_URL=https://192.0.2.1:19443|' /etc/dreamspace/settings.env
-  sudo ./install.sh apply
-  curl -fsS http://127.0.0.1:9080/healthz | grep -qx ok
-  remote curl -fsS --noproxy '*' http://192.0.2.1:9080/healthz | grep -qx ok
-  refused 8082
+  # A real TLS terminator first preserves Host, then uses an internal address.
   cert="$RUNNER_TEMP/edge.crt"
   openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=admin-test' -addext 'subjectAltName=IP:192.0.2.1' \
     -keyout "$RUNNER_TEMP/edge.key" -out "$cert" 2>/dev/null
@@ -179,7 +190,14 @@ PY
 https://192.0.2.1:19443 {
   bind 192.0.2.1
   tls $cert $RUNNER_TEMP/edge.key
-  reverse_proxy 127.0.0.1:9080
+  reverse_proxy 192.0.2.1:9080
+}
+https://192.0.2.1:19444 {
+  bind 192.0.2.1
+  tls $cert $RUNNER_TEMP/edge.key
+  reverse_proxy 127.0.0.1:9080 {
+    header_up Host {upstream_hostport}
+  }
 }
 EOF
   caddy=$(find /opt/dreamspace/tools -type f -name caddy -print -quit)
@@ -188,7 +206,18 @@ EOF
   curl -fsS --noproxy '*' --cacert "$cert" --retry 5 --retry-connrefused --max-time 5 \
     https://192.0.2.1:19443/healthz | grep -qx ok
   remote_login https://192.0.2.1:19443 "$cert"
+  sudo sed -i -e 's|^ADMIN_BIND=.*|ADMIN_BIND=0.0.0.0|' \
+    -e 's|^ADMIN_PUBLIC_URL=.*|ADMIN_PUBLIC_URL=https://192.0.2.1:19444|' \
+    -e 's|^USER_PUBLIC_URL=.*|USER_PUBLIC_URL=https://gallery.example.test|' /etc/dreamspace/settings.env
+  sudo ./install.sh apply
+  curl -fsS http://127.0.0.1:9080/healthz | grep -qx ok
+  remote curl -fsS --noproxy '*' http://192.0.2.1:9080/healthz | grep -qx ok
+  refused 8082
+  python3 -I -B deploy/tests/check_origins.py https://192.0.2.1:19444 https://gallery.example.test
+  remote_login https://192.0.2.1:19444 "$cert"
+  remote_login http://192.0.2.1:9080
   sudo ./install.sh rollback
+  remote_login https://192.0.2.1:19443 "$cert"
   remote_login http://192.0.2.1:9080
   sudo ./install.sh apply --admin-bind 127.0.0.1
   refused 9080

@@ -183,20 +183,21 @@ def state():
     return VERSIONS / value["current"], (VERSIONS / value["previous"] if value["previous"] else None)
 
 
-def request(port, path, expected, marker="", host="127.0.0.1"):
+def request(port, path, expected, marker="", host="127.0.0.1", *, expected_body=None, origin=None):
     conn = HTTPConnection(host, int(port), timeout=3)
     try:
-        conn.request("GET", path)
+        conn.request("GET", path, headers={"Origin": origin} if origin else {})
         reply = conn.getresponse()
-        body = reply.read(524288).decode("utf-8", errors="ignore")
-        return reply.status == expected and marker in body
+        body = reply.read(len(expected_body) + 1 if expected_body is not None else 524288)
+        return (reply.status == expected and marker.encode() in body
+                and (expected_body is None or body == expected_body))
     except (OSError, HTTPException):
         return False
     finally:
         conn.close()
 
 
-def ready(app, config):
+def ready(app, config, release):
     port = PORTS[app]
     if not (request(port, "/actuator/health", 200, '"status":"UP"')
             and request(port, "/actuator/info", 200, '"service":"dream-space"')):
@@ -209,8 +210,12 @@ def ready(app, config):
     bind = config[side.upper() + "_BIND"]
     host = "127.0.0.1" if bind == "0.0.0.0" else bind
     marker = 'id="vue-root"' if side == "user" else 'id="app"'
-    return (request(port, "/", 200, marker, host) and request(port, "/healthz", 200, "ok", host)
-            and request(port, f"/api/{side}/auth/me", 401, "", host)
+    # An old gateway can still serve a healthy API and the same HTML mount point.
+    index = release / "apps" / (side + "-web") / "dist" / "index.html"
+    origin = config[side.upper() + "_PUBLIC_URL"] or f"http://{host}:{port}"
+    return (request(port, "/", 200, marker, host, expected_body=index.read_bytes())
+            and request(port, "/healthz", 200, "ok", host)
+            and request(port, f"/api/{side}/auth/me", 401, "", host, origin=origin)
             and request(port, f"/api/{peer}/auth/me", 404, "", host)
             and request(port, "/actuator/health", 404, "", host))
 
@@ -225,14 +230,14 @@ def health(release, config, keys, wait=120):
     deadline = time.monotonic() + wait
     todo = list(ROLES[role])
     while True:
-        todo = [app for app in todo if not ready(app, config)]
+        todo = [app for app in todo if not ready(app, config, release)]
         if not todo or time.monotonic() >= deadline:
             break
         if any(systemctl("is-failed", "--quiet", service, check=False).returncode == 0
                for service in services(role)):
             break
         time.sleep(2)
-    require(not todo, "未就绪 " + ", ".join(todo) + "。请用 journalctl -u dreamspace-服务名 排查")
+    require(not todo, "未就绪 " + ", ".join(todo) + "。请检查服务日志、网关首页版本和站点来源配置")
     for service in services(role):
         require(systemctl("is-active", "--quiet", service, check=False).returncode == 0,
                 f"{service} 未运行")

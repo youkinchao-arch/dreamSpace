@@ -194,10 +194,9 @@ def validate(values, role):
         public = parsed(key, config[key], {"https"})
         require(public.username is None and public.path in {"", "/"} and not public.query,
                 f"{key} 只填 HTTPS 入口，不能包含路径或参数")
-        if key == "ADMIN_PUBLIC_URL":
-            require(re.fullmatch(r"(?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\])(?::[0-9]+)?", public.netloc)
-                    and "?" not in config[key] and "#" not in config[key],
-                    "ADMIN_PUBLIC_URL 只填 HTTPS 入口，例如 https://admin.example.com")
+        require(re.fullmatch(r"(?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\])(?::[0-9]+)?", public.netloc)
+                and "?" not in config[key] and "#" not in config[key],
+                f"{key} 只填 HTTPS 入口，例如 https://site.example.com")
         config[key] = config[key].rstrip("/")
     return config
 

@@ -38,10 +38,13 @@ function nodeForm(name: string, row?: AdminModelRow): NodeForm {
   return { nodeName: row?.node_name || name, protocol: row?.protocol || 'openai_images', baseUrl: row?.base_url || '',
     apiKey: '', timeoutSeconds: (row?.timeout_ms ?? 30000) / 1000, maxRetries: row?.max_retries ?? 1 };
 }
+export function supportsReferenceImage(model?: AdminModelRow): boolean {
+  try { return JSON.parse(model?.capabilities || '{}')?.referenceImage === true; }
+  catch { return false; } // Older records may lack a capability declaration.
+}
 export function formFor(group?: ModelGroup): ModelForm {
   const m = group?.model;
-  let referenceImage = false;
-  try { referenceImage = JSON.parse(m?.capabilities || '{}').referenceImage === true; } catch { /* Legacy data has no declared capability. */ }
+  const referenceImage = supportsReferenceImage(m);
   return { code: m?.model_code || '', displayName: m?.display_name || '', providerCode: m?.provider_code || 'openai',
     providerModelId: m?.provider_model_id || '', referenceImage, enabled: m ? m.model_status === 'active' : true,
     primary: nodeForm('主节点', group?.primary), backup: nodeForm('备用节点', group?.backup) };

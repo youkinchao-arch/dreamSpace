@@ -101,6 +101,7 @@ class Configuration(unittest.TestCase):
             ("ADMIN_PUBLIC_URL", "https://x?foo"), ("ADMIN_PUBLIC_URL", "https://x#home"),
             ("ADMIN_PUBLIC_URL", "https://[::1]{foo}"),
             ("USER_PUBLIC_URL", "http://host"), ("USER_PUBLIC_URL", "https://host/other"),
+            ("USER_PUBLIC_URL", "https://[::1]{foo}"), ("USER_PUBLIC_URL", "https://host?"),
             ("LD_PRELOAD", "skip"),
         ]
         for key, value in invalid:
@@ -178,7 +179,8 @@ class Configuration(unittest.TestCase):
                 self.assertIn(":9080 {\n  bind 127.0.0.1", site)
         secure = gateway.gateway({**self.cfg, "USER_PUBLIC_URL": "https://gallery.example.com"},
                                  "user", Path("/opt/dreamspace/test"))
-        self.assertIn("header_up X-Forwarded-Proto https", secure)
+        self.assertIn("vars external_scheme https", secure)
+        self.assertIn("vars external_host gallery.example.com", secure)
         for service in settings.ROLES["all"]:
             text = system.unit(service, "/opt", "java", environment=self.file)
             self.assertIn("DynamicUser=yes", text)
@@ -217,8 +219,11 @@ class Configuration(unittest.TestCase):
                 user, admin = site.split("http://:9042 {")
                 self.assertIn("bind 10.0.0.15", admin)
                 self.assertIn("reverse_proxy 127.0.0.1:8082", admin)
-                self.assertIn("header_up X-Forwarded-Host admin.example.com:8443", admin)
-                self.assertIn("header_up X-Forwarded-Proto https", admin)
+                self.assertIn("vars external_host admin.example.com:8443", admin)
+                self.assertIn("vars external_scheme https", admin)
+                self.assertIn("header_up X-Forwarded-Host {http.vars.external_host}", admin)
+                self.assertIn("header_up X-Forwarded-Proto {http.vars.external_scheme}", admin)
+                self.assertNotIn("@same_https", admin)
                 self.assertNotIn("gallery.example.com", admin)
                 self.assertNotIn("admin.example.com", user)
                 self.assertEqual("gallery.example.com" in user, role == "all")
@@ -242,6 +247,9 @@ class Configuration(unittest.TestCase):
                 self.assertNotIn(self.cfg["ADMIN_PASSWORD"], text)
 
     def test_admin_checks_use_the_right_interface(self):
+        dist = self.folder / "apps/admin-web/dist"
+        dist.mkdir(parents=True)
+        (dist / "index.html").write_bytes(b'<div id="app"></div>')
         for bind, probe in [("127.0.0.1", "127.0.0.1"), ("10.0.0.15", "10.0.0.15"), ("0.0.0.0", "127.0.0.1")]:
             cfg = {**self.cfg, "ADMIN_BIND": bind, "ADMIN_PORT": "9097"}
             with self.subTest(bind=bind), patch.object(system, "check_port") as check, \
@@ -249,12 +257,36 @@ class Configuration(unittest.TestCase):
                 system.free_ports(cfg, "admin")
                 check.assert_any_call("127.0.0.1", 8082)
                 check.assert_any_call(bind, 9097)
-                self.assertTrue(system.ready("admin-api", cfg))
+                self.assertTrue(system.ready("admin-api", cfg, self.folder))
                 self.assertEqual(len(request.call_args_list), 7)
+                self.assertEqual(request.call_args_list[2].kwargs["expected_body"], (dist / "index.html").read_bytes())
+                self.assertEqual(request.call_args_list[4].kwargs["origin"], f"http://{probe}:9097")
                 for call in request.call_args_list[2:]:
                     self.assertEqual((call.args[0], call.args[-1]), ("9097", probe))
                 if bind == "0.0.0.0":
                     self.assertIn("bind tcp4/0.0.0.0", gateway.gateway(cfg, "admin", self.folder))
+
+    def test_both_sites_keep_origin_and_infer_only_same_authority_https(self):
+        for role in ("admin", "user", "server", "all"):
+            with self.subTest(role=role):
+                site = gateway.gateway(self.cfg, role, self.folder)
+                count = 2 if role == "all" else 1
+                self.assertEqual(site.count('== "https://" + {http.request.hostport}'), count)
+                self.assertEqual(site.count("vars @same_https external_scheme https"), count)
+                self.assertEqual(site.count("header_up -Forwarded"), count)
+                self.assertNotIn("header_up -Origin", site)
+                self.assertNotIn("header_up -Referer", site)
+
+    def test_old_html_with_same_mount_point_is_not_ready(self):
+        for side, mount in (("user", "vue-root"), ("admin", "app")):
+            marker = f'id="{mount}"'
+            index = f'<div {marker}></div><script src="/new.js"></script>'.encode()
+            with self.subTest(side=side), patch.object(system, "HTTPConnection") as connection:
+                reply = connection.return_value.getresponse.return_value
+                reply.status = 200
+                for body in (index.replace(b"new.js", b"old.js"), index + b"extra", index):
+                    reply.read.return_value = body
+                    self.assertEqual(system.request(9080, "/", 200, marker, expected_body=index), body == index)
 
     def test_admin_change_checks_new_port_without_conflicting_with_self(self):
         with patch.object(system, "check_port") as check:
