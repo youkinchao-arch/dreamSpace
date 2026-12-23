@@ -17,6 +17,7 @@ flowchart TB
   A --> P[(PostgreSQL)]
   M --> P
   A --> R[(Redis)]
+  A -. 城市中心预报 .-> WX[MET Norway]
   M --> R
   P -->|Outbox 待发送事件| Q[事件发布器]
   Q -->|XADD| R
@@ -37,6 +38,17 @@ flowchart TB
 | 生成服务 | 领取、容量判断、调用尝试、结果持久化、恢复 | [GenerationTaskConsumer](../../services/generation-worker/src/main/java/com/dreamspace/worker/GenerationTaskConsumer.java) |
 | 共享逻辑 | 请求标识、加密、队列、存储、结算及观测 | [shared-kernel](../../services/shared-kernel/src/main/java/com/dreamspace/shared) |
 | 接口与前端共用组件 | 类型、接口基线、日期选择器 | [packages](../../packages/README.md) |
+
+## 顶栏与城市天气
+
+灵感、生成和个人主页共享一个顶栏组件。语言和外观沿用本地偏好。天气按需读取静态城市索引，首次未选城市时不请求天气，不主动申请定位。搜索和附近城市匹配在浏览器完成。浏览器定位需要用户点按，100 公里内有候选城市时还要确认。清除城市会取消在途查询并清除本机保存的编号。
+
+公开只读接口 `GET /api/user/weather/{cityId}` 只查询构建时随用户站点和用户 API 一起打包的 [GeoNames 城市索引](../../scripts/README.md#更新城市索引)。前端只提交编号，不附账号令牌、Cookie 或页面来源。用户 API 仅向 [MET Norway Locationforecast](https://api.met.no/weatherapi/locationforecast/2.0/documentation) 发送保留两位小数的城市中心坐标。所选城市编号仍可能出现在网关的请求路径日志里，按部署方的访问日志策略管理。天气不写业务库，也不依赖登录和账户余额。
+
+- 多节点共享 Redis，按预报坐标合并同一请求，服务端按来源 `Expires` 缓存，过期后使用 `If-Modified-Since` 重新验证。相同坐标的不同城市可共用预报。
+- 单节点为天气预留独立的有限线程和队列。共享 Redis 限制上游请求，计数窗口为每秒 4 次、每分钟 60 次。上游拒绝访问或限流时全部节点暂停 5 分钟，单个地点读取异常时暂停该地点 60 秒。Redis 失联时不会绕过限流访问上游。
+- 缓存到期后额外保留 6 小时。只能显示覆盖当前小时的上次预报，并返回 `stale: true`。无有效预报时返回 503，未知编号返回 404。客户端标注时段、更新时间与异常状态，避免把无数据当成零度或晴天。
+- 温度取分时预报的摄氏温度，天气图标按下一小时预报代码归类。页面对气温取整，按设备时区显示时间并提供来源和许可链接。应用未使用天气数据参与生成、计价、审核或健康检查。
 
 ## 从提交到结算
 

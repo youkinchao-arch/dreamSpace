@@ -124,7 +124,6 @@ test('changing panels moves headings, menu selection, keyboard tabs and filters 
     assert.equal(node('homeTimeFilter').classList.hidden, page !== 'profile');
     assert.equal(node('creditHistoryDateFilter').classList.hidden, page !== 'billing');
     assert.equal(node('ordersRefresh').classList.hidden, page !== 'orders');
-    assert.equal(node('paymentOrdersLink').classList.hidden, section !== 'recharge');
     for (const name of ['orders', 'billing', 'recharge', 'redeem']) {
       assert.equal(node('tab-' + name).tabIndex, name === page ? 0 : -1);
       assert.equal(node('tab-' + name)['aria-selected'], String(name === page));
@@ -203,4 +202,13 @@ test('after a reload only visible private pages check reservations and stop when
   watch.stop();
   await queued();
   assert.equal(reads, 8);
+});
+
+test('payment orders live under billing and the profile toolbar has no duplicate settings', () => {
+  const template = readFileSync(new URL('../src/AccountCenter.vue', import.meta.url), 'utf8');
+  assert.doesNotMatch(template, /paymentOrdersLink|data-dark-mode|platformTerms|LanguagePicker/);
+  assert.match(template, /id="billingPage"[\s\S]*id="ordersTab"[^>]*data-route="orders"/);
+  assert.match(template, /id="activityPanel"[\s\S]*id="homeTimeFilter"/);
+  assert.match(template, /id="billingPage"[\s\S]*id="creditHistoryDateFilter"/);
+  assert.match(template, /class="account-tools">\s*<button[^>]*id="accountAction"/);
 });

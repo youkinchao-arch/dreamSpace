@@ -152,6 +152,15 @@ export interface UserCreditHistoryEntry {
 }
 export interface UserCreditHistoryPage { items: UserCreditHistoryEntry[]; nextCursor: string | null }
 
+/** GET /api/user/weather/{cityId}. Temperatures are in Celsius. */
+export interface CityWeather {
+  temperature: number;
+  symbol: string;
+  forecastAt: string;
+  updatedAt: string;
+  stale: boolean;
+}
+
 /** Public projections. Only a published inspiration makes an owner's work public. */
 export interface PublicAuthor {
   id: string; nickname: string; biography: string; avatarUrl: string | null; publishedCount: number; followerCount: number; followingCount: number;

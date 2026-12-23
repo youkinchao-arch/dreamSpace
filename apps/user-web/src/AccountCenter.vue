@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n';
-import LanguagePicker from './LanguagePicker.vue';
+import WorkspaceToolbar from './WorkspaceToolbar.vue';
 
 const { t } = useI18n({ useScope: 'global' });
 const sections = [
@@ -64,14 +64,6 @@ const collections = [
           </button>
         </nav>
         <div class="account-tools">
-          <label class="account-tool dark-mode">
-            <i data-lucide="moon" aria-hidden="true"></i>{{ t('account.dark') }}
-            <input class="theme-switch" type="checkbox" role="switch" data-dark-mode>
-          </label>
-          <LanguagePicker compact />
-          <button class="account-tool" type="button" data-legal="legal.platformTerms" :aria-label="t('legal.platformTerms')">
-            <span class="section-full">{{ t('legal.platformTerms') }}</span><span class="section-short">{{ t('account.termsShort') }}</span>
-          </button>
           <button class="account-tool" id="accountAction" type="button">
             <i data-lucide="log-out" aria-hidden="true"></i>{{ t('auth.signOut') }}
           </button>
@@ -81,14 +73,7 @@ const collections = [
       <section class="home-content" aria-labelledby="accountTitle">
         <header class="account-heading">
           <h1 id="accountTitle" tabindex="-1" v-once>{{ t('account.activity') }}</h1>
-          <div class="home-time-filter" id="homeTimeFilter" :aria-label="t('profile.timeFilter')"></div>
-          <div class="home-time-filter hidden" id="creditHistoryDateFilter" :aria-label="t('account.creditFilter')"></div>
-          <button class="text-link hidden" id="paymentOrdersLink" type="button" data-route="orders">
-            <i data-lucide="receipt-text" aria-hidden="true"></i>{{ t('billing.paymentOrders') }}<i data-lucide="chevron-right" aria-hidden="true"></i>
-          </button>
-          <button class="text-link hidden" id="ordersRefresh" type="button">
-            <i data-lucide="refresh-cw" aria-hidden="true"></i>{{ t('common.refresh') }}
-          </button>
+          <WorkspaceToolbar />
         </header>
 
         <div id="activityPanel">
@@ -99,10 +84,11 @@ const collections = [
                 <span>{{ t(name) }}</span><span class="view-count"></span>
               </button>
             </div>
-            <span class="home-gallery-toolbar-note" id="homeGalleryToolbarNote" v-once>
-              <i data-lucide="lock-keyhole" aria-hidden="true"></i><span data-message="account.activityHint">{{ t('account.activityHint') }}</span>
-            </span>
+            <div class="home-time-filter" id="homeTimeFilter" :aria-label="t('profile.timeFilter')"></div>
           </div>
+          <span class="home-gallery-toolbar-note" id="homeGalleryToolbarNote" v-once>
+              <i data-lucide="lock-keyhole" aria-hidden="true"></i><span data-message="account.activityHint">{{ t('account.activityHint') }}</span>
+          </span>
           <section id="galleryPanel" role="tabpanel" aria-labelledby="gallery-creations">
             <div class="home-gallery" id="homeGallery" :aria-label="t('profile.creationsLabel')" aria-busy="false"></div>
             <section class="home-gallery-state" id="homeGalleryState" role="status" aria-live="polite">
@@ -167,9 +153,15 @@ const collections = [
         </div>
 
         <div id="billingPage" class="hidden">
-          <div class="account-tabs" role="tablist" :aria-label="t('billing.tabs')">
-            <button id="creditsTab" type="button" role="tab" aria-controls="creditHistoryContent" data-route="billing">{{ t('billing.creditHistory') }}</button>
-            <button id="ordersTab" type="button" role="tab" aria-controls="billingPageContent" data-route="orders">{{ t('billing.paymentOrders') }}</button>
+          <div class="account-tabs-row">
+            <div class="account-tabs" role="tablist" :aria-label="t('billing.tabs')">
+              <button id="creditsTab" type="button" role="tab" aria-controls="creditHistoryContent" data-route="billing">{{ t('billing.creditHistory') }}</button>
+              <button id="ordersTab" type="button" role="tab" aria-controls="billingPageContent" data-route="orders">{{ t('billing.paymentOrders') }}</button>
+            </div>
+            <div class="home-time-filter hidden" id="creditHistoryDateFilter" :aria-label="t('account.creditFilter')"></div>
+            <button class="text-link hidden" id="ordersRefresh" type="button">
+              <i data-lucide="refresh-cw" aria-hidden="true"></i>{{ t('common.refresh') }}
+            </button>
           </div>
           <div id="creditHistoryContent" role="tabpanel" aria-labelledby="creditsTab" class="hidden" v-once></div>
           <div id="billingPageContent" role="tabpanel" aria-labelledby="ordersTab" class="hidden" v-once></div>

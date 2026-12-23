@@ -6,6 +6,25 @@
 - [构建与测试](../CONTRIBUTING.md) 适用于新克隆。Linux 新主机从仓库根目录运行 [`sudo ./install.sh`](../install.sh)，在终端填写连接信息，后续编辑 `/etc/dreamspace/settings.env`。详见[主机部署](../docs/operations/deployment.md)。
 - 以下本地启动器依赖原工作站的 macOS 运行目录。该目录包含本机运行状态，不在 Git 中。新主机勿以此初始化服务。
 
+## 更新城市索引
+
+仅维护者更新数据时运行。正常安装和构建直接使用仓库中的 [cities.json](../apps/user-web/src/weather/cities.json)，无需在线下载索引。数据来自 [GeoNames](https://www.geonames.org/)，遵循 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。从[公开下载目录](https://download.geonames.org/export/dump/) 下载下列三个文件，保留原压缩格式。使用 Python 3.9 或更新版本从仓库根目录执行。
+
+```bash
+python3 scripts/build-city-index.py cities15000.zip admin1CodesASCII.txt alternatenames/CN.zip
+pnpm --filter @dream-space/user-web test
+```
+
+2026-12-23 快照包含 34,305 条记录。脚本筛除显式重复项，按人口和编号排序，选择中文名称、补充常用译名和别名，保留地区与两位小数的坐标，按百分之一度存为整数。部分城市只有当地名称。上游会更新文件，更新后应重新验证中英文搜索、同名城市、附近城市、用户站点和用户 API 的一致性。
+
+| 源文件 | 本次快照 SHA-256 |
+| --- | --- |
+| `cities15000.zip` | `bb108d4016cc176d669fc7daa87f3d6fff8a9efd62d4e659b9df08d2a7e1abec` |
+| `admin1CodesASCII.txt` | `f8f097f17c62ce2d751a235be3cae5ca5d099c5794d8eab3afb0385f08f05813` |
+| `alternatenames/CN.zip` | `99efc895db8d5b86d2c4adc8f99fecac569be9f9af9ab6e433cce142e7e9c969` |
+
+[MET Norway](https://api.met.no/weatherapi/locationforecast/2.0/documentation) 提供运行时预报，遵循 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。预报取当前时段，转换为本地时间、整数气温、图标和中英文说明。城市与预报数据适用各自的许可。见[部署说明](../docs/operations/deployment.md#可选的城市天气)。
+
 ## 原工作站启动与开发环境检查
 
 - `start.sh`：调用 `.runtime/local-services.mjs start`，启动已有 PostgreSQL、Redis、三个后端和两个前端，并执行健康检查。

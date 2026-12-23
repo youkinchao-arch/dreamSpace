@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import AccountCenter from './AccountCenter.vue';
-import LanguagePicker from './LanguagePicker.vue';
+import WorkspaceToolbar from './WorkspaceToolbar.vue';
+import { provideWorkspace } from './workspace';
 import { useI18n } from 'vue-i18n';
 import { onMounted, onUnmounted } from 'vue';
 import { mountUserInterface } from './user-interface.js';
 
 const { t } = useI18n({useScope:'global'});
+provideWorkspace();
 let dispose: (() => void) | undefined;
 onMounted(() => { dispose = mountUserInterface(); });
 onUnmounted(() => { dispose?.(); });
@@ -35,8 +37,7 @@ onUnmounted(() => { dispose?.(); });
     </nav>
     <div class="legal-backdrop hidden" id="announcementBackdrop" role="dialog" aria-modal="true" :aria-label="t('announcements.title')"><section class="legal-dialog credit-history-dialog"><header class="legal-header"><h2>{{ t('announcements.title') }}</h2><button class="icon-btn" id="announcementClose" type="button" :aria-label="t('common.close')"><i data-lucide="x" aria-hidden="true"></i></button></header><div class="legal-content" id="announcementContent"><p>{{ t('common.loading') }}</p></div></section></div>
     <div class="legal-backdrop hidden" id="profileBackdrop" role="dialog" aria-modal="true" aria-labelledby="profileTitle"><section class="legal-dialog profile-dialog"><header class="legal-header"><h2 id="profileTitle">{{ t('profile.editTitle') }}</h2><button class="icon-btn" id="profileClose" type="button" :aria-label="t('common.close')"><i data-lucide="x" aria-hidden="true"></i></button></header><div class="legal-content profile-content" id="profileContent"><p id="profileLoading">{{ t('profile.loading') }}</p><div class="hidden" id="profileDetails"><section class="profile-identity"><div class="profile-avatar" id="profileAvatar" :aria-label="t('profile.currentAvatar')"><i data-lucide="user-round" aria-hidden="true"></i></div><div class="profile-avatar-actions"><strong>{{ t('profile.avatarShort') }}</strong><span>{{ t('profile.avatarHint') }}</span><div><button class="action-btn" id="profileAvatarChoose" type="button" v-once><i data-lucide="image-plus" aria-hidden="true"></i><span data-message="profile.changeAvatar">{{ t('profile.changeAvatar') }}</span></button><button class="action-btn hidden" id="profileAvatarReset" type="button">{{ t('profile.restoreDefault') }}</button></div><input class="hidden" id="profileAvatarInput" type="file" accept="image/png,image/jpeg"></div></section><form novalidate class="profile-identity-form" id="profileIdentityForm"><h3>{{ t('profile.publicIdentity') }}</h3><p class="profile-form-hint">{{ t('profile.publicIdentityHelp') }}</p><label>{{ t('profile.nickname') }}<input class="input" id="profileNickname" type="text" maxlength="48" autocomplete="nickname" required aria-describedby="profileNicknameHint"><small id="profileNicknameHint">{{ t('profile.nicknameHint') }}</small></label><label>{{ t('profile.bio') }}<textarea class="input" id="profileBiography" rows="3" maxlength="240" :placeholder="t('profile.bioPlaceholder')" aria-describedby="profileBiographyHint"></textarea><small id="profileBiographyHint">{{ t('profile.bioHint') }}</small></label><p class="form-error" id="profileIdentityMessage" role="status" aria-live="polite"></p><button class="action-btn primary" id="profileIdentitySubmit" type="submit">{{ t('profile.save') }}</button></form><dl class="profile-facts"><div><dt>{{ t('auth.email') }}</dt><dd id="profileEmail">—</dd></div><div><dt>{{ t('account.status') }}</dt><dd id="profileStatus" v-once>—</dd></div><div><dt>{{ t('profile.joined') }}</dt><dd id="profileCreatedAt" v-once>—</dd></div></dl><form novalidate class="profile-password-form" id="profilePasswordForm"><h3>{{ t('auth.changePassword') }}</h3><label>{{ t('auth.currentPassword') }}<input class="input" id="profileCurrentPassword" type="password" autocomplete="current-password" required></label><label>{{ t('auth.newPassword') }}<input class="input" id="profileNewPassword" type="password" autocomplete="new-password" minlength="8" maxlength="72" required><small>{{ t('auth.passwordHint') }}</small></label><label>{{ t('auth.confirmPassword') }}<input class="input" id="profileConfirmPassword" type="password" autocomplete="new-password" minlength="8" maxlength="72" required></label><p class="form-error" id="profilePasswordMessage" role="alert" aria-live="polite"></p><button class="action-btn primary" id="profilePasswordSubmit" type="submit">{{ t('auth.updatePassword') }}</button></form>
-        <section class="profile-preferences" :aria-label="t('theme.title')">
-          <button class="account-tool" type="button" id="systemTheme"><i data-lucide="sun-moon" aria-hidden="true"></i>{{ t('account.systemTheme') }}</button>
+        <section class="profile-preferences" :aria-label="t('account.watermark')">
           <label class="account-tool"><i data-lucide="badge-check" aria-hidden="true"></i>{{ t('account.watermark') }}<input class="theme-switch" id="watermarkSwitch" type="checkbox" checked></label>
           <small>{{ t('account.version') }} v0.1</small>
         </section>
@@ -54,16 +55,7 @@ onUnmounted(() => { dispose?.(); });
             <div class="search-history-list" id="searchHistoryList"></div>
           </section>
         </div>
-        <div class="toolbar-end">
-          <div class="utility-bar" :aria-label="t('explore.workspaceInfo')">
-            <button class="utility-button motivation-button" id="dailyFocus" type="button" :title="t('explore.nextThought')"><i data-lucide="sparkles" aria-hidden="true"></i><span class="motivation-window"><span class="motivation-text" id="focusText">{{ t('explore.thoughtDefault') }}</span></span></button>
-            <span class="utility-divider" aria-hidden="true"></span>
-            <div class="utility-meta date-meta"><i data-lucide="calendar-days" aria-hidden="true"></i><span id="studioDate" v-once><span data-message="explore.initialDate">{{ t('explore.initialDate') }}</span></span></div>
-            <div class="utility-meta" :title="t('explore.exampleWeather')"><i data-lucide="cloud-sun" aria-hidden="true"></i><span id="weatherText">{{ t('explore.weather') }}</span></div>
-            <span class="utility-divider" aria-hidden="true"></span>
-            <LanguagePicker compact />
-            </div>
-        </div>
+        <WorkspaceToolbar />
       </header>
       <section class="masonry" id="masonry" :aria-label="t('explore.gallery')"></section>
       <section class="empty-state hidden" id="emptyState">
@@ -146,10 +138,13 @@ onUnmounted(() => { dispose?.(); });
       </aside>
       <section class="generation-main">
         <header class="generation-top">
-          <div class="generation-search-control" id="generationSearchControl"><div class="generation-search-panel hidden" id="generationSearchPanel"><i data-lucide="search" aria-hidden="true"></i><input id="generationSearchInput" type="search" :placeholder="t('generation.searchConversation')" autocomplete="off"><button class="icon-btn generation-search-clear" id="generationSearchClear" type="button" :aria-label="t('explore.clearSearch')"><i data-lucide="x" aria-hidden="true"></i></button></div><button class="field-btn" id="generationSearch" type="button"><i data-lucide="search" aria-hidden="true"></i><span>{{ t('common.search') }}</span></button></div>
-          <div id="generationTimeFilter" class="generation-time-filter" :aria-label="t('common.time')"></div>
-          <!-- 模型由后台自动路由，用户端不提供模型筛选。 -->
-          <button class="field-btn generation-filter" type="button" data-filter-name="操作类型"><span class="filter-label">{{ t('generation.status') }}</span><i data-lucide="chevron-down" aria-hidden="true"></i></button>
+          <div class="generation-filters">
+            <div class="generation-search-control" id="generationSearchControl"><div class="generation-search-panel hidden" id="generationSearchPanel"><i data-lucide="search" aria-hidden="true"></i><input id="generationSearchInput" type="search" :aria-label="t('generation.searchConversation')" :placeholder="t('generation.searchConversation')" autocomplete="off"><button class="icon-btn generation-search-clear" id="generationSearchClear" type="button" :aria-label="t('explore.clearSearch')"><i data-lucide="x" aria-hidden="true"></i></button></div><button class="field-btn" id="generationSearch" type="button" :aria-label="t('common.search')"><i data-lucide="search" aria-hidden="true"></i><span>{{ t('common.search') }}</span></button></div>
+            <div id="generationTimeFilter" class="generation-time-filter" :aria-label="t('common.time')"></div>
+            <!-- 模型由后台自动路由，用户端不提供模型筛选。 -->
+            <button class="field-btn generation-filter" type="button" aria-haspopup="menu" aria-expanded="false" data-filter-name="操作类型"><span class="filter-label">{{ t('generation.status') }}</span><i data-lucide="chevron-down" aria-hidden="true"></i></button>
+          </div>
+          <WorkspaceToolbar />
         </header>
         <div class="timeline" id="timeline"></div>
         <section class="composer composer-shell" id="generateComposer" :aria-label="t('generation.generator')">
@@ -219,11 +214,7 @@ onUnmounted(() => { dispose?.(); });
             <span>{{ t('legal.acceptPrefix') }}<button class="agreement-link" type="button" data-legal="legal.terms">{{ t('legal.terms') }}</button>{{ t('legal.comma') }}<button class="agreement-link" type="button" data-legal="legal.privacy">{{ t('legal.privacy') }}</button>{{ t('common.and') }}<button class="agreement-link" type="button" data-legal="legal.aiTerms">{{ t('legal.aiTerms') }}</button>{{ t('legal.period') }}</span>
           </label>
           <div class="login-error" id="loginError"></div>
-          <button class="action-btn primary login-submit" id="loginSubmit" type="submit" v-once><span data-message="auth.loginContinue">{{ t('auth.loginContinue') }}</span></button>
-          <div class="guest-utilities">
-            <label class="account-tool"><i data-lucide="moon" aria-hidden="true"></i>{{ t('account.dark') }}<input type="checkbox" role="switch" class="theme-switch" data-dark-mode></label>
-            <button class="account-tool" data-legal="legal.platformTerms" type="button">{{ t('legal.platformTerms') }}</button>
-          </div>
+          <button class="action-btn primary login-submit" id="loginSubmit" type="submit" v-once><span data-message="auth.signIn">{{ t('auth.signIn') }}</span></button>
         </form>
       </section>
     </main>
