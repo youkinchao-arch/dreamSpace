@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync,readdirSync} from 'node:fs';
 import * as runtime from '../src/i18n.js';
 import {createPaymentUi,paymentLabel,paymentAction} from '../src/payment-ui.js';
-const {t,setLocale,getLocale,resolveLocale,bindText,bindAttr,onLocaleChange,apiError,errorText,h,numberParam,formatMoney,formatDate,ledgerDescription}=runtime;
+const {t,setLocale,getLocale,resolveLocale,bindText,bindAttr,onLocaleChange,apiError,errorText,errorHtml,h,numberParam,formatMoney,formatDate}=runtime;
 const dictionaries=Object.fromEntries(['zh-CN','en'].map(id=>[id,JSON.parse(readFileSync(new URL(`../src/locales/${id}.json`,import.meta.url)))]));
 
 test('every application key and parameter exists in both dictionaries',async()=>{
@@ -28,7 +28,7 @@ test('counts, calendar and CNY formatting preserve business values',async()=>{
 });
 test('structured API failures translate at display time and never leak raw upstream prose',async()=>{
  const error=apiError({code:'INVALID_REQUEST',message:'不要展示这个上游错误',messageKey:'errors.currentPassword',requestId:'req-localization'});
- await setLocale('en');assert.equal(error.message,t('errors.currentPassword'));assert.match(errorText(error),/req-localization/);assert.doesNotMatch(errorText(error),/[\u4e00-\u9fff]/);
+ await setLocale('en');assert.equal(error.message,t('errors.currentPassword'));assert.equal(errorText(error),t('errors.currentPassword'));assert.doesNotMatch(errorHtml(error),/req-localization|[\u4e00-\u9fff]/);
  await setLocale('zh-CN');assert.equal(error.message,t('errors.currentPassword'));assert.notEqual(error.message,'不要展示这个上游错误');
  assert.equal(apiError({code:'INVALID_REQUEST',messageKey:'unknown.key',message:'arbitrary'}).message,t('errors.invalidRequest'));
  assert.equal(errorText(new Error('secret or OS-specific message')),t('errors.operationFailed'));
@@ -40,9 +40,61 @@ test('explicit bindings refresh system text, preserve input, reject unsupported 
  assert.equal(await setLocale('de-DE'),false);assert.equal(getLocale(),'en');assert.equal(events,1);
  node.textContent='User replaced value';controller.abort();await setLocale('zh-CN');assert.equal(node.textContent,'User replaced value');assert.equal(events,1);node.isConnected=false;
 });
-test('HTML messages escape content and mark only application text; ledger originals stay untouched',async()=>{
+test('HTML messages escape content and mark only application text',async()=>{
  await setLocale('en');assert.doesNotMatch(h('explore.categoryPreparing',{p0:'<script>"'}),/<script>/);assert.match(h('credits.countOne',{p1:numberParam(12345)}),/12,345/);
- assert.equal(ledgerDescription({prompt:'原始提示词 <tag>'}),'原始提示词 &lt;tag&gt;');assert.match(ledgerDescription({note:'自由备注'}),/Original text/);assert.match(ledgerDescription({note:'在线充值',note_key:'billing.onlineTopup'}),/Online top-up/);
+});
+test('diagnostics and unknown API values never become page content or translated HTML parameters', async () => {
+ const raw = 'SQLSTATE XX000 HTTP 502 /internal/path <b>trace</b>';
+ for (const language of ['zh-CN','en']) {
+  await setLocale(language);
+  for (const messageKey of ['errors.unknown', 'payment.credited', 'generation.failedReleased', 'constructor', 'errors.promptTooLong', null, {}]) {
+   const error = apiError({messageKey, code:'__proto__', requestId:'internal-id', message:raw, params:{p0:raw,details:raw}});
+   for (const message of [error.message, errorText(error), errorHtml(error)]) {
+    assert.doesNotMatch(message, /internal-id|trace|SQLSTATE|XX000|HTTP|502|__proto__|constructor|payment.credited|errors.unknown|generation.failedReleased|\{p0\}/);
+   }
+   assert.notEqual(errorText(error), t('payment.credited'));
+  }
+  assert.equal(errorText(apiError({code:'FORBIDDEN'})), t('errors.accessDenied'));
+  assert.equal(errorText(apiError({messageKey:'errors.promptTooLong',params:{p0:8000}})), t('errors.promptTooLong',{p0:8000}));
+  assert.equal(errorText(new TypeError(raw),'errors.loginUnavailable'), t('errors.loginUnavailable'));
+  assert.doesNotMatch(errorHtml(new SyntaxError(raw)), /SQLSTATE|trace/);
+ }
+});
+test('ambiguous submissions ask users to check results, while known errors stay specific', async () => {
+ for (const locale of ['zh-CN','en']) {
+  await setLocale(locale);
+  for (const [fallback, uncertain] of [['errors.taskCreate','errors.submissionUncertain'],
+     ['errors.invalidRedemption','errors.redemptionUncertain'],['errors.paymentUnavailable','errors.checkoutUncertain'],
+     ['errors.paymentUnavailable','payment.unconfirmed']]) {
+   for (const status of [408,500,502,503,504]) {
+    for (const body of [null, {code:'INTERNAL_ERROR'}, {messageKey:'errors.operationFailed',message:'SQLSTATE'}]) {
+     assert.equal(errorText(apiError(body, fallback, {status, uncertain})), t(uncertain));
+    }
+   }
+   assert.equal(errorText(apiError(null, fallback, {status:401, uncertain})),t('errors.sessionExpired'));
+  }
+  assert.equal(errorText(apiError({code:'UNAUTHORIZED'}, 'errors.invalidCredentials',{status:401})),t('errors.invalidCredentials'));
+  assert.equal(errorText(apiError({messageKey:'errors.modelUnavailable'},'errors.taskCreate',
+    {status:503,uncertain:'errors.submissionUncertain'})),t('errors.modelUnavailable'));
+  assert.equal(errorText(apiError({messageKey:'errors.insufficientCredits',code:'CONFLICT'},'errors.taskCreate',
+    {status:409,uncertain:'errors.submissionUncertain'})),t('errors.insufficientCredits'));
+ }
+});
+test('all mapped public API messages resolve without diagnostic jargon in both languages', async () => {
+ const reasons = readFileSync(new URL('../../../services/user-api/src/main/java/com/dreamspace/user/localization/UserMessageKeys.java',import.meta.url),'utf8');
+ for (const locale of ['zh-CN','en']) {
+  await setLocale(locale);
+  for (const [,messageKey] of reasons.matchAll(/"((?:errors|payment)\.[\w.]+)"/g)) {
+   const error = apiError({messageKey, requestId:'DEBUG_ID',params:{debug:'DEBUG_ID'}});
+   assert.equal(errorText(error), t(messageKey), messageKey);
+   assert.doesNotMatch(errorHtml(error), /DEBUG_ID/);
+  }
+  for (const [key, value] of Object.entries(dictionaries[locale])) {
+   if (/^(errors|payment|generation)\./.test(key)) {
+    assert.doesNotMatch(value, /HTTP\b|请求编号|请求标识|分页标记|主备节点|快照|凭据|环境配置|request id|pagination cursor|credentials|stack trace|reconciliation_required/i, key);
+   }
+  }
+ }
 });
 test('PayPal processing, approval, cancellation and credited labels follow current locale without changing state',async()=>{
  const order={provider:'paypal',status:'payment_processing',paypal_state:'pending'};const original=JSON.stringify(order);

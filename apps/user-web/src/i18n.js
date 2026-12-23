@@ -35,9 +35,16 @@ export function h(key,params={}) {return `<span data-message="${escape(key)}" da
 export function attrMessage(key,attribute,params={}) {return `${attribute}="${escape(t(key,params))}" data-message-${attribute}="${escape(key)}" data-message-params-${attribute}="${escape(JSON.stringify(params))}"`;}
 export function dateHtml(value,options={hour:'2-digit',minute:'2-digit',second:'2-digit'}) {return `<span data-date="${escape(value)}" data-date-options="${escape(JSON.stringify(options))}">${escape(formatDate(value,options))}</span>`;}
 export function numberHtml(value){return `<span data-number="${escape(value)}">${escape(formatNumber(value))}</span>`;}
-export function errorText(error,fallback='errors.operationFailed'){const key=error?.messageKey&&i18n.global.te(error.messageKey)?error.messageKey:fallback;const message=t(key,error?.params||{});return error?.requestId? t('errors.withRequestId',{p0:message,p1:error.requestId}):message;}
-export function errorHtml(error,fallback='errors.operationFailed'){const key=error?.messageKey&&i18n.global.te(error.messageKey)?error.messageKey:fallback;return h(key,error?.params||{})+(error?.requestId?` <code>${escape(error.requestId)}</code>`:'');}
-export function ledgerDescription(item){return item.prompt?escape(item.prompt):item.note_key&&i18n.global.te(item.note_key)?h(item.note_key,item.note_params||{}):item.note?`${h('common.originalContent')}: ${escape(item.note)}`:'—';}
+// Only messages chosen by the UI may reach the page. Never render a thrown
+// exception, an upstream message, a request ID or arbitrary response parameters.
+function displayError(error, fallback, render) {
+  if (error instanceof UiError && i18n.global.te(error.messageKey)) {
+    return render(error.messageKey, error.params);
+  }
+  return render(fallback);
+}
+export const errorText = (error, fallback = 'errors.operationFailed') => displayError(error, fallback, t);
+export const errorHtml = (error, fallback = 'errors.operationFailed') => displayError(error, fallback, h);
 export function refreshMessages(root=globalThis.document){
   if(!root?.querySelectorAll)return;
   for(const node of root.querySelectorAll('[data-date]')){try{node.textContent=formatDate(node.dataset.date,JSON.parse(node.dataset.dateOptions||'{}'));}catch{}}
@@ -56,8 +63,47 @@ export async function setLocale(locale){
 }
 export function initializeLocale(){if(globalThis.document){document.documentElement.lang=getLocale();document.title=t('brand.title');}}
 export class UiError extends Error {constructor(key,params={}){super();this.name='UiError';this.messageKey=key;this.params=params;Object.defineProperty(this,'message',{get:()=>t(key,params),configurable:true});}}
-const errorCodes={UNAUTHORIZED:'errors.sessionExpired',PRICING_CHANGED:'errors.pricingChanged',NOT_FOUND:'errors.notFound',RATE_LIMITED:'errors.rateLimited',UPSTREAM_UNAVAILABLE:'errors.serviceUnavailable',INVALID_REQUEST:'errors.invalidRequest',CONFLICT:'errors.conflict',INTERNAL_ERROR:'errors.serviceUnavailable'};
-export function apiError(body,fallback='errors.operationFailed'){const key=body?.messageKey&&i18n.global.te(body.messageKey)?body.messageKey:errorCodes[body?.code]||fallback;const params={...(body?.params||{})};const error=new UiError(key,params);error.requestId=body?.requestId;return error;}
+const errorCodes = {
+  UNAUTHORIZED: 'errors.sessionExpired', FORBIDDEN: 'errors.accessDenied',
+  PRICING_CHANGED: 'errors.pricingChanged', NOT_FOUND: 'errors.notFound',
+  RATE_LIMITED: 'errors.rateLimited', UPSTREAM_UNAVAILABLE: 'errors.serviceUnavailable',
+  INVALID_REQUEST: 'errors.invalidRequest', CONFLICT: 'errors.conflict',
+  INTERNAL_ERROR: 'errors.serviceUnavailable', REFERENCE_IMAGE_UNAVAILABLE: 'errors.referenceUnavailable',
+  PROMPT_TOO_LONG: 'errors.promptTooLong'
+};
+const paymentReasons = new Set([
+  'payment.paypalProcessingHelp', 'payment.paypalIncompleteHelp', 'payment.paypalReviewHelp',
+  'payment.paypalOrderReviewHelp', 'payment.paypalExpiredHelp', 'payment.paypalReversalHelp',
+  'payment.paypalReversalReview', 'payment.checkoutUnavailable', 'payment.incomplete', 'payment.unconfirmed'
+]);
+export function paymentFailureKey(key) {
+  if (paymentReasons.has(key)) return key;
+  if (typeof key === 'string' && /^errors\.(paypal|payment|checkout|refund)/.test(key) && i18n.global.te(key)) return key;
+  return 'payment.unconfirmed';
+}
+export function apiError(body, fallback = 'errors.operationFailed', {status, uncertain} = {}) {
+  const reason = body?.messageKey, code = body?.code;
+  const knownReason = typeof reason === 'string' && (reason.startsWith('errors.') || paymentReasons.has(reason))
+    && i18n.global.te(reason);
+  const byCode = typeof code === 'string' && Object.hasOwn(errorCodes, code) ? errorCodes[code] : null;
+  const specific = knownReason && reason !== 'errors.operationFailed';
+  // A timeout or generic server failure does not prove a submission was rejected.
+  if (uncertain && (status >= 500 || status === 408 || code === 'INTERNAL_ERROR') &&
+      (!specific || reason === 'errors.serviceUnavailable' || reason === 'errors.paymentUnavailable')) {
+    return new UiError(uncertain);
+  }
+  if (!specific && (status === 401 || code === 'UNAUTHORIZED')) {
+    return new UiError(fallback === 'errors.invalidCredentials' ? fallback : 'errors.sessionExpired');
+  }
+  const key = specific ? reason : byCode || fallback;
+  // The prompt length is the only dynamic value in the public error contract.
+  if (key === 'errors.promptTooLong') {
+    const limit = body?.params?.p0;
+    return Number.isSafeInteger(limit) && limit > 0
+      ? new UiError(key, { p0: limit }) : new UiError('errors.shortenPrompt');
+  }
+  return new UiError(key);
+}
 export const apiMessage=(body,fallback)=>apiError(body,fallback).message;
 const values={'智能':'generation.auto','推荐':'explore.recommended','人像':'explore.portrait','摄影':'explore.photography','动漫':'explore.anime','插画':'explore.illustration','设计':'explore.design','通用模型':'generation.generalModel','写实模型':'generation.realisticModel','动漫模型':'generation.animeModel'};
 export const displayValue=value=>values[value]?t(values[value]):value;

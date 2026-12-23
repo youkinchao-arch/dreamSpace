@@ -195,7 +195,39 @@ test('reference transfer waits for capabilities and rejects a stale draft or dis
   }
 });
 
-for (const status of ['succeeded','partially_succeeded','failed','rejected','cancelled','running']) {
+test('uncertain results hide codes, failure progress and repeat actions, including after a running task', async () => {
+  const article = fakeElement({className:'task'});
+  const line = fakeElement({className:'status-line'});
+  article.append(fakeElement({className:'task-created-at'}), fakeElement({className:'task-prompt'}), line);
+  const update = handler('function updateTaskStatus(', 'async function renderTaskAssets(', {
+    serverTasks: new Map(), document:{createElement: tag => fakeElement({tagName:tag})}, window:{}, Date,
+    cssAspectRatio: () => '1 / 1', taskPromptMeta: () => '4K', updateTaskPromptLayout() {}, applyResultPreviewLayout() {}
+  });
+  const task = {id:'sample', prompt:'landscape', createdAt:new Date().toISOString(), imageCount:1, chargedPoints:0,
+    failureReason:'upstream diagnostics', error_message:'SQLSTATE', requestId:'secret-debug'};
+  try {
+    for (const locale of ['zh-CN','en']) {
+      await localeRuntime.setLocale(locale);
+      for (const status of ['reconciliation_required','future_status','not_succeeded','constructor','<img src=x>',null,undefined,{}]) {
+        article.append(fakeElement({className:'progress-bar'}),fakeElement({className:'progress-meta'}));
+        assert.equal(update({...task,status:'running'},article),true);
+        assert.equal(update({...task,status},article),false);
+        assert.equal(article.querySelectorAll('.progress-bar,.progress-meta,.generation-placeholders,.task-actions').length,0);
+        assert.ok(line.classList.contains('uncertain'));
+        assert.ok(!line.classList.contains('processing') && !line.classList.contains('error'));
+        assert.match(line.innerHTML,/data-lucide="info"/);
+        assert.ok(line.innerHTML.includes(localeRuntime.t(status==='reconciliation_required'?'generation.awaitingResult':'generation.statusUnknown')));
+        assert.doesNotMatch(line.innerHTML,/reconciliation_required|future_status|constructor|not_succeeded|<img|SQLSTATE|upstream|secret-debug|退回|refund|released/i);
+      }
+      update({...task,status:'failed'},article);
+      assert.ok(line.classList.contains('error') && !line.classList.contains('uncertain'));
+      assert.ok(line.innerHTML.includes(localeRuntime.t('generation.failedReleased')));
+      assert.ok(article.querySelector('.task-actions'));
+    }
+  } finally { await localeRuntime.setLocale('zh-CN'); }
+});
+
+for (const status of ['succeeded','partially_succeeded','failed','rejected','cancelled','running','queued','reviewing']) {
   test(`status ${status}: terminal actions replace progress, running retains animation`, () => {
     const article = fakeElement({ className: 'task' });
     const prompt = fakeElement({ className: 'task-prompt' });
@@ -215,8 +247,8 @@ for (const status of ['succeeded','partially_succeeded','failed','rejected','can
     });
     const task={id:'test',status,createdAt:new Date().toISOString(),prompt:'landscape',aspectRatio:'9:16',resolution:'4K',imageCount:3,chargedPoints:2};
     const processing=update(task,article);
-    assert.equal(processing,status==='running');
-    assert.equal(Boolean(!article.querySelector('.progress-bar')),status!=='running');
+    assert.equal(processing, ['running','queued','reviewing'].includes(status));
+    assert.equal(Boolean(article.querySelector('.progress-bar')),processing);
     if (!processing) {
       const actions = article.querySelector('.task-actions');
       assert.ok(actions);
@@ -252,7 +284,7 @@ test('in-progress preview layout follows completed result sizes for every suppor
   }
 });
 
-function submissionFixture({switchSession=false,fail=false,upload={},referenceImageAvailable=true}={}) {
+function submissionFixture({switchSession=false,fail=false,status,upload={},referenceImageAvailable=true}={}) {
   const makeArticle=()=>fakeElement({tagName:'article',className:'task'});
   let article;
   const timeline=fakeElement({tagName:'div'});
@@ -273,7 +305,7 @@ function submissionFixture({switchSession=false,fail=false,upload={},referenceIm
     fetch:async(url,options)=>{
       requests.push({url,...JSON.parse(options.body)});
       if(switchSession) state.currentSessionId='other-session';
-      return {ok:!fail,json:async()=> fail?{message:'isolated rejection'}:{id:'new-task',createdAt:new Date().toISOString(),reservedPoints:4}};
+      return {ok:!fail,status,json:async()=> fail?{message:'isolated rejection'}:{id:'new-task',createdAt:new Date().toISOString(),reservedPoints:4}};
     }};
   return {run:handler('async function submitGeneration(', "document.querySelectorAll('[data-route]')",context),requests,state,getArticle:()=>article};
 }
@@ -330,6 +362,18 @@ test('retry copies original full parameters and reference into same session with
   assert.deepEqual(f.requests,[{url:'/api/user/generation/tasks',prompt:'original prompt',aspectRatio:'9:16',resolution:'4K',imageCount:4,referenceObjectKey:'references/test.png',sessionId:'original-session',pricingVersion:'test-pricing',privateContent:true,sourceTaskId:'old-task',quality:'auto',outputFormat:'png',outputCompression:null,background:'opaque'}]);
   assert.equal(f.state.creditsRemaining,96);
   assert.equal(f.getArticle().dataset.taskId,'new-task');
+});
+test('a timed-out submission shows an advisory without retrying or reporting a refund',async()=>{
+  const f=submissionFixture({fail:true,status:504});
+  f.state.draft={...newGenerationDraft(),prompt:'山与湖'};
+  await f.run();
+  const line=f.getArticle().querySelector('.status-line');
+  assert.ok(line.classList.contains('uncertain'));
+  assert.ok(line.innerHTML.includes(localeRuntime.t('errors.submissionUncertain')));
+  assert.doesNotMatch(line.innerHTML,/isolated rejection|退回|504/);
+  assert.equal(f.getArticle().querySelector('.progress-bar'),null);
+  assert.equal(f.state.creditsRemaining,100);
+  assert.equal(f.requests.length,1);
 });
 test('failed submission while switching conversations stops the original pending indicator',async()=>{
   const f=submissionFixture({switchSession:true,fail:true});

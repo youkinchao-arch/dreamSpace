@@ -84,7 +84,8 @@ test('empty and rejected codes are cleared on dismissal including translated fee
   const attempt = ui.submit();
   ui.requests[0].finish(false);
   await attempt;
-  assert.match(ui.feedback.textContent, /old-request/);
+  assert.equal(ui.feedback.textContent, t('errors.invalidRedemption'));
+  assert.doesNotMatch(ui.feedback.textContent, /old-request/);
   assert.equal(ui.button.disabled, false);
   ui.click('rechargeRedeemBackdrop');
   ui.open();

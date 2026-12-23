@@ -1,4 +1,4 @@
-import { displayValue } from './i18n.js';
+import { attrMessage, dateHtml, displayValue, h, numberHtml } from './i18n.js';
 
 export function creditHistoryDateRange(period, fromValue = '', toValue = '', now = new Date()) {
   if (period === 'all') return { from: null, to: null };
@@ -21,8 +21,50 @@ export function creditHistoryDateRange(period, fromValue = '', toValue = '', now
 
 // A ledger row belongs to a request, not to a single returned file.
 export function creditHistorySize(item) {
-  if (!item.image_count || !['2K', '4K'].includes(item.resolution)) return '—';
+  if (!Number.isSafeInteger(item.image_count) || item.image_count < 1 || !['2K', '4K'].includes(item.resolution)) return '—';
   const ratio = item.aspect_ratio;
-  return (ratio === '智能' || /^[1-9]\d{0,2}:[1-9]\d{0,2}$/.test(ratio))
+  return typeof ratio === 'string' && (ratio === '智能' || /^[1-9]\d{0,2}:[1-9]\d{0,2}$/.test(ratio))
     ? displayValue(ratio) + ' · ' + item.resolution : item.resolution;
+}
+
+const headings = ['common.time', 'common.type', 'credits.unit', 'billing.images', 'billing.size'];
+const types = {
+  recharge: 'billing.recharge', adjustment: 'billing.adjustment', reserve: 'billing.reserve',
+  charge: 'billing.charge', release: 'billing.release', refund: 'billing.refund',
+  refund_hold: 'billing.refundHold', refund_release: 'billing.refundRelease', payment_refund: 'billing.paymentRefund'
+};
+
+export function creditHistoryNotice(key) {
+  return `<tr><td class="credit-history-empty" colspan="${headings.length}">${h(key)}</td></tr>`;
+}
+
+// Both billing views render the same five fields. Prompts and notes never enter the markup.
+export function creditHistoryRows(items, emptyKey = 'billing.noMatchingRecords') {
+  if (!items.length) return creditHistoryNotice(emptyKey);
+  return items.map(item => {
+    const type = typeof item.type === 'string' && Object.hasOwn(types, item.type) ? types[item.type] : 'billing.other';
+    const sign = ['charge', 'reserve', 'refund_hold'].includes(item.type) ? '−'
+      : ['recharge', 'release', 'refund_release'].includes(item.type) ? '+' : '';
+    const points = item.points;
+    const count = item.image_count;
+    const hasImages = Number.isSafeInteger(count) && count > 0;
+    const size = item.aspect_ratio === '智能' && hasImages && ['2K', '4K'].includes(item.resolution)
+      ? `${h('generation.auto')} · ${item.resolution}` : creditHistorySize(item);
+    return `<tr class="credit-history-row${hasImages ? ' has-images' : ''}" role="row">
+      <td role="cell">${dateHtml(item.created_at)}</td>
+      <td role="cell">${h(type)}</td>
+      <td role="cell">${Number.isSafeInteger(points) && points > 0 ? sign + numberHtml(points) : '—'}<span class="credit-unit" aria-hidden="true">${h('billing.creditUnit')}</span></td>
+      <td role="cell">${hasImages ? h('generation.imagesCount', { p0: count }) : '—'}</td>
+      <td role="cell">${size}</td>
+    </tr>`;
+  }).join('');
+}
+
+export function creditHistoryTable(rows = '') {
+  return `<div class="credit-history-table-wrap" tabindex="0" role="region" ${attrMessage('billing.tableLabel', 'aria-label')}>
+    <table class="credit-history-table" role="table">
+      <thead role="rowgroup"><tr role="row">${headings.map(key => `<th role="columnheader" scope="col">${h(key)}</th>`).join('')}</tr></thead>
+      <tbody role="rowgroup">${rows}</tbody>
+    </table>
+  </div>`;
 }
