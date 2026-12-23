@@ -149,7 +149,7 @@ onUnmounted(() => { dispose?.(); });
         <div class="timeline" id="timeline"></div>
         <section class="composer composer-shell" id="generateComposer" :aria-label="t('generation.generator')">
           <p id="draftPrivacyHint" class="draft-privacy-hint hidden" role="status"></p>
-          <input id="referenceFileInput" hidden type="file" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp">
+          <input id="referenceFileInput" hidden type="file" accept="image/png,image/jpeg,image/webp,image/heic,image/heif,.png,.jpg,.jpeg,.webp,.heic,.heif">
           <div class="prompt-row">
             <button class="upload-btn" id="referenceUploadButton" type="button" aria-disabled="true" v-once>
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
@@ -157,12 +157,16 @@ onUnmounted(() => { dispose?.(); });
             <div class="ref-strip hidden" id="generateRefStrip"></div>
             <textarea id="generatePrompt" :aria-label="t('generation.prompt')" rows="1" maxlength="8000" :placeholder="t('generation.promptPlaceholder')"></textarea>
           </div>
-          <div class="prompt-length-hint" id="promptLengthHint" aria-live="polite"></div>
+          <div class="prompt-meta">
+            <span class="reference-ready hidden" id="referenceReady" role="status"><i data-lucide="check" aria-hidden="true"></i>{{ t('generation.refUploadSuccess') }}</span>
+            <span class="prompt-length-hint" id="promptLengthHint" aria-live="polite"></span>
+          </div>
           <div class="reference-upload-status hidden" id="referenceUploadStatus" role="status" aria-live="polite">
             <span id="referenceUploadMessage"></span>
-            <progress id="referenceUploadProgress" max="100" value="0" class="hidden"></progress>
+            <progress id="referenceUploadProgress" aria-labelledby="referenceUploadMessage" max="100" value="0" class="hidden"></progress>
             <button id="referenceUploadRetry" class="action-btn hidden" type="button">{{ t('common.retry') }}</button>
-            <button id="referenceUploadCancel" class="action-btn hidden" type="button">{{ t('common.cancel') }}</button>
+            <button id="referenceUploadChoose" class="action-btn hidden" type="button">{{ t('generation.refChoose') }}</button>
+            <button id="referenceUploadCancel" class="action-btn" type="button">{{ t('common.cancel') }}</button>
           </div>
           <div id="referenceImportError" role="alert" class="reference-upload-status hidden">
             <span>{{ t('errors.referenceUpload') }}</span>

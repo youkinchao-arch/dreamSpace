@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 
 import com.dreamspace.shared.api.ErrorCode;
+import com.dreamspace.shared.images.ImagePayloadValidator;
 import com.dreamspace.user.generation.GenerationTaskService;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -26,6 +27,26 @@ class UserAuthErrorHandlerTest {
     assertEquals("req-123", error.requestId());
     assertEquals("errors.rateLimited", error.messageKey());
     assertEquals(java.util.Map.of(), error.params());
+  }
+
+  @Test
+  void referenceValidationReturnsActionableKeysWithoutChangingTheErrorContract() {
+    var request = new MockHttpServletRequest("POST", "/api/user/generation/reference-images");
+    var handler = new UserAuthErrorHandler();
+    java.util.Map.of(
+        "图片像素尺寸超出限制", "errors.referenceDimensions",
+        "图片为空或文件大小超出限制", "errors.referenceSize",
+        "图片格式不受支持", "errors.referenceFormat",
+        "图片无法读取", "errors.referenceUnreadable",
+        "图片无法解码", "errors.referenceUnreadable",
+        "图片内容损坏或无法解码", "errors.referenceUnreadable"
+    ).forEach((reason, key) -> {
+      var response = handler.invalidImage(request, new ImagePayloadValidator.InvalidImageException(reason));
+      assertEquals(400, response.getStatusCode().value());
+      assertEquals("INVALID_REQUEST", response.getBody().code());
+      assertEquals(key, response.getBody().messageKey());
+    });
+    assertEquals("errors.referenceSize", handler.uploadTooLarge(request).getBody().messageKey());
   }
 
   @Test

@@ -210,5 +210,4 @@
 }
 @media (max-height: 450px) and (min-width: 768px) and (max-width: 820px) {
   .generation-main:not(.is-empty) #generateComposer { width: calc(100% - 24px); padding-inline: 10px; }
-  .generation-main:not(.is-empty) #generateComposer.is-expanded textarea { min-height: 50px; max-height: 58px; }
 }

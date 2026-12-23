@@ -190,7 +190,7 @@ test('reference transfer waits for capabilities and rejects a stale draft or dis
         requests.push(src);
         return {ok:true,blob:async () => new Blob(['RIFF0000WEBP'],{type:'image/webp'})};
       }},
-      upload:{preview:null, upload(file) { files.push(file); this.preview = "blob:test"; }}
+      upload:{pending:false, upload(file) { files.push(file); this.pending = true; }}
     };
     const code = source.slice(source.indexOf('async function importPublicReference('), source.indexOf('async function submitGeneration('));
     await runInNewContext(`(${code.trim()})('/test.webp')`, context);
@@ -330,7 +330,7 @@ test('in-progress preview layout follows completed result sizes for every suppor
   }
 });
 
-function submissionFixture({switchSession=false,fail=false,status,upload={},referenceImageAvailable=true}={}) {
+function submissionFixture({switchSession=false,fail=false,status,upload={},referenceImageAvailable=true,newGenerationId=()=>'new-idempotency-key'}={}) {
   const makeArticle=()=>fakeElement({tagName:'article',className:'task'});
   let article;
   const timeline=fakeElement({tagName:'div'});
@@ -343,7 +343,7 @@ function submissionFixture({switchSession=false,fail=false,status,upload={},refe
   const context={state,generationAvailable:true,referenceImageAvailable,upload,referenceImportRequest:null,
     choices:{ratio:IMAGE_RATIOS, resolution:IMAGE_RESOLUTIONS, count:IMAGE_COUNTS, quality:IMAGE_QUALITIES, outputFormat:IMAGE_FORMATS},
     draftContextVersion:0,renderParameterOptions(){},draftFromTask,estimatedPoints,taskPromptMeta,
-    accountSection: () => null, pricingVersion:"test-pricing",pointsByResolution:{"2K":10,"4K":20},loadGenerationOptions:async()=>true,historyReady:true,submitting:false,sessionTimelines:sessions,crypto:{randomUUID:()=> 'new-idempotency-key'},Date,
+    accountSection: () => null, pricingVersion:"test-pricing",pointsByResolution:{"2K":10,"4K":20},loadGenerationOptions:async()=>true,historyReady:true,submitting:false,sessionTimelines:sessions,newGenerationId,Date,
     document:{documentElement:{lang:'zh'},createElement(tag){return tag==='article'?makeArticle():fakeElement({tagName:tag});},
       getElementById(id){return id==='timeline'?timeline:fakeElement({disabled:false,value:'unrelated composer'});},querySelector(){return fakeElement({dataset:{}});}},
     window:{},showToast(){},loadSession(){},persistCurrentSession(){},persistSessions(){},addDateHeadings(){},sortSessionRows(){},updateQuota(){},applyGenerationFilters(){},
@@ -355,6 +355,15 @@ function submissionFixture({switchSession=false,fail=false,status,upload={},refe
     }};
   return {run:handler('async function submitGeneration(', "document.querySelectorAll('[data-route]')",context),requests,state,getArticle:()=>article};
 }
+test('an unsupported browser creates neither a pending task nor a request', async () => {
+  const f = submissionFixture({newGenerationId: () => null});
+  f.state.draft = {...newGenerationDraft(), prompt:'retained'};
+  await f.run();
+  assert.equal(f.getArticle(), undefined);
+  assert.deepEqual(f.requests, []);
+  assert.equal(f.state.draft.prompt, 'retained');
+});
+
 test('new smart tasks submit the selected tier, preserve the prompt and show no invented pixel size',async()=>{
   for (const [resolution, cost] of [['2K',10],['4K',20]]) {
     const f=submissionFixture();
@@ -394,7 +403,7 @@ test('a new edit retains the server-issued reference and the whole Chinese promp
 });
 
 test('a pending or failed local preview and a disabled reference route cannot silently send text-only tasks',async()=>{
-  for (const config of [{upload:{busy:true}},{upload:{preview:'blob:failed'}},{referenceImageAvailable:false}]) {
+  for (const config of [{upload:{busy:true}},{upload:{pending:true,preview:'blob:failed'}},{upload:{pending:true,preview:null}},{referenceImageAvailable:false}]) {
     const f=submissionFixture(config);
     f.state.draft={...newGenerationDraft(), prompt:'existing',reference:config.upload ? null : 'reference/old'};
     await f.run();
@@ -466,7 +475,7 @@ test('closing the detail composer restores a draft only on an ordinary cancel, n
   }
 });
 test('a failed reference cannot silently become a text task through studio navigation', () => {
-  for(const input of [{preview:'blob:failed'}, {busy:true}, {importFailed:'/missing'}]){
+  for(const input of [{pending:true,preview:'blob:failed'}, {pending:true,preview:null}, {busy:true}, {importFailed:'/missing'}]){
     const state={page:'detail',loggedIn:true,draft:{importFailed:input.importFailed}};
     let warning;
     const route=handler('function route(', 'let paymentReturn =',{
