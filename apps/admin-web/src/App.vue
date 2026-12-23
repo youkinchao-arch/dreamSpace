@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import TaskSpecs from './components/TaskSpecs.vue';
+import TaskReconciliation from './components/TaskReconciliation.vue';
 import { fileSummary, taskSpecs } from './image-spec';
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue';
 import { createAdminApi, AdminApiError, ADMIN_TOKEN_KEY, restoreStoredToken } from './admin-api';
@@ -440,7 +441,7 @@ function displayAdminUser(nickname?: unknown, email?: unknown) {
   const account = typeof email === 'string' ? email.trim() : '';
   return name || account || '未知用户';
 }
-function reviewStatusClass(status: string) { return status === 'succeeded' || status === 'partially_succeeded' ? 'ok' : status === 'failed' || status === 'rejected' ? 'fail' : status === 'reconciliation_required' ? 'fail' : 'wait'; }
+function reviewStatusClass(status: string) { return status === 'succeeded' || status === 'partially_succeeded' ? 'ok' : status === 'failed' || status === 'rejected' ? 'fail' : 'wait'; }
 function reviewStatusLabel(status: string) { return status === 'succeeded' || status === 'partially_succeeded' ? '已完成' : status === 'failed' || status === 'rejected' ? '失败' : status === 'reconciliation_required' ? '待核对' : status === 'queued' ? '排队中' : status === 'running' ? '处理中' : '待审核'; }
 async function loadReviewTasks() {
   reviewLoading.value = true;
@@ -629,6 +630,12 @@ async function deleteInspiration(item: AdminInspirationRow) {
   if (!confirm(`确认删除这条灵感？原任务保留时，图片保留；原任务已删除且图片无其他引用时，会立即删除图片，无法恢复。`)) return;
   try { await api.deleteInspiration(item.id); await loadInspirations(); showToast('灵感已删除，图片按任务引用规则清理。'); }
   catch (error) { showToast(error instanceof AdminApiError ? error.message : '灵感删除失败。'); }
+}
+async function releasedTask(taskId: string, points: number) {
+  if (!loggedIn.value || selectedTask.value.id !== taskId) return;
+  showToast(`已释放 ${points} 点，任务已关闭。`);
+  await selectReviewTask(selectedTask.value);
+  if (selectedTask.value.id === taskId) reviewTasks.value = reviewTasks.value.map(t => t.id === taskId ? selectedTask.value : t);
 }
 async function selectReviewTask(task: AdminGenerationTaskRow) {
   const epoch = ++reviewSelectionEpoch;
@@ -954,6 +961,9 @@ watch(contentPageSize, () => { contentPage.value = 1; });
         <strong>{{ selectedTask.status === 'reconciliation_required' ? '待核对原因' : '失败原因' }}</strong>
         <span>{{ selectedTask.failure_reason || '未记录具体失败原因，请查看模型节点日志。' }}</span>
       </div>
+      <TaskReconciliation :key="selectedTask.id" :task="selectedTask"
+        :allowed="can('generation.write') && can('entitlements.write')" :loading="reviewAssetsLoading || reviewAssetsError"
+        :release="api.releaseGeneration" @refresh="selectReviewTask(selectedTask)" @released="releasedTask" />
       <div v-if="reviewAssetsLoading" class="empty-inline" role="status">正在加载任务图片…</div>
       <div v-else-if="reviewAssetsError" class="notice danger-notice" role="alert">图片结果加载失败。再次点击“查看详情”可重试。</div>
       <div v-else-if="!reviewAssets.length" class="empty-inline">暂无图片结果。</div>

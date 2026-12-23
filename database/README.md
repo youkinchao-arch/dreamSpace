@@ -1,6 +1,6 @@
 # PostgreSQL 数据库
 
-要求 PostgreSQL 15+、UTF-8 和 pgcrypto。仅 [migrations](migrations) 是执行目录。按整数版本号升序执行 46 个文件，最高 V49。保留版本间隔及 V20 和 V23 的幂等重复列语句。[历史目录](legacy-migrations/README.md) 中的 SQL 不参加迁移。V15 含显式事务边界。
+要求 PostgreSQL 15+、UTF-8 和 pgcrypto。仅 [migrations](migrations) 是执行目录。按整数版本号升序执行 47 个文件，最高 V50。保留版本间隔及 V20 和 V23 的幂等重复列语句。[历史目录](legacy-migrations/README.md) 中的 SQL 不参加迁移。V15 含显式事务边界。
 
 ## 主机安装
 
@@ -12,6 +12,8 @@
 | `dreamspace_deployment` | 单行登记环境 UUID、管理主机 UUID、共享解密密钥指纹和安装时间，防止误连或重复初始化 |
 
 同一连接上的事务级 advisory lock 串行化迁移。初次执行与登记在同一事务提交，V15 仅在内存去掉已知外层 BEGIN / COMMIT，校验仍使用原文件字节。其他节点只验证。升级需要保持历史 SQL 不变。没有该账本的现有数据库不能直接交给安装器接管。备份必须包含两个运维表，并另行加密保存主机身份文件和配置。
+
+V50 新增任务核对表及调度索引。迁移不会更改任务或账务。升级前尚未结算的待核对任务由授权人员[逐笔核对](../docs/guide/admin.md#处理预占中的任务)。
 
 ## 隔离测试库
 

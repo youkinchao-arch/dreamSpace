@@ -49,6 +49,17 @@ class HttpImageProviderTest {
     });
   }
 
+  @Test void onlyRecognizableHtmlIsImmediatelyEligibleAndBodyIsNeverExposed() throws Exception {
+    generationHeaders = HttpHeaders.of(java.util.Map.of("Content-Type",List.of("Text/HTML; charset=utf-8")), (k,v)->true);
+    body="  <!DOCTYPE html><html>private gateway diagnostics</html>";
+    var html=assertThrows(HttpImageProvider.ResultRetrievalException.class,()->provider.generate(endpoint("openai_images","test-secret"),request));
+    assertEquals("invalid_html",html.diagnostic());
+    assertEquals(200,html.httpStatus());
+    body="{broken";
+    var json=assertThrows(HttpImageProvider.ResultRetrievalException.class,()->provider.generate(endpoint("openai_images","test-secret"),request));
+    assertNotEquals("invalid_html",json.diagnostic());
+  }
+
   @Test void base64ResultIsDecodedWithOneAuthenticatedGenerationRequest() throws Exception {
     var result = provider.generate(endpoint("openai_images", "test-secret"), request);
     assertArrayEquals(VALID_PNG, result.images().getFirst().bytes());

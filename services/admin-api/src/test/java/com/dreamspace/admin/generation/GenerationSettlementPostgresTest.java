@@ -1,6 +1,10 @@
 package com.dreamspace.admin.generation;
 
 import com.dreamspace.shared.credits.GenerationSettlementService;
+import com.dreamspace.shared.credits.GenerationReconciliationService;
+import com.dreamspace.shared.credits.GenerationReconciliationService.Outcome;
+import com.dreamspace.shared.credits.GenerationReconciliationService.Blocked;
+import static org.mockito.Mockito.*;
 import com.dreamspace.shared.storage.ObjectStorage;
 import java.io.ByteArrayInputStream;
 import java.nio.file.Files;
@@ -372,6 +376,200 @@ class GenerationSettlementPostgresTest {
   @SuppressWarnings("unchecked") private UUID publishInspiration(Fixture f,int index,String title) {
     var created=(Map<String,Object>)review.publishInspiration(f.task(),new GenerationReviewController.InspirationRequest(index));
     return (UUID)created.get("id");
+  }
+
+  private Fixture pending(int count, boolean scheduled) {
+    Fixture f = fixture(count, 0);
+    jdbc.update("update generation_tasks set status='reconciliation_required',claim_token=null where id=?",f.task());
+    if (scheduled) GenerationReconciliationService.schedule(jdbc, f.task(), false);
+    return f;
+  }
+
+  private void due(Fixture f) {
+    jdbc.update("update generation_reconciliations set deadline_at=now()-interval '1 minute',next_check_at=now() where task_id=?",f.task());
+  }
+
+  @Test void unregisteredHistoryRequiresExplicitAuthorizedDecisionAndAuditsOnlyOnce() {
+    Fixture f = pending(3, false);
+    var storage = mock(ObjectStorage.class);
+    var reconcile = new GenerationReconciliationService(jdbc, storage);
+    assertEquals(Outcome.ALREADY_HANDLED, reconcile.automatic(f.task()));
+    assertFalse(reconcile.claim(100).contains(f.task()));
+    var api = new GenerationReviewController(jdbc,storage);
+    var request = new GenerationReviewController.ReleaseRequest(f.user(),3,"Confirmed no delivery");
+    assertEquals(403,assertThrows(ResponseStatusException.class,()->api.release(f.task(),request,false,"test")).getStatusCode().value());
+    assertEquals(400,assertThrows(ResponseStatusException.class,()->api.release(f.task(),
+        new GenerationReviewController.ReleaseRequest(f.user(),3,"  "),true,"test")).getStatusCode().value());
+    assertEquals(409,assertThrows(ResponseStatusException.class,()->api.release(f.task(),
+        new GenerationReviewController.ReleaseRequest(f.user(),2,"stale"),true,"test")).getStatusCode().value());
+    assertEquals(409,assertThrows(ResponseStatusException.class,()->api.release(f.task(),
+        new GenerationReviewController.ReleaseRequest(UUID.randomUUID(),3,"other"),true,"test")).getStatusCode().value());
+    verifyNoInteractions(storage);
+    balance(f,7,3,0,"reconciliation_required");
+    api.release(f.task(),request,true,"operator-1");
+    assertEquals(409,assertThrows(ResponseStatusException.class,()->api.release(f.task(),request,true,"operator-2")).getStatusCode().value());
+    balance(f,10,0,0,"failed");
+    assertEquals(1,number("select count(*) from credit_transactions where task_id=? and type='release' and points=3",f.task()));
+    assertEquals(1,number("select count(*) from generation_reconciliations where task_id=? and resolution='manual' and released_points=3 and operator_no='operator-1' and reason='Confirmed no delivery'",f.task()));
+    var detail=(Map<?,?>)api.task(f.task());
+    assertEquals("manual", detail.get("reconciliation_resolution"));
+    assertEquals(3, ((Number)detail.get("released_points")).intValue());
+    assertEquals(2, number("select count(*) from credit_allocations a join credit_transactions c on c.id=a.transaction_id where c.task_id=? and c.type='release'",f.task()));
+    grants(f,0,0);
+  }
+
+  @Test void newUncertainTaskWaitsThenReleasesEvenIfSessionWasHidden() {
+    Fixture f = pending(3,true);
+    var reconcile = new GenerationReconciliationService(jdbc, mock(ObjectStorage.class));
+    assertEquals(1, number("select count(*) from generation_reconciliations where task_id=? and deadline_at-started_at=interval '15 minutes'",f.task()));
+    assertTrue(reconcile.claim(100).contains(f.task()));
+    assertFalse(reconcile.claim(100).contains(f.task()));
+    assertThrows(Blocked.class, () -> reconcile.manual(f.task(),new GenerationReconciliationService.Decision(f.user(),3,"test","too early")));
+    assertEquals(Outcome.WAITING,reconcile.automatic(f.task()));
+    balance(f,7,3,0,"reconciliation_required");
+    jdbc.update("update generation_tasks set deleted_at=now() where id=?",f.task());
+    due(f);
+    assertTrue(reconcile.claim(100).contains(f.task()));
+    assertEquals(Outcome.RELEASED,reconcile.automatic(f.task()));
+    assertEquals(Outcome.ALREADY_HANDLED,reconcile.automatic(f.task()));
+    balance(f,10,0,0,"failed");
+    assertEquals(1,number("select count(*) from generation_reconciliations where task_id=? and resolution='timeout' and released_points=3",f.task()));
+    assertEquals(1,number("select count(*) from generation_tasks where id=? and deleted_at is not null", f.task()));
+  }
+
+  @Test void htmlIsDueImmediatelyAndConcurrentWorkersAndOperatorOnlyReleaseOnce() throws Exception {
+    Fixture f = pending(4,false);
+    GenerationReconciliationService.schedule(jdbc,f.task(),true);
+    var storage = mock(ObjectStorage.class);
+    var service = new GenerationReconciliationService(jdbc,storage);
+    assertTrue(service.claim(100).contains(f.task()));
+    try (var pool=Executors.newFixedThreadPool(8)) {
+      var gate = new CountDownLatch(1);
+      var decision = new GenerationReconciliationService.Decision(f.user(),4,"operator","no image");
+      var futures=java.util.stream.IntStream.range(0,8).mapToObj(i->pool.submit((Callable<Outcome>)()->{
+        gate.await();
+        return i%2==0 ? service.automatic(f.task()) : service.manual(f.task(),decision);
+      })).toList();
+      gate.countDown();
+      int releases=0;
+      for(var future:futures) if(future.get(10,TimeUnit.SECONDS)==Outcome.RELEASED) releases++;
+      assertEquals(1,releases);
+    }
+    balance(f,10,0,0,"failed");
+    assertEquals(1,number("select count(*) from credit_transactions where task_id=? and type='release'",f.task()));
+    assertEquals(1,number("select count(*) from generation_reconciliations where task_id=? and resolution in ('manual','invalid_html')",f.task()));
+    when(storage.exists(anyString())).thenReturn(true);
+    assertEquals(Outcome.ALREADY_HANDLED,service.automatic(f.task()));
+    assertEquals(0,number("select count(*) from generation_assets where task_id=?",f.task()));
+  }
+
+  @Test void unreadableStorageAndChangedLedgerNeverBecomeNoResult() {
+    Fixture f=pending(3,true);
+    due(f);
+    ObjectStorage store=mock(ObjectStorage.class);
+    var service=new GenerationReconciliationService(jdbc,store);
+    when(store.exists(anyString())).thenThrow(new IllegalStateException("offline"));
+    assertEquals("storage",assertThrows(Blocked.class,()->service.automatic(f.task())).kind());
+    balance(f,7,3,0,"reconciliation_required");
+    reset(store);
+    jdbc.update("update credit_transactions set points=4 where task_id=?",f.task());
+    assertEquals("ledger",assertThrows(Blocked.class,()->service.automatic(f.task())).kind());
+    balance(f,7,3,0,"reconciliation_required");
+    assertEquals(0,number("select count(*) from credit_transactions where task_id=? and type='release'",f.task()));
+    assertEquals(1,number("select count(*) from generation_reconciliations where task_id=? and issue='ledger' and resolved_at is null",f.task()));
+    jdbc.update("update credit_transactions set points=3 where task_id=?",f.task());
+    assertEquals(Outcome.RELEASED,service.automatic(f.task()));
+    balance(f,10,0,0,"failed");
+  }
+
+  @Test void partialRecoveryKeepsApprovalAndOnlyChargesReviewedImages() {
+    Fixture f=pending(3,true);
+    ObjectStorage store=mock(ObjectStorage.class);
+    String key="generation/"+f.task()+"/1.png";
+    when(store.exists(key)).thenReturn(true);
+    byte[] png=java.util.Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/pXcAAAAASUVORK5CYII=");
+    when(store.get(key)).thenAnswer(i->new ByteArrayInputStream(png));
+    var service=new GenerationReconciliationService(jdbc,store);
+    assertEquals(Outcome.WAITING,service.automatic(f.task()));
+    due(f);
+    assertEquals("assets",assertThrows(Blocked.class,()->service.manual(f.task(),
+        new GenerationReconciliationService.Decision(f.user(),3,"operator","verify"))).kind());
+    Boolean old=jdbc.queryForObject("select review_required from generation_review_policy where id=1",Boolean.class);
+    jdbc.update("update generation_review_policy set review_required=true where id=1");
+    try {
+      assertEquals(Outcome.RECOVERED,service.automatic(f.task()));
+      balance(f,7,3,0,"reviewing");
+      UUID id=jdbc.queryForObject("select id from generation_assets where task_id=? and asset_index=1 and review_status='pending'",UUID.class,f.task());
+      approve(id,true);
+      balance(f,9,0,1,"partially_succeeded");
+      assertEquals(2,number("select points from credit_transactions where task_id=? and type='release'",f.task()));
+      grants(f,1,0);
+    } finally { jdbc.update("update generation_review_policy set review_required=? where id=1",old); }
+  }
+
+  @Test void existingPendingRowNeedsAConfirmedMatchingObjectBeforeRecovery() {
+    Fixture f = pending(2,true);
+    due(f);
+    var store = mock(ObjectStorage.class);
+    var service = new GenerationReconciliationService(jdbc,store);
+    String key="generation/"+f.task()+"/0.png";
+    jdbc.update("insert into generation_assets(task_id,asset_index,object_key) values (?,0,?)",f.task(),key);
+    assertEquals("assets",assertThrows(Blocked.class,()->service.automatic(f.task())).kind());
+    when(store.exists(key)).thenReturn(true);
+    when(store.get(key)).thenAnswer(i->new ByteArrayInputStream(new byte[]{1,2,3}));
+    assertEquals("assets",assertThrows(Blocked.class,()->service.automatic(f.task())).kind());
+    byte[] png=java.util.Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/pXcAAAAASUVORK5CYII=");
+    when(store.get(key)).thenAnswer(i->new ByteArrayInputStream(png));
+    jdbc.update("update generation_assets set pixel_width=2 where task_id=?",f.task());
+    assertEquals("assets",assertThrows(Blocked.class,()->service.automatic(f.task())).kind());
+    balance(f,8,2,0,"reconciliation_required");
+    jdbc.update("update generation_assets set pixel_width=null where task_id=?",f.task());
+    Boolean old=jdbc.queryForObject("select review_required from generation_review_policy where id=1",Boolean.class);
+    jdbc.update("update generation_review_policy set review_required=true where id=1");
+    try {
+      assertEquals(Outcome.RECOVERED,service.automatic(f.task()));
+      assertEquals(1, number("select count(*) from generation_assets where task_id=? and pixel_width=1",f.task()));
+      balance(f,8,2,0,"reviewing");
+      approve(jdbc.queryForObject("select id from generation_assets where task_id=?",UUID.class,f.task()),false);
+      balance(f,10,0,0,"rejected");
+      assertEquals(2,number("select points from credit_transactions where task_id=? and type='release'",f.task()));
+      assertEquals(Outcome.ALREADY_HANDLED,service.automatic(f.task()));
+    } finally { jdbc.update("update generation_review_policy set review_required=? where id=1",old); }
+  }
+
+  @Test void transactionFailureRestoresFreezeAndNextWorkerCanResumeExpiredLease() {
+    Fixture f = pending(3,true);
+    due(f);
+    var service = new GenerationReconciliationService(jdbc,mock(ObjectStorage.class));
+    assertTrue(service.claim(100).contains(f.task()));
+    // Simulate a crash after claiming. A fresh worker may resume the row when the lease expires.
+    var replacement = new GenerationReconciliationService(jdbc,mock(ObjectStorage.class));
+    assertFalse(replacement.claim(100).contains(f.task()));
+    jdbc.update("update generation_reconciliations set next_check_at=now() where task_id=?",f.task());
+    assertTrue(replacement.claim(100).contains(f.task()));
+    jdbc.execute("alter table generation_reconciliations add constraint test_interrupted_"+f.task().toString().replace("-","")
+        +" check (task_id<>'"+f.task()+"' or resolution is null)");
+    try {
+      assertThrows(org.springframework.dao.DataIntegrityViolationException.class,()->replacement.automatic(f.task()));
+      balance(f,7,3,0,"reconciliation_required");
+      assertEquals(0,number("select count(*) from credit_transactions where task_id=? and type='release'",f.task()));
+      assertEquals(0,number("select count(*) from generation_reconciliations where task_id=? and resolved_at is not null",f.task()));
+    } finally {
+      jdbc.execute("alter table generation_reconciliations drop constraint test_interrupted_"+f.task().toString().replace("-",""));
+    }
+    assertEquals(Outcome.RELEASED,replacement.automatic(f.task()));
+    balance(f,10,0,0,"failed");
+  }
+
+  @Test void incorrectBatchAllocationBlocksSettlementEvenWhenTotalsMatch() {
+    Fixture f=pending(3,true);
+    due(f);
+    jdbc.update("update credit_allocations set points=case when grant_id=? then 2 else 1 end where transaction_id in "
+        +"(select id from credit_transactions where task_id=?)",f.grants().getFirst(),f.task());
+    var service=new GenerationReconciliationService(jdbc,mock(ObjectStorage.class));
+    assertEquals("ledger",assertThrows(Blocked.class,()->service.automatic(f.task())).kind());
+    balance(f,7,3,0,"reconciliation_required");
+    assertEquals(0,number("select count(*) from credit_transactions where task_id=? and type='release'",f.task()));
   }
 
   private Fixture fixture(int requested, int actual) {

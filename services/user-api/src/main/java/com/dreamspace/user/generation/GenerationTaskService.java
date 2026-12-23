@@ -157,9 +157,11 @@ public class GenerationTaskService {
   public TaskView require(UUID userId, UUID taskId) {
     try {
       return jdbc.queryForObject("""
-          select id,status,prompt,aspect_ratio,resolution,image_count,reserved_points,
-                 charged_points,reference_object_key,image_parameters::text image_parameters,created_at,updated_at,session_id,is_private
-          from generation_tasks where id=? and user_id=? and deleted_at is null
+          select t.id,t.status,t.prompt,t.aspect_ratio,t.resolution,t.image_count,t.reserved_points,
+                 charged_points,reference_object_key,image_parameters::text image_parameters,created_at,updated_at,session_id,is_private,
+                 r.deadline_at,(select sum(c.points) from credit_transactions c where c.task_id=t.id and c.type='release') released_points
+          from generation_tasks t left join generation_reconciliations r on r.task_id=t.id
+          where id=? and user_id=? and deleted_at is null
           """, (rs, row) -> taskView(rs), taskId, userId);
     } catch (EmptyResultDataAccessException missing) {
       throw new TaskNotFoundException();
@@ -168,9 +170,11 @@ public class GenerationTaskService {
 
   public List<TaskView> list(UUID userId) {
     return jdbc.query("""
-        select id,status,prompt,aspect_ratio,resolution,image_count,reserved_points,
-               charged_points,reference_object_key,image_parameters::text image_parameters,created_at,updated_at,session_id,is_private
-        from generation_tasks where user_id=? and deleted_at is null order by created_at desc, id desc
+        select t.id,t.status,t.prompt,t.aspect_ratio,t.resolution,t.image_count,t.reserved_points,
+               charged_points,reference_object_key,image_parameters::text image_parameters,created_at,updated_at,session_id,is_private,
+               r.deadline_at,(select sum(c.points) from credit_transactions c where c.task_id=t.id and c.type='release') released_points
+        from generation_tasks t left join generation_reconciliations r on r.task_id=t.id
+        where user_id=? and deleted_at is null order by created_at desc, id desc
         """, (rs, row) -> taskView(rs), userId);
   }
 
@@ -244,10 +248,12 @@ public class GenerationTaskService {
         parameters = json.readValue(raw, ImageParameters.class);
       }
     } catch (Exception invalid) { throw new IllegalStateException("Invalid saved generation parameters", invalid); }
+    OffsetDateTime deadline = rs.getObject("deadline_at",OffsetDateTime.class);
     return new TaskView(rs.getObject("id",UUID.class),rs.getString("status"),rs.getString("prompt"),ratio,resolution,
         rs.getInt("image_count"),rs.getLong("reserved_points"),rs.getLong("charged_points"),rs.getString("reference_object_key"),
         rs.getObject("created_at",OffsetDateTime.class).toInstant(),rs.getObject("updated_at",OffsetDateTime.class).toInstant(),
-        rs.getObject("session_id",UUID.class),rs.getBoolean("is_private"),parameters,raw != null);
+        rs.getObject("session_id",UUID.class),rs.getBoolean("is_private"),parameters,raw != null,
+        deadline == null ? null : deadline.toInstant(),rs.getLong("released_points"));
   }
 
   private String parameterJson(GptImage2Parameters.Parameters parameters) {
@@ -308,7 +314,8 @@ public class GenerationTaskService {
                          String resolution, int imageCount, long reservedPoints,
                          long chargedPoints, String referenceObjectKey,
                          Instant createdAt, Instant updatedAt, UUID sessionId, boolean privateContent,
-                         ImageParameters imageParameters, boolean hasImageParameters) {}
+                         ImageParameters imageParameters, boolean hasImageParameters,
+                         Instant reconciliationDeadline, long releasedPoints) {}
   public static class InvalidTaskException extends RuntimeException {
     public InvalidTaskException() { super("生成参数无效"); }
     public InvalidTaskException(String message) { super(message); }

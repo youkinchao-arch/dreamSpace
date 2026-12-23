@@ -164,6 +164,15 @@ body .app-shell .content-workspace .empty { height:220px; vertical-align:middle;
 
 .switch{width:38px;height:22px;padding:2px;border:0;border-radius:12px;background:#cbd5d2;display:inline-flex;align-items:center;transition:background .16s ease}.switch:disabled{opacity:.55;cursor:wait}.switch.on{background:#087d69}.switch-thumb{width:18px;height:18px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.18);transform:translateX(0);transition:transform .16s ease}.switch.on .switch-thumb{transform:translateX(16px)}
 
+body .app-shell main.page.content-workspace.content-workspace-has-detail > .task-detail-panel:has(.reconcile-card) {
+  overflow-y: auto;
+}
+.task-detail-panel:has(.reconcile-card) > .task-failure-reason {
+  flex: none;
+  background: color-mix(in srgb, #d59837 9%, var(--surface));
+  border-color: color-mix(in srgb, #d59837 35%, var(--line));
+}
+.task-detail-panel:has(.reconcile-card) > .task-failure-reason :is(strong, span) { color: var(--text); }
 .task-failure-reason {
   display: flex;
   gap: 11px;

@@ -1,6 +1,7 @@
 package com.dreamspace.worker;
 
 import com.dreamspace.shared.credits.GenerationSettlementService;
+import com.dreamspace.shared.credits.GenerationReconciliationService;
 import com.dreamspace.shared.credits.GenerationReviewPolicy;
 import com.dreamspace.shared.queue.ConsumerLease;
 import com.dreamspace.shared.queue.DurableInbox;
@@ -220,6 +221,7 @@ public class GenerationTaskConsumer {
           // second node. Put the task in an explicit reconciliation state.
           jdbc.update("update generation_tasks set status='reconciliation_required',failure_reason=coalesce(failure_reason,?),claim_token=null,claimed_at=null,updated_at=now() where id=? and status='running'",
               "上游请求或结果落库状态未知，需要核对后再结算", id);
+          GenerationReconciliationService.schedule(jdbc, id, false);
           log.error("Generation task {} requires reconciliation after stale attempt state {}", id, lifecycle);
           continue;
         }
@@ -430,6 +432,11 @@ public class GenerationTaskConsumer {
         return true;
       }
       if (failure == null) break;
+      if (failure instanceof HttpImageProvider.ResultRetrievalException retrieval
+          && "invalid_html".equals(retrieval.diagnostic())) {
+        markReconciliationRequired(taskId, claim, "上游返回网页，未收到图片，请检查图像接口地址和网关", true);
+        return true;
+      }
       if (failure instanceof InterruptedException) {
         Thread.currentThread().interrupt();
         markReconciliationRequired(taskId, claim, "Worker 中断，调用结果状态未知，需要核对上游请求");
@@ -454,7 +461,7 @@ public class GenerationTaskConsumer {
     }
     final ImageProvider.Result completedResult = result;
     try {
-      markAttemptPersisting(taskId);
+      if (!markAttemptPersisting(taskId, claim)) return true;
       // Store all files before creating review rows; storage failure cannot leave half a review task.
       for (int index = 0; index < completedResult.images().size(); index++) {
         var image = completedResult.images().get(index);
@@ -518,10 +525,17 @@ public class GenerationTaskConsumer {
   }
 
   private void markReconciliationRequired(UUID taskId, UUID claim, String reason) {
+    markReconciliationRequired(taskId, claim, reason, false);
+  }
+
+  private void markReconciliationRequired(UUID taskId, UUID claim, String reason, boolean invalidHtml) {
     tx.executeWithoutResult(ignored -> {
       int changed = jdbc.update("update generation_tasks set status='reconciliation_required',failure_reason=?,claim_token=null,claimed_at=null,updated_at=now() where id=? and claim_token=? and status='running'",
           reason, taskId, claim);
-      if (changed == 1) log.error("Generation task {} requires reconciliation: {}", taskId, reason);
+      if (changed == 1) {
+        GenerationReconciliationService.schedule(jdbc, taskId, invalidHtml);
+        log.warn("Generation task {} scheduled for reconciliation", taskId);
+      }
     });
   }
 
@@ -547,9 +561,13 @@ public class GenerationTaskConsumer {
         upstreamImageCount, lifecycle, responseReceived, taskId, attemptNo);
   }
 
-  private void markAttemptPersisting(UUID taskId) {
-    jdbc.update("update task_attempts set lifecycle_state='assets_persisting',persistence_error=null where task_id=? and attempt_no=(select max(attempt_no) from task_attempts where task_id=?)",
-        taskId, taskId);
+  private boolean markAttemptPersisting(UUID taskId, UUID claim) {
+    // A delayed response must never publish a result for a task already fenced or settled.
+    return jdbc.update("""
+        update task_attempts set lifecycle_state='assets_persisting',persistence_error=null
+        where task_id=? and attempt_no=(select max(attempt_no) from task_attempts where task_id=?)
+          and exists(select 1 from generation_tasks where id=? and status='running' and claim_token=?)
+        """, taskId, taskId, taskId, claim) == 1;
   }
 
   private void markAttemptPersistenceFailure(UUID taskId, String error) {
@@ -626,6 +644,8 @@ public class GenerationTaskConsumer {
 
   private static String failoverReason(Exception failure, boolean backupAvailable) {
     if (failure == null) return "本次调用成功，无需切备";
+    if (failure instanceof HttpImageProvider.ResultRetrievalException retrieval)
+      return "invalid_html".equals(retrieval.diagnostic()) ? "上游返回网页，核对后释放，不自动切备" : "取回结果异常，进入核对，不自动切备";
     if (failure instanceof IOException) return "网络异常导致调用结果未知，进入核对，不自动切备";
     if (!canFailOver(failure)) return "内部处理错误，不自动切备";
     return backupAvailable ? "符合自动切备条件，已尝试后续备用节点" : "符合自动切备条件，但没有可用的后续备用节点";

@@ -26,6 +26,7 @@ done
 | 上传失败或返回 413 | 请求体上限、文件格式、像素、剩余空间和入口限制 | 调整已批准的代理限制或使用合规文件，不绕过服务端校验 |
 | 队列持续积压 | 未发布 Outbox、消费组、待确认消息、Worker 容量及模型状态 | 对比数据库中的任务状态和最近尝试，禁止清队列或批量 ACK |
 | 任务停在运行中 | 检查领取时间、调用尝试、存储对象和平台限制 | 给自动恢复留出时间。已发出但结果不明的请求进入核对，禁止直接重发 |
+| 点数仍在预占 | 在「内容与生成」核对任务详情、截止时间、尝试、资产和流水 | 先排除存储与账务异常，按[核对步骤](../guide/admin.md#处理预占中的任务)处理。不要直接改余额、删流水或重发生成请求 |
 | 作品打不开 | 审核、归属、隐私、引用、清理标记、存储区域和权限 | 先区分正常权限拒绝与存储故障。不得把桶改成公开读取 |
 | 支付返回但点数未到账 | 原始订单、网关事件、回调和发放流水 | 暂停重复下单和手工补点，记录唯一订单号交由授权人员核对 |
 | 管理入口中断 | 管理机、网络策略、管理进程与共享依赖 | 在原机恢复或隔离原机后切换到受控备用主机，避免双活 |
@@ -41,6 +42,23 @@ SELECT count(*) AS waiting, min(occurred_at) AS oldest
 FROM outbox_events WHERE published_at IS NULL;
 SELECT consumer_name, count(*) AS incomplete
 FROM inbox_events WHERE processed_at IS NULL GROUP BY consumer_name;
+```
+
+以下查询适用于 V50 及以上。历史任务不会自动释放。逾期任务持续增长时，检查 Worker 心跳、对象存储权限、连接和处理日志。存储故障时先恢复读取，再查看系统复查结果。若账务异常，逐笔核对原预占、FIFO 分摊和冻结总额，保留差异证据。
+
+```sql
+SELECT CASE
+         WHEN r.task_id IS NULL THEN 'legacy'
+         WHEN r.issue IS NOT NULL THEN r.issue
+         WHEN r.deadline_at <= now() THEN 'overdue'
+         ELSE 'waiting'
+       END AS kind,
+       count(*) AS tasks, sum(t.reserved_points) AS on_hold,
+       min(r.deadline_at) AS first_deadline
+FROM generation_tasks t
+LEFT JOIN generation_reconciliations r ON r.task_id = t.id
+WHERE t.status = 'reconciliation_required'
+GROUP BY 1;
 ```
 
 及时告警的信号包括连续健康失败、未发布事件最老时间持续增长、待核对任务新增、对象写入错误、主备节点同时不可用、连接池耗尽及备份超过约定窗口。用实际压测设定阈值，指定响应人和升级联系人。

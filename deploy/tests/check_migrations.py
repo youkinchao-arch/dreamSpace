@@ -36,6 +36,7 @@ def test(release, helper):
     with tempfile.TemporaryDirectory() as folder:
         work = Path(folder)
         shutil.copytree(release / "database/migrations", work / "database/migrations")
+        expected = len(list((work / "database/migrations").glob("V*__*.sql")))
         def inventory():
             subprocess.run([sys.executable, ROOT / "scripts/create-migration-manifest.py", "--root", work],
                            stdout=subprocess.DEVNULL, check=True)
@@ -72,7 +73,7 @@ def test(release, helper):
         first, second = check("init", start=True), check("init", start=True)
         results = [p.communicate(timeout=120)[0] for p in (first, second)]
         assert not first.returncode and not second.returncode, results
-        assert sql(db, "SELECT count(*) FROM dreamspace_schema_history") == "46"
+        assert sql(db, "SELECT count(*) FROM dreamspace_schema_history") == str(expected)
         assert sum("ADMIN_LOGIN_CHECK_REQUIRED" in output for output in results) == 1
         assert sum("ADMIN_BOOTSTRAP_EXISTING" in output for output in results) == 1
         assert all(admin_credentials["ADMIN_PASSWORD"] not in output for output in results)
@@ -118,10 +119,10 @@ def test(release, helper):
         inventory()
         check("verify", fail=True)
         check("bootstrap", fail=True)
-        assert sql(db, "SELECT count(*) FROM dreamspace_schema_history") == "46"
+        assert sql(db, "SELECT count(*) FROM dreamspace_schema_history") == str(expected)
         check("upgrade", {"DS_ROLE": "worker"}, fail=True)
         check("upgrade")
-        assert sql(db, "SELECT count(*) FROM dreamspace_schema_history") == "47"
+        assert sql(db, "SELECT count(*) FROM dreamspace_schema_history") == str(expected + 1)
         extra.unlink()
         inventory()
         check("verify", fail=True)
@@ -158,7 +159,7 @@ def test(release, helper):
         assert "ADMIN_BOOTSTRAP_EXISTING" in check("bootstrap", target)
         assert sql(empty, "SELECT count(*) FROM admin_users") == "1"
         assert sql(empty, audit).split("|")[2:] == ["SUPER_ADMIN"]
-        assert sql(empty, "SELECT count(*) FROM dreamspace_schema_history") == "46"
+        assert sql(empty, "SELECT count(*) FROM dreamspace_schema_history") == str(expected)
         print("PASS migration rollback, serialized account bootstrap, manual RBAC preservation, admin transaction recovery, key/role guard, drift, upgrade, downgrade refusal and unmanaged DB")
 
 

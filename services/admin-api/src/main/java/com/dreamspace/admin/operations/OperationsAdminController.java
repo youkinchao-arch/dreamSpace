@@ -334,11 +334,13 @@ public class OperationsAdminController {
         select count(*) from task_attempts a join generation_tasks t on t.id=a.task_id
         where t.updated_at>=? and t.status in ('succeeded','partially_succeeded','failed','rejected','cancelled')
           and a.lifecycle_state not in ('failed','assets_persisted')
+          and not exists(select 1 from generation_reconciliations r where r.task_id=t.id and r.resolved_at is not null)
         """,recentSince));
     result.put("historicalNonFinalAttempts",count("""
         select count(*) from task_attempts a join generation_tasks t on t.id=a.task_id
         where t.status in ('succeeded','partially_succeeded','failed','rejected','cancelled')
           and a.lifecycle_state not in ('failed','assets_persisted')
+          and not exists(select 1 from generation_reconciliations r where r.task_id=t.id and r.resolved_at is not null)
         """));
     long recentMismatch=longValue(result.get("upstreamOverResults24h"))
         +longValue(result.get("terminalAssetCountMismatch24h"))
@@ -500,7 +502,7 @@ public class OperationsAdminController {
     List<AlertCandidate> out=new ArrayList<>();
     Map<?,?> queue=asMap(snapshot.get("queue"));
     addCountAlert(out,"queue.stale_running","stale_running","critical","发现长期未更新的处理中任务","有"+longValue(queue.get("staleRunning"))+"笔 running 任务超过租约时间未更新。",queue.get("staleRunning"),"staleRunning");
-    addCountAlert(out,"queue.reconciliation_required","reconciliation_required","critical","存在待核对任务","有"+longValue(queue.get("reconciliationRequired"))+"笔任务需要人工核对，系统未自动重试或释放点数。",queue.get("reconciliationRequired"),"reconciliationRequired");
+    addCountAlert(out,"queue.reconciliation_required","reconciliation_required","critical","存在待核对任务","有"+longValue(queue.get("reconciliationRequired"))+"笔任务正在核对，逾期或历史任务请在内容与生成中查看原因。",queue.get("reconciliationRequired"),"reconciliationRequired");
     Map<?,?> outbox=asMap(snapshot.get("outbox"));
     addCountAlert(out,"outbox.failed","outbox_failed","critical","Outbox 投递失败","有"+longValue(outbox.get("failed"))+"笔 Outbox 事件投递失败。",outbox.get("failed"),"failed");
     addCountAlert(out,"outbox.pending","outbox_pending","warning","Outbox 仍有待发布事件","有"+longValue(outbox.get("unpublished"))+"笔 Outbox 事件尚未发布。",outbox.get("unpublished"),"unpublished");

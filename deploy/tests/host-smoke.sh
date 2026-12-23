@@ -47,7 +47,7 @@ sudo test ! -e /etc/dreamspace/initial-admin.pending
 sudo ./install.sh
 sudo ./install.sh status
 check_host() {
-  test "$(psql -XAtc 'select count(*) from dreamspace_schema_history')" = 46
+  test "$(psql -XAtc 'select count(*) from dreamspace_schema_history')" -eq "$(find database/migrations -type f -name 'V*__*.sql' | wc -l)"
   test "$(psql -XAtc 'select count(*) from generation_tasks')" = 0
   test "$(psql -XAtc 'select count(*) from credit_transactions')" = 0
   for name in admin-api user-api generation-worker gateway; do
