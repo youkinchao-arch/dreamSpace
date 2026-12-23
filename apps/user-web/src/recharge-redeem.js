@@ -91,12 +91,14 @@ export function mountRechargeRedeem({ session, login, loadPlans, refreshBalance,
         body: JSON.stringify({ code })
       });
       const result = await response.json().catch(() => null);
-      if (!response.ok) throw apiError(result, 'errors.invalidRedemption');
+      if (!response.ok) throw apiError(result, 'errors.invalidRedemption', {
+        status: response.status, uncertain: 'errors.redemptionUncertain'
+      });
       if (session().authToken !== token || signal.aborted) return;
       await refreshBalance();
       if (isCurrent()) message('success', () => t('payment.redeemedPoints', { p0: formatNumber(result?.points) }));
     } catch (error) {
-      if (isCurrent()) message('error', () => error instanceof Error ? errorText(error) : t('errors.redemptionFailed'));
+      if (isCurrent()) message('error', () => errorText(error, 'errors.redemptionUncertain'));
     } finally {
       if (pending.get(code) === token) pending.delete(code);
       if (isCurrent()) input.readOnly = false;

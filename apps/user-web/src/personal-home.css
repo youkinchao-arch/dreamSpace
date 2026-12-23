@@ -140,25 +140,57 @@ body.profile-dialog-open { overflow: hidden; }
 .credit-history-note { font-size: 12px; margin: 0 0 16px; }
 .credit-history-filters { min-width: 0; margin: 0 0 14px; }
 .credit-history-filters .date-range-picker-host { width: min(100%, 560px); }
-.credit-history-table-wrap { max-width: 100%; overflow-x: auto; overscroll-behavior-inline: contain; }
+.credit-history-table-wrap { container: ledger / inline-size; min-width: 0; max-width: 100%; overflow-x: auto; overscroll-behavior-inline: contain; }
 .credit-history-table-wrap:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
-.credit-history-dialog table { table-layout: fixed; width: 100%; border-collapse: collapse; font-size: 12px; }
-.credit-history-table { min-width: 900px; }
-.credit-history-dialog th, .credit-history-dialog td { padding: 10px 8px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
-.credit-history-table th:nth-child(1) { width: 19%; }
-.credit-history-table th:nth-child(2) { width: 13%; }
-.credit-history-table th:nth-child(3) { width: 8%; }
-.credit-history-table th:nth-child(4) { width: 10%; }
-.credit-history-table th:nth-child(5) { width: 20%; }
-.credit-history-table th:nth-child(6) { width: 30%; }
-.credit-history-dialog td:nth-child(3) { font-variant-numeric: tabular-nums; }
-.credit-history-prompt { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.credit-history-table { table-layout: fixed; width: 100%; border-collapse: collapse; line-height: 1.5; }
+.credit-history-table :is(th, td) { padding: 12px 10px; text-align: left; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.credit-history-dialog .credit-history-table :is(th, td) { padding: 10px 8px; font-size: 12px; }
+.credit-history-table th { white-space: nowrap; }
+.credit-history-table th:nth-child(1) { width: 28%; }
+.credit-history-table th:nth-child(2) { width: 25%; }
+.credit-history-table th:nth-child(3) { width: 14%; }
+.credit-history-table th:nth-child(4) { width: 15%; }
+.credit-history-table th:nth-child(5) { width: 18%; }
+.credit-history-table :is(th, td):nth-child(n+3) { text-align: right; }
+.credit-history-row td:is(:first-child, :nth-child(3)) { font-variant-numeric: tabular-nums; }
+.credit-history-row .credit-unit { display: none; }
 .credit-history-empty { text-align: center !important; padding: 24px 8px !important; }
+/* The page and dialog can be very different widths on the same screen. */
+@container ledger (max-width: 650px) {
+  .credit-history-table, .credit-history-table tbody { display: block; }
+  .credit-history-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .credit-history-row {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-areas: "kind kind points" "time images size";
+    gap: 5px 12px; align-items: baseline; padding: 14px 0; border-bottom: 1px solid var(--border);
+  }
+  .credit-history-row:first-child { padding-top: 0; }
+  .credit-history-row:last-child { padding-bottom: 0; border-bottom: 0; }
+  .credit-history-table .credit-history-row td { min-width: 0; border: 0; padding: 0; }
+  .credit-history-row td:nth-child(1) { grid-area: time; }
+  .credit-history-row td:nth-child(2) { grid-area: kind; }
+  .credit-history-row td:nth-child(3) { grid-area: points; }
+  .credit-history-row td:nth-child(4) { grid-area: images; }
+  .credit-history-row td:nth-child(5) { grid-area: size; }
+  .credit-history-row .credit-unit { display: inline; font-weight: 400; font-size: 12px; margin-left: 4px; }
+  .credit-history-row td:is(:nth-child(2), :nth-child(3)) { font-weight: 600; }
+  .credit-history-row td:is(:first-child, :nth-child(n+4)) { color: var(--muted); font-size: 12px; }
+  .credit-history-row:not(.has-images) td:nth-child(n+4) { display: none; }
+  .credit-history-row:not(.has-images) td:first-child { grid-column: 1 / -1; }
+}
+@container ledger (max-width: 320px) {
+  .credit-history-row.has-images {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "kind kind points" "images size size" "time time time";
+  }
+  .credit-history-table .credit-history-row td:nth-child(5) { text-align: left; }
+}
 .credit-history-pagination { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 16px; font-size: 12px; }
 .credit-history-pagination > span { color: var(--muted); font-variant-numeric: tabular-nums; }
 .credit-history-pagination > button:disabled { opacity: .45; cursor: not-allowed; }
 @media (max-width: 767px) {
   .credit-history-dialog .legal-content { padding: 16px 12px; }
-  .credit-history-dialog th, .credit-history-dialog td { padding: 9px 5px; font-size: 11px; }
   .credit-history-filters .date-range-picker-host { width: 100%; }
+  .credit-history-pagination { gap: 6px; text-align: center; }
+  .credit-history-pagination .action-btn { padding-inline: 8px; flex: none; }
 }

@@ -1,4 +1,4 @@
-import { numberParam, dateHtml, numberHtml, errorText, errorHtml, ledgerDescription, t, h, attrMessage, bindText, bindAttr, getLocale, setLocale, onLocaleChange, formatDate, formatNumber, displayValue, apiError, apiMessage, UiError } from './i18n.js';
+import { numberParam, dateHtml, numberHtml, errorText, errorHtml, t, h, attrMessage, bindText, bindAttr, getLocale, setLocale, onLocaleChange, formatDate, formatNumber, displayValue, apiError, apiMessage, UiError } from './i18n.js';
 import { creationPreviewLayout } from './personal-home.js';
 
 const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';

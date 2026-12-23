@@ -1,4 +1,4 @@
-import { t, apiError, errorText } from './i18n.js';
+import { t, apiError, bindText, errorText } from './i18n.js';
 
 export function referenceUploadHint({ loaded, failed, generation, reference, submitting, busy }) {
   if (submitting) return 'generation.submitting';
@@ -51,7 +51,7 @@ export function createReferenceUpload({ session, canUpload, unavailableHint, ref
     progress.classList.remove('hidden');
     function showProgress(value) {
       progress.value = value;
-      message.textContent = t('generation.refUploadProgress', { p0: value });
+      bindText(message, () => t('generation.refUploadProgress', { p0: value }));
     }
     function fail(error) {
       if (!current()) return;
@@ -59,7 +59,7 @@ export function createReferenceUpload({ session, canUpload, unavailableHint, ref
       progress.classList.add('hidden');
       cancel.classList.add('hidden');
       retry.classList.remove('hidden');
-      message.textContent = errorText(error, 'generation.refUploadFailed');
+      bindText(message, () => errorText(error, 'generation.refUploadFailed'));
       refresh();
     }
     showProgress(0);

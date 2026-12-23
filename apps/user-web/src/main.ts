@@ -2,7 +2,7 @@ import { createApp } from 'vue';
 import {
   createIcons,
   ArrowLeft, ArrowUpRight, BadgeCheck, Bell, Bookmark, CalendarDays, Camera, ChevronDown,
-  ChevronRight, ChevronUp, CircleCheck, CircleUserRound, CircleX, CloudSun, Copy, Download,
+  ChevronRight, ChevronUp, CircleCheck, CircleUserRound, CircleX, CloudSun, Copy, Download, Info,
   FileText, Globe, Heart, House, ImagePlus, Images, LoaderCircle, LockKeyhole, LogIn, LogOut,
   MessagesSquare, Pencil, ReceiptText, RefreshCw, ScrollText, Search, Settings, Shield,
   Sparkles, SquarePen, SunMoon, TicketCheck, Trash2, UserMinus, UserPlus, UserRound,
@@ -16,7 +16,7 @@ import './public-author.css';
 // The existing templates and dynamically inserted controls use the same browser API.
 const icons = {
   ArrowLeft, ArrowUpRight, BadgeCheck, Bell, Bookmark, CalendarDays, Camera, ChevronDown,
-  ChevronRight, ChevronUp, CircleCheck, CircleUserRound, CircleX, CloudSun, Copy, Download,
+  ChevronRight, ChevronUp, CircleCheck, CircleUserRound, CircleX, CloudSun, Copy, Download, Info,
   FileText, Globe, Heart, House, ImagePlus, Images, LoaderCircle, LockKeyhole, LogIn, LogOut,
   MessagesSquare, Pencil, ReceiptText, RefreshCw, ScrollText, Search, Settings, Shield,
   Sparkles, SquarePen, SunMoon, TicketCheck, Trash2, UserMinus, UserPlus, UserRound,

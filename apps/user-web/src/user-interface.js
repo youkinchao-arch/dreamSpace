@@ -1,10 +1,10 @@
 import { draftFromWork, workSettings, fileDescription, imageMime, imageExtension, downloadWork } from './work-image.js';
-import { numberParam, dateHtml, numberHtml, errorText, errorHtml, ledgerDescription, t, h, attrMessage, bindText, bindAttr, getLocale, setLocale, onLocaleChange, refreshMessages, formatDate, formatNumber, displayValue, apiError, apiMessage, UiError } from './i18n.js';
+import { numberParam, dateHtml, numberHtml, errorText, errorHtml, t, h, attrMessage, bindText, bindAttr, getLocale, setLocale, onLocaleChange, refreshMessages, formatDate, formatNumber, displayValue, apiError, apiMessage, UiError } from './i18n.js';
 import { createPaymentUi, paymentReturnOrder, paypalReturnContext } from './payment-ui.js';
 import { mountRechargeRedeem } from './recharge-redeem.js';
 import { mountPersonalHome } from './personal-home.js';
 import { mountPublicAuthor, publicInspiration, authorRouteId, isOwnAuthor, escapePublicText, pixelDimensions } from './public-author.js';
-import { creditHistoryDateRange, creditHistorySize } from './credit-history.js';
+import { creditHistoryDateRange, creditHistoryTable, creditHistoryRows, creditHistoryNotice } from './credit-history.js';
 import { mountDateRangePicker } from '../../../packages/ui/date-range-picker.js';
 import { IMAGE_RATIOS, IMAGE_RESOLUTIONS, IMAGE_COUNTS, IMAGE_QUALITIES, IMAGE_FORMATS,
   newGenerationDraft, draftFromTask, normalizedSettings, priceTier, estimatedPoints } from './generation-parameters.js';
@@ -551,9 +551,24 @@ const demoArtworks = [
       loadPlans: paymentUi.loadModal, refreshBalance: validateStoredSession, signal: lifecycle.signal
     });
     function resetRedeemPage(){ const form=document.getElementById('redeemPageForm'); form.reset(); document.getElementById('redeemPageError').textContent=''; document.getElementById('redeemPageSuccess').classList.add('hidden'); }
-    async function submitRedeemPage(event){ event.preventDefault(); const input=document.getElementById('redeemPageCode'),error=document.getElementById('redeemPageError'),button=document.getElementById('redeemPageSubmit'); const code=input.value.trim(); if(!code){bindText(error,()=>t("errors.codeRequired"));input.focus();return;} button.disabled=true; bindText(error, () => t("payment.redeeming")); try { const response=await fetch('/api/user/entitlements/redeem',{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${state.authToken}`},body:JSON.stringify({code})}); const result=await response.json().catch(()=>null); if(!response.ok)throw apiError(result, response.status===401?'errors.sessionExpiredPeriod':'errors.invalidRedemption'); await validateStoredSession(); error.textContent=''; bindText(document.getElementById('redeemPageSuccessCopy'), () => t("payment.redeemedPoints", {p0: Number(result?.points||0).toLocaleString(getLocale())})); document.getElementById('redeemPageSuccess').classList.remove('hidden'); } catch(e){bindText(error, () => e instanceof Error?errorText(e):t("errors.redemptionFailed"));} finally{button.disabled=false;} }
+    async function submitRedeemPage(event){ event.preventDefault(); const input=document.getElementById('redeemPageCode'),error=document.getElementById('redeemPageError'),button=document.getElementById('redeemPageSubmit'); const code=input.value.trim(); if(!code){bindText(error,()=>t("errors.codeRequired"));input.focus();return;} button.disabled=true; bindText(error, () => t("payment.redeeming")); try { const response=await fetch('/api/user/entitlements/redeem',{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${state.authToken}`},body:JSON.stringify({code})}); const result=await response.json().catch(()=>null); if(!response.ok)throw apiError(result, 'errors.invalidRedemption', {status: response.status, uncertain: 'errors.redemptionUncertain'}); await validateStoredSession(); error.textContent=''; bindText(document.getElementById('redeemPageSuccessCopy'), () => t("payment.redeemedPoints", {p0: Number(result?.points||0).toLocaleString(getLocale())})); document.getElementById('redeemPageSuccess').classList.remove('hidden'); } catch(e){bindText(error, () => errorText(e, 'errors.redemptionUncertain'));} finally{button.disabled=false;} }
     async function loadBillingPage(){paymentUi.cancelBilling();document.querySelectorAll('[data-billing-tab]').forEach(button=>{const active=button.dataset.billingTab==='credits';button.classList.toggle('active',active);button.setAttribute('aria-selected',String(active));});await loadCreditBillingPage();}
-    async function loadCreditBillingPage(){ const content=document.getElementById('billingPageContent'); content.innerHTML=`<p>${h("billing.loading")}</p>`; try { const response=await fetch('/api/user/credits/history/page?limit=30',{headers:{Authorization:`Bearer ${state.authToken}`},cache:'no-store'}); if(!response.ok)throw new UiError("errors.billingLoad"); const page=await response.json(); if(!document.querySelector('[data-billing-tab=credits]')?.classList.contains('active'))return; const labels={recharge:'billing.recharge',adjustment:'billing.adjustment',reserve:'billing.reserve',charge:'billing.charge',release:'billing.release',refund:'billing.refund',refund_hold:'billing.refundHold',refund_release:'billing.refundRelease',payment_refund:'billing.paymentRefund'}; content.innerHTML=`<div class="billing-table-wrap"><table class="credit-history-table"><thead><tr><th>${h("common.time")}</th><th>${h("common.type")}</th><th>${h("credits.unit")}</th><th>${h("billing.images")}</th><th>${h("billing.size")}</th><th>${h("billing.description")}</th></tr></thead><tbody>${page.items.length?page.items.map(item=>`<tr><td>${dateHtml(item.created_at)}</td><td>${labels[item.type]?h(labels[item.type]):escapePublicText(item.type)}</td><td>${['charge','reserve','refund_hold'].includes(item.type)?'−':['recharge','release','refund_release'].includes(item.type)?'+':''}${item.points}</td><td>${item.image_count?h("generation.imagesCount", {p0: item.image_count}):'—'}</td><td>${creditHistorySize(item)}</td><td class="credit-history-prompt">${ledgerDescription(item)}</td></tr>`).join(''):`<tr><td colspan="6" class="credit-history-empty">${h("billing.empty")}</td></tr>`}</tbody></table></div>`; } catch(error){content.innerHTML=`<p class="form-error">${errorHtml(error,"errors.billingRetry")}</p>`;} }
+    async function loadCreditBillingPage() {
+      const content = document.getElementById('billingPageContent');
+      const token = state.authToken;
+      const current = () => token === state.authToken && document.querySelector('[data-billing-tab=credits]')?.classList.contains('active');
+      content.innerHTML = `<p role="status">${h("billing.loading")}</p>`;
+      try {
+        const response = await fetch('/api/user/credits/history/page?limit=30', {
+          headers: { Authorization: `Bearer ${token}` }, cache: 'no-store'
+        });
+        if (!response.ok) throw new UiError(response.status === 401 ? 'errors.sessionExpired' : 'errors.billingRetry');
+        const page = await response.json();
+        if (current()) content.innerHTML = creditHistoryTable(creditHistoryRows(page.items, 'billing.empty'));
+      } catch (error) {
+        if (current()) content.innerHTML = `<p class="form-error" role="alert">${errorHtml(error, 'errors.billingRetry')}</p>`;
+      }
+    }
 
     async function openAuthorPage(authorId, options = {}) {
       if (state.authToken && !state.userId) await sessionIdentityReady;
@@ -1446,32 +1461,42 @@ const demoArtworks = [
         promptNode.removeAttribute('title');
         bindText(paramsNode, () => taskPromptMeta(task) + (task.privateContent ? (t("generation.privateSuffixTrimmed")) : ''));
         updateTaskPromptLayout(promptNode);
-        const english = document.documentElement.lang === 'en';
         const status = article.querySelector('.status-line');
-        const statusText = {
-          queued: t("generation.queued"),
-          running: t("generation.running"),
-          reviewing: t("generation.reviewing"),
-          succeeded: t("generation.completedCredits", {p0: task.chargedPoints}),
-          partially_succeeded: t("generation.partialCredits", {p0: task.chargedPoints}),
-          failed: t("generation.failedReleased"),
-          rejected: t("generation.rejectedReleased"),
-          cancelled: t("generation.cancelledReleased")
+        const statusKeys = {
+          queued: 'generation.queued',
+          running: 'generation.running',
+          reviewing: 'generation.reviewing',
+          succeeded: 'generation.completedCredits',
+          partially_succeeded: 'generation.partialCredits',
+          failed: 'generation.failedReleased',
+          rejected: 'generation.rejectedReleased',
+          cancelled: 'generation.cancelledReleased',
+          reconciliation_required: 'generation.awaitingResult'
         };
-        const terminal = task.status.includes('succeeded') || ['failed', 'rejected', 'cancelled'].includes(task.status);
-        // The provider does not report real per-image progress. Keep this an
-        // explicitly conservative activity indicator rather than implying the
-        // image payload is almost ready while signed URLs are still downloading.
-        const percent = terminal ? (task.status.includes('succeeded') ? 100 : 0) : Math.min(75, Math.max(8, Math.floor((Date.now() - new Date(task.createdAt).getTime()) / 12000)));
-        status.innerHTML = `<i data-lucide="${['queued', 'running', 'reviewing'].includes(task.status) ? 'loader-circle' : task.status.includes('succeeded') ? 'circle-check' : 'circle-x'}" aria-hidden="true"></i>${statusText[task.status] || task.status}`;
-        const processing = ['queued', 'running', 'reviewing'].includes(task.status);
+        const stateKey = typeof task.status === 'string' && Object.hasOwn(statusKeys, task.status) ? task.status : 'unknown';
+        const processing = ['queued', 'running', 'reviewing'].includes(stateKey);
+        const succeeded = ['succeeded', 'partially_succeeded'].includes(stateKey);
+        const failed = ['failed', 'rejected', 'cancelled'].includes(stateKey);
+        const uncertain = !processing && !succeeded && !failed;
+        const icon = processing ? 'loader-circle' : succeeded ? 'circle-check' : failed ? 'circle-x' : 'info';
+        const params = succeeded ? { p0: task.chargedPoints } : {};
+        status.innerHTML = `<i data-lucide="${icon}" aria-hidden="true"></i>${h(statusKeys[stateKey] || 'generation.statusUnknown', params)}`;
+        status.classList.toggle('processing', processing);
+        status.classList.toggle('error', failed);
+        status.classList.toggle('uncertain', uncertain);
+        article.dataset.status = stateKey;
+        article.dataset.operation = processing ? '生成中' : succeeded ? '已完成' : '失败';
         article.querySelector('.task-actions')?.remove();
-        if (terminal) {
-          article.querySelectorAll('.progress-bar,.progress-meta,.progress-percent').forEach(node => node.remove());
+        if (!processing) {
+          article.querySelectorAll('.progress-bar,.progress-meta,.progress-percent,.generation-placeholders').forEach(node => node.remove());
+        }
+        // An unconfirmed result must not imply a refund, a completed task or a safe retry.
+        if (uncertain) return false;
+        if (!processing) {
           const actions = document.createElement('div');
           actions.className = 'task-actions';
           actions.innerHTML = `<button type="button" data-task-action="edit"><i data-lucide="square-pen" aria-hidden="true"></i><span>${h("generation.editAgain")}</span></button><button type="button" data-task-action="retry"><i data-lucide="refresh-cw" aria-hidden="true"></i><span>${h("generation.retry")}</span></button><button type="button" data-task-action="delete"><i data-lucide="trash-2" aria-hidden="true"></i><span>${h("common.delete")}</span></button>`;
-          if (task.status.includes('succeeded')) {
+          if (succeeded) {
             const privacy = document.createElement('button');
             privacy.type = 'button'; privacy.dataset.taskAction = 'privacy';
             privacy.setAttribute('aria-pressed', String(Boolean(task.privateContent)));
@@ -1484,24 +1509,21 @@ const demoArtworks = [
           }
           article.append(actions);
           if (window.lucide) lucide.createIcons({ attrs: { width: 16, height: 16, 'stroke-width': 1.8 } });
-        }
-        status.classList.toggle('processing', processing);
-        status.classList.toggle('error', !processing && !task.status.includes('succeeded'));
-        article.dataset.status = task.status;
-        const progress = article.querySelector('.progress-bar');
-        if (progress) progress.dataset.state = processing ? 'processing' : task.status.includes('succeeded') ? 'success' : 'failed';
-        const percentNode = article.querySelector('.progress-percent');
-        if (percentNode) percentNode.textContent = `${percent}%`;
-        let placeholders = article.querySelector('.generation-placeholders');
-        if (processing) {
+        } else {
+          // The provider does not report per-image progress. Cap the activity indicator while waiting.
+          const percent = Math.min(75, Math.max(8, Math.floor((Date.now() - new Date(task.createdAt).getTime()) / 12000)));
+          const progress = article.querySelector('.progress-bar');
+          if (progress) progress.dataset.state = 'processing';
+          const percentNode = article.querySelector('.progress-percent');
+          if (percentNode) percentNode.textContent = `${percent}%`;
+          let placeholders = article.querySelector('.generation-placeholders');
           if (!placeholders) { placeholders = document.createElement('div'); placeholders.className = 'generation-placeholders'; article.append(placeholders); }
           const count = Math.max(1, Number(task.imageCount || 1));
           placeholders.className = 'generation-placeholders';
           placeholders.style.setProperty('--task-ratio', cssAspectRatio(task.aspectRatio));
           applyResultPreviewLayout(placeholders, task.aspectRatio);
           placeholders.innerHTML = Array.from({ length: count }, (_, index) => `<div class="generation-placeholder" style="--delay:${index * 120}ms"><span>${percent}%</span></div>`).join('');
-        } else placeholders?.remove();
-        article.dataset.operation = processing ? '生成中' : task.status.includes('succeeded') ? '已完成' : '失败';
+        }
         return processing;
     }
 
@@ -1677,8 +1699,10 @@ const demoArtworks = [
         const result = await response.json();
         if (token !== state.authToken || !sessionTimelines.has(generationSessionId)) return;
         if (!response.ok) {
-          if (result.code === 'PRICING_CHANGED') await loadGenerationOptions();
-          throw apiError(result, "errors.taskCreate");
+          if (result?.code === 'PRICING_CHANGED') await loadGenerationOptions();
+          throw apiError(result, 'errors.taskCreate', {
+            status: response.status, uncertain: 'errors.submissionUncertain'
+          });
         }
         article.dataset.taskId = result.id;
         // The user may switch conversations while the POST is in flight.
@@ -1703,12 +1727,14 @@ const demoArtworks = [
         if (state.currentSessionId !== generationSessionId) host.innerHTML = sessionTimelines.get(generationSessionId) || '';
         const target = host.querySelector(`[data-task-id="${localTaskId}"]`) || article;
         target.dataset.operation = '失败';
-        target.querySelector('.status-line').className = 'status-line error';
-        bindText(target.querySelector('.status-line'), () => error instanceof Error ? errorText(error) : (t("errors.taskCreate")));
+        const line = target.querySelector('.status-line');
+        const uncertain = !(error instanceof UiError) || error.messageKey === 'errors.submissionUncertain';
+        line.className = uncertain ? 'status-line uncertain' : 'status-line error';
+        line.innerHTML = `<i data-lucide="${uncertain ? 'info' : 'circle-x'}" aria-hidden="true"></i>${errorHtml(error, 'errors.submissionUncertain')}`;
         target.querySelector('.progress-bar')?.remove();
         sessionTimelines.set(generationSessionId, host.innerHTML);
         persistSessions();
-        showToast(() => error instanceof Error ? errorText(error) : t("errors.taskCreate"));
+        showToast(() => errorText(error, 'errors.submissionUncertain'));
         if (window.lucide) lucide.createIcons();
       } finally {
         submitting = false;
@@ -1979,7 +2005,7 @@ const demoArtworks = [
     let creditHistoryLoading = false, creditHistoryVersion = 0;
     let creditHistoryAppliedRange = creditHistoryDateRange('today');
     const creditHistoryContent = document.getElementById('creditHistoryContent');
-    const creditHistoryMarkup = `<p class="credit-history-note">${h("billing.note")}</p><div class="credit-history-filters"><div id="creditHistoryDateFilter"></div></div><p class="form-error hidden" id="creditHistoryDateError" role="alert"></p><div class="credit-history-table-wrap" tabindex="0" role="region" ${attrMessage("billing.tableLabel", "aria-label", {})}><table class="credit-history-table"><thead><tr><th>${h("common.time")}</th><th>${h("common.type")}</th><th>${h("credits.unit")}</th><th>${h("billing.images")}</th><th>${h("billing.size")}</th><th>${h("billing.description")}</th></tr></thead><tbody></tbody></table></div><div class="credit-history-pagination"><button class="action-btn" type="button" data-history-prev disabled>${h("common.previousPage")}</button><span data-history-page aria-live="polite">${h("billing.firstPage")}</span><button class="action-btn" type="button" data-history-next disabled>${h("common.nextPage")}</button></div><p class="form-error hidden" data-history-error role="status" aria-live="polite"><span data-history-error-copy></span><button class="action-btn" type="button" data-history-retry>${h("common.retry")}</button></p>`;
+    const creditHistoryMarkup = () => `<p class="credit-history-note">${h("billing.note")}</p><div class="credit-history-filters"><div id="creditHistoryDateFilter"></div></div><p class="form-error hidden" id="creditHistoryDateError" role="alert"></p>${creditHistoryTable()}<div class="credit-history-pagination"><button class="action-btn" type="button" data-history-prev disabled>${h("common.previousPage")}</button><span data-history-page aria-live="polite">${h("billing.firstPage")}</span><button class="action-btn" type="button" data-history-next disabled>${h("common.nextPage")}</button></div><p class="form-error hidden" data-history-error role="status" aria-live="polite"><span data-history-error-copy></span><button class="action-btn" type="button" data-history-retry>${h("common.retry")}</button></p>`;
     let creditHistoryDatePicker, creditHistoryLocaleOff;
     const mountCreditHistoryDatePicker = () => {
       const host = creditHistoryContent.querySelector('#creditHistoryDateFilter');
@@ -2005,7 +2031,6 @@ const demoArtworks = [
       creditHistoryLocaleOff?.();
       creditHistoryLocaleOff = onLocaleChange(locale => creditHistoryDatePicker?.setLocale(locale.startsWith('en') ? 'en' : 'zh'), lifecycle.signal);
     };
-    const creditHistoryEscape = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     const loadCreditHistory = async () => {
       if (creditHistoryLoading) return;
       const version = creditHistoryVersion, token = state.authToken;
@@ -2017,7 +2042,7 @@ const demoArtworks = [
       if (nextButton) nextButton.disabled = true;
       if (requestError) requestError.classList.add('hidden');
       if (!body) bindText(creditHistoryContent, () => t("common.loading"));
-      else { body.innerHTML = `<tr><td class="credit-history-empty" colspan="6">${h("billing.loadingRecords")}</td></tr>`; creditHistoryContent.setAttribute('aria-busy', 'true'); }
+      else { body.innerHTML = creditHistoryNotice('billing.loadingRecords'); creditHistoryContent.setAttribute('aria-busy', 'true'); }
       bindText(creditHistoryContent.querySelector('[data-history-page]'), () => t("billing.pageLoading", {p0: creditHistoryPageIndex + 1}));
       try {
         const query = new URLSearchParams({ limit: '30' });
@@ -2029,15 +2054,8 @@ const demoArtworks = [
         const response = await fetch(`/api/user/credits/history/page?${query}`, { cache: 'no-store', headers: { Authorization: `Bearer ${token}` } });
         if (!response.ok) { if (response.status === 401) void validateStoredSession(); throw new UiError("errors.recordsLoadShort"); }
         const page = await response.json(); if (version !== creditHistoryVersion || token !== state.authToken) return;
-        if (!body) { creditHistoryContent.innerHTML = creditHistoryMarkup; mountCreditHistoryDatePicker(); }
-        const rows = page.items.map(item => {
-          const labels={recharge:'billing.recharge',adjustment:'billing.adjustment',reserve:'billing.reserve',charge:'billing.charge',release:'billing.release',refund:'billing.refund',refund_hold:'billing.refundHold',refund_release:'billing.refundRelease',payment_refund:'billing.paymentRefund'};
-          const sign = ['charge','reserve','refund_hold'].includes(item.type) ? '−' : ['recharge','release','refund_release'].includes(item.type) ? '+' : '';
-          const prompt = item.prompt || '';
-          return `<tr><td>${dateHtml(item.created_at)}</td><td>${labels[item.type]?h(labels[item.type]):creditHistoryEscape(item.type)}</td><td>${sign}${creditHistoryEscape(item.points)}</td><td>${item.image_count ? h("generation.imagesCount", {p0: Number(item.image_count)}) : '—'}</td><td>${creditHistoryEscape(creditHistorySize(item))}</td><td><span class="credit-history-prompt" aria-label="${prompt ? t("billing.descriptionLabel", {p0: creditHistoryEscape(prompt)}) : t("billing.noDescription")}">${ledgerDescription(item)}</span></td></tr>`;
-        });
-        const resultBody = creditHistoryContent.querySelector('tbody');
-        resultBody.innerHTML = rows.length ? rows.join('') : `<tr><td class="credit-history-empty" colspan="6">${h("billing.noMatchingRecords")}</td></tr>`;
+        if (!body) { creditHistoryContent.innerHTML = creditHistoryMarkup(); mountCreditHistoryDatePicker(); }
+        creditHistoryContent.querySelector('tbody').innerHTML = creditHistoryRows(page.items);
         creditHistoryNextCursor = page.nextCursor;
         creditHistoryCursors[creditHistoryPageIndex + 1] = creditHistoryNextCursor;
         bindText(creditHistoryContent.querySelector('[data-history-page]'), () => t("billing.pageCount", {p0: creditHistoryPageIndex + 1, p1: page.items.length}));
@@ -2045,7 +2063,7 @@ const demoArtworks = [
         creditHistoryContent.querySelector('[data-history-next]').disabled = creditHistoryLoading || !creditHistoryNextCursor;
       } catch {
         if (version !== creditHistoryVersion || token !== state.authToken) return;
-        if (body) body.innerHTML = `<tr><td class="credit-history-empty" colspan="6">${h("errors.recordsRetry")}</td></tr>`;
+        if (body) body.innerHTML = creditHistoryNotice('errors.recordsRetry');
         bindText(creditHistoryContent.querySelector('[data-history-page]'), () => t("billing.pageFailed", {p0: creditHistoryPageIndex + 1}));
         if (requestError) { bindText(requestError.querySelector('[data-history-error-copy]'), () => t("errors.recordsLoad")); requestError.classList.remove('hidden'); }
       } finally {
@@ -2068,7 +2086,7 @@ const demoArtworks = [
       creditHistoryTrigger = creditHistoryButton; creditHistoryVersion += 1; creditHistoryLoading = false;
       creditHistoryCursors = [null]; creditHistoryPageIndex = 0; creditHistoryNextCursor = null; creditHistoryAppliedRange = creditHistoryDateRange('today');
       document.getElementById('accountMenu').classList.add('hidden'); creditHistoryBackdrop.classList.remove('hidden');
-      document.getElementById('creditHistoryClose').focus(); creditHistoryDatePicker?.destroy(); creditHistoryContent.innerHTML = creditHistoryMarkup; mountCreditHistoryDatePicker(); void loadCreditHistory();
+      document.getElementById('creditHistoryClose').focus(); creditHistoryDatePicker?.destroy(); creditHistoryContent.innerHTML = creditHistoryMarkup(); mountCreditHistoryDatePicker(); void loadCreditHistory();
     });
     const redeemBackdrop = document.getElementById('redeemBackdrop');
     const redeemButton = document.getElementById('redeemButton');
@@ -2093,11 +2111,13 @@ const demoArtworks = [
       try {
         const response = await fetch('/api/user/entitlements/redeem', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.authToken}` }, body: JSON.stringify({ code }) });
         const result = await response.json().catch(() => null);
-        if (!response.ok) throw apiError(result, response.status===401?'errors.sessionExpiredPeriod':'errors.invalidRedemption');
+        if (!response.ok) throw apiError(result, 'errors.invalidRedemption', {
+          status: response.status, uncertain: 'errors.redemptionUncertain'
+        });
         await validateStoredSession();
         if (state.page === 'profile') await personalHome.refreshProfile();
         error.textContent = ''; closeRedeem(); showToast(() => t("payment.redeemedPoints", {p0: result?.points || 0}));
-      } catch (failure) { bindText(error, () => failure instanceof Error ? errorText(failure) : t("errors.redemptionFailed")); }
+      } catch (failure) { bindText(error, () => errorText(failure, 'errors.redemptionUncertain')); }
       finally { submit.disabled = false; }
     });
     const profileBackdrop = document.getElementById('profileBackdrop');
@@ -2120,7 +2140,9 @@ const demoArtworks = [
         if (!response.ok) { if (response.status === 401) void validateStoredSession(); throw new UiError("errors.profileLoad"); }
         const profile = await response.json(); if (token !== state.authToken || version !== profileRenderVersion) return false;
         document.getElementById('profileEmail').textContent = profile.email || '—';
-        bindText(document.getElementById('profileStatus'), () => profile.status === 'active' ? t("account.active") : profile.status);
+        const accountStatus = ['active', 'banned', 'disabled'].includes(profile.status)
+          ? 'account.' + profile.status : 'account.statusUnknown';
+        bindText(document.getElementById('profileStatus'), () => t(accountStatus));
         bindText(document.getElementById('profileCreatedAt'), () => profile.createdAt ? new Date(profile.createdAt).toLocaleDateString(getLocale()) : '—');
         if (!preserveIdentity) {
           document.getElementById('profileNickname').value = profile.nickname || '';
@@ -2193,7 +2215,7 @@ const demoArtworks = [
         personalHome.setProfile(result); updateQuota();
         document.getElementById('profileNickname').value = result.nickname; document.getElementById('profileBiography').value = result.biography;
         bindText(message, () => t("profile.saved")); message.dataset.success = 'true';
-      } catch (failure) { if (token === state.authToken) bindText(message, () => failure instanceof Error ? errorText(failure) : t("errors.profileSave")); }
+      } catch (failure) { if (token === state.authToken) bindText(message, () => errorText(failure, 'errors.profileSave')); }
       finally { submit.disabled = false; }
     });
     document.getElementById('profileAvatarChoose').addEventListener('click', () => document.getElementById('profileAvatarInput').click());
@@ -2206,7 +2228,7 @@ const demoArtworks = [
         if (token !== state.authToken) return;
         if (!response.ok) throw new UiError("errors.avatarUpload");
         showToast(() => t("profile.avatarUpdated")); await renderProfile({ preserveIdentity: true });
-      } catch (error) { if (token === state.authToken) showToast(() => error instanceof Error ? errorText(error) : t("errors.avatarUploadShort")); }
+      } catch (error) { if (token === state.authToken) showToast(() => errorText(error, 'errors.avatarUpload')); }
       finally { button.disabled = false; button.innerHTML = `<i data-lucide="image-plus" aria-hidden="true"></i>${h("profile.changeAvatar")}`; if (window.lucide) lucide.createIcons(); event.target.value = ''; }
     });
     document.getElementById('profileAvatarReset').addEventListener('click', async () => {
@@ -2221,7 +2243,8 @@ const demoArtworks = [
     document.getElementById('profilePasswordForm').addEventListener('submit', async event => {
       event.preventDefault(); const message = document.getElementById('profilePasswordMessage'); const submit = document.getElementById('profilePasswordSubmit');
       const currentPassword = document.getElementById('profileCurrentPassword').value; const newPassword = document.getElementById('profileNewPassword').value; const confirmation = document.getElementById('profileConfirmPassword').value;
-      if (!currentPassword || newPassword.length < 8 || newPassword.length > 72) { bindText(message, () => t("errors.passwordLength")); return; }
+      if (!currentPassword) { bindText(message, () => t("errors.currentPasswordRequired")); return; }
+      if (newPassword.length < 8 || newPassword.length > 72) { bindText(message, () => t("errors.passwordLength")); return; }
       if (newPassword !== confirmation) { bindText(message, () => t("errors.passwordMismatch")); return; }
       const token = state.authToken; submit.disabled = true; bindText(message, () => t("common.updating"));
       try {
@@ -2229,7 +2252,7 @@ const demoArtworks = [
         if (token !== state.authToken) return;
         if (!response.ok) { const error = await response.json().catch(() => null); throw apiError(error, "errors.passwordUpdate"); }
         bindText(message, () => t("auth.passwordUpdated")); setTimeout(() => { if (token === state.authToken) document.getElementById('accountAction').click(); }, 900);
-      } catch (error) { if (token === state.authToken) bindText(message, () => error instanceof Error ? errorText(error) : t("errors.passwordUpdateRetry")); }
+      } catch (error) { if (token === state.authToken) bindText(message, () => errorText(error, 'errors.passwordUpdateRetry')); }
       finally { submit.disabled = false; }
     });
     document.getElementById('watermarkSwitch').addEventListener('change', event => showToast(() => event.target.checked ? t("account.watermarkEnabled") : t("account.watermarkDisabled")));
@@ -2301,7 +2324,7 @@ const demoArtworks = [
         tick();
       } catch (failure) {
         sendVerificationButton.disabled = false;
-        bindText(error, () => failure instanceof Error ? errorText(failure) : t("errors.verificationSend"));
+        bindText(error, () => errorText(failure, 'errors.verificationSend'));
       }
     });
     document.getElementById('loginForm').addEventListener('submit', async event => {
@@ -2314,7 +2337,8 @@ const demoArtworks = [
       if (!username) { bindText(error, () => registering ? t("errors.emailRequired") : t("errors.accountRequired")); return; }
       if (registering && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(username)) { bindText(error, () => t('errors.emailInvalid')); return; }
       if (registering && !/^\d{6}$/.test(verificationCode)) { bindText(error, () => t("errors.verificationRequired")); return; }
-      if (!password || (registering && (password.length < 8 || password.length > 72))) { bindText(error, () => t("errors.passwordLength")); return; }
+      if (!password) { bindText(error, () => t("errors.passwordRequired")); return; }
+      if (registering && (password.length < 8 || password.length > 72)) { bindText(error, () => t("errors.passwordLength")); return; }
       if (registering && !agreement.checked) { bindText(error, () => t("errors.agreementRequired")); return; }
       bindText(error, () => registering ? t("auth.creatingAccount") : t("auth.signingIn"));
       let loginResult;
@@ -2327,9 +2351,13 @@ const demoArtworks = [
             : { username, password })
         });
         loginResult = await response.json();
-        if (!response.ok) throw apiError(loginResult, registering ? "errors.registerFailed" : "errors.invalidCredentials");
+        if (!response.ok) {
+          const fallback = registering ? (response.status >= 500 ? 'errors.registerUnavailable' : 'errors.registerFailed')
+            : response.status === 401 ? 'errors.invalidCredentials' : 'errors.loginUnavailable';
+          throw apiError(loginResult, fallback, {status: response.status});
+        }
       } catch (loginFailure) {
-        bindText(error, () => loginFailure instanceof Error ? errorText(loginFailure) : t("errors.loginUnavailable"));
+        bindText(error, () => errorText(loginFailure, registering ? 'errors.registerUnavailable' : 'errors.loginUnavailable'));
         return;
       }
       clearGenerationHistory();
@@ -2448,7 +2476,7 @@ const demoArtworks = [
           deleteButton.disabled = true;
           const response = await fetch(`/api/user/generation/sessions/${deletedSessionId}`, { method:'DELETE', headers:{Authorization:`Bearer ${state.authToken}`} });
           const failed = !response.ok && response.status !== 404 ? response : null;
-          if (failed) throw new UiError(failed.status === 401 ? 'errors.deleteSessionExpired' : 'errors.deleteHttp', {p0: failed.status});
+          if (failed) throw new UiError(failed.status === 401 ? 'errors.deleteSessionExpired' : 'errors.deleteSessionFailed');
         } catch (error) {
           showToast(() => error.messageKey ? errorText(error) : t("errors.deleteConnection"));
           deleteButton.disabled = false;
@@ -2518,7 +2546,7 @@ const demoArtworks = [
           if (state.draft.sourceTaskId === task.id && makePrivate) { state.draft.privateContent = true; applyDraft(); }
           if (state.currentSessionId === task.sessionId) current?.querySelector('[data-task-action="privacy"]')?.focus();
           showToast(() => makePrivate ? t("generation.madePrivate") : t("generation.removedPrivacy"));
-        } catch(error) { showToast(() => error instanceof Error ? errorText(error) : t("errors.privacyUpdate")); button.disabled=false; }
+        } catch(error) { showToast(() => errorText(error, 'errors.privacyUpdate')); button.disabled=false; }
         return;
       }
       if (!confirm(t("common.confirmDelete"))) return;
@@ -2534,7 +2562,7 @@ const demoArtworks = [
         host.querySelector(`[data-task-id="${task.id}"]`)?.remove();
         addDateHeadings(host);
         sessionTimelines.set(task.sessionId,host.innerHTML); persistSessions();
-      } catch (error) { showToast(() => error instanceof Error ? errorText(error) : t("errors.delete")); button.disabled = false; }
+      } catch (error) { showToast(() => errorText(error, 'errors.delete')); button.disabled = false; }
     });
     listenDocument('keydown', event => {
       if (event.key === 'Escape' && !document.getElementById('imagePreviewBackdrop').classList.contains('hidden')) { closeImagePreview(); return; }
