@@ -147,26 +147,32 @@ test('the centered new conversation and hidden generation page never force a scr
   assert.equal(timeline.scrollTop, 200.5);
 });
 
-test('applying a historical draft and starting a new conversation refresh the account unit cost', () => {
+test('historical drafts and new conversations keep the studio estimate independent of the account balance', () => {
   const state = { creditsRemaining:100, creditsTotal:100,
     draft:draftFromTask({prompt:'保持原文\n  包括空格', resolution:'4K', imageCount:3}) };
   const nodes = {};
   const document = {documentElement:{lang:'zh-CN'},getElementById(id) {
     return nodes[id] ??= fakeElement();
   }};
+  let refreshCount = 0;
   const updateQuota = handler('function updateQuota(', 'function syncAccountState(', {
-    document, state, priceTier, personalHome:null, formatCreditValue:String,
-    generationOptionsLoaded:true, pointsByResolution:{'2K':10,'4K':20}
+    personalHome: { syncCredits() { refreshCount++; } }
+  });
+  const estimate = handler('function estimatedCostLabel(', 'async function loadGenerationOptions(', {
+    state, estimatedPoints, generationOptionsLoaded:true, pointsByResolution:{'2K':10,'4K':20}
   });
   const apply = handler('function applyDraft(', 'const supported =', {
     document, state, updateQuota, referencePreviewUrls:new Map(), updatePromptLengthHint(){}, refreshReferences(){}
   });
   apply();
   assert.equal(nodes.generatePrompt.value, '保持原文\n  包括空格');
-  assert.equal(nodes.quotaCostHint.textContent, '每张预计 20 点');
+  assert.equal(refreshCount, 1);
+  assert.equal(estimate(), '预计 60 点');
   state.draft = newGenerationDraft();
   apply();
-  assert.equal(nodes.quotaCostHint.textContent, '每张预计 10 点');
+  assert.equal(refreshCount, 2);
+  assert.equal(estimate(), '预计 10 点');
+  assert.doesNotMatch(source, /quotaCostHint/);
   assert.equal(nodes.generatePrompt.value, '');
 });
 
@@ -297,7 +303,7 @@ function submissionFixture({switchSession=false,fail=false,status,upload={},refe
   const context={state,generationAvailable:true,referenceImageAvailable,upload,referenceImportRequest:null,
     choices:{ratio:IMAGE_RATIOS, resolution:IMAGE_RESOLUTIONS, count:IMAGE_COUNTS, quality:IMAGE_QUALITIES, outputFormat:IMAGE_FORMATS},
     draftContextVersion:0,renderParameterOptions(){},draftFromTask,estimatedPoints,taskPromptMeta,
-    pricingVersion:"test-pricing",pointsByResolution:{"2K":10,"4K":20},loadGenerationOptions:async()=>true,historyReady:true,submitting:false,sessionTimelines:sessions,crypto:{randomUUID:()=> 'new-idempotency-key'},Date,
+    accountSection: () => null, pricingVersion:"test-pricing",pointsByResolution:{"2K":10,"4K":20},loadGenerationOptions:async()=>true,historyReady:true,submitting:false,sessionTimelines:sessions,crypto:{randomUUID:()=> 'new-idempotency-key'},Date,
     document:{documentElement:{lang:'zh'},createElement(tag){return tag==='article'?makeArticle():fakeElement({tagName:tag});},
       getElementById(id){return id==='timeline'?timeline:fakeElement({disabled:false,value:'unrelated composer'});},querySelector(){return fakeElement({dataset:{}});}},
     window:{},showToast(){},loadSession(){},persistCurrentSession(){},persistSessions(){},addDateHeadings(){},sortSessionRows(){},updateQuota(){},applyGenerationFilters(){},
@@ -423,8 +429,8 @@ test('a failed reference cannot silently become a text task through studio navig
   for(const input of [{preview:'blob:failed'}, {busy:true}, {importFailed:'/missing'}]){
     const state={page:'detail',loggedIn:true,draft:{importFailed:input.importFailed}};
     let warning;
-    const route=handler('function route(', 'function accountBack(',{
-      state,previousDraft:{},protectedRoutes:new Set(['generate']),upload:input,referenceImportRequest:null,
+    const route=handler('function route(', 'let paymentReturn =',{
+      state,accountSection:()=>null,previousDraft:{},protectedRoutes:new Set(['generate']),upload:input,referenceImportRequest:null,
       showToast:read=>{warning=read();}
     });
     route('generate');

@@ -1,13 +1,14 @@
 import { draftFromWork, workSettings, fileDescription, imageMime, imageExtension, downloadWork } from './work-image.js';
-import { numberParam, dateHtml, numberHtml, errorText, errorHtml, t, h, attrMessage, bindText, bindAttr, getLocale, setLocale, onLocaleChange, refreshMessages, formatDate, formatNumber, displayValue, apiError, apiMessage, UiError } from './i18n.js';
+import { dateHtml, errorText, errorHtml, t, h, bindText, bindAttr, getLocale, onLocaleChange, refreshMessages, formatDate, displayValue, apiError, UiError } from './i18n.js';
 import { createPaymentUi, paymentReturnOrder, paypalReturnContext } from './payment-ui.js';
 import { mountRechargeRedeem } from './recharge-redeem.js';
 import { mountPersonalHome } from './personal-home.js';
 import { mountPublicAuthor, publicInspiration, authorRouteId, isOwnAuthor, escapePublicText, pixelDimensions } from './public-author.js';
-import { creditHistoryDateRange, creditHistoryTable, creditHistoryRows, creditHistoryNotice } from './credit-history.js';
+import { mountCreditHistory } from './credit-history.js';
+import { accountSection, accountRoute, mountAccountCenter, mountAccountPicker } from './account-center.js';
 import { mountDateRangePicker } from '../../../packages/ui/date-range-picker.js';
 import { IMAGE_RATIOS, IMAGE_RESOLUTIONS, IMAGE_COUNTS, IMAGE_QUALITIES, IMAGE_FORMATS,
-  newGenerationDraft, draftFromTask, normalizedSettings, priceTier, estimatedPoints } from './generation-parameters.js';
+  newGenerationDraft, draftFromTask, normalizedSettings, estimatedPoints } from './generation-parameters.js';
 import { mountGenerationPicker } from './generation-picker.js';
 import { createReferenceUpload, referenceUploadHint } from './reference-upload.js';
 
@@ -282,24 +283,30 @@ const demoArtworks = [
     let sessionsStorageKey = '';
     const initialAuthToken = (() => { try { return localStorage.getItem(authStorageKey) || ''; } catch (error) { return ''; } })();
     const initialToday = (() => { const date = new Date(); return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`; })();
-    const state = { page: 'inspiration', previousPage: 'inspiration', query: '', selected: 0, loggedIn: Boolean(initialAuthToken), authToken: initialAuthToken, userId: null, pendingIntent: null, currentSessionId: null, creditsRemaining: 80, creditsTotal: 100, authMode: 'login', generationFilters: { query: '', time: 'all', timeFrom: '', timeTo: '', mode: 'all', operation: 'all' }, draft: newGenerationDraft() };
-    const pages = { inspiration: document.getElementById('inspirationPage'), detail: document.getElementById('detailPage'), generate: document.getElementById('generatePage'), profile: document.getElementById('profilePage'), recharge: document.getElementById('rechargePage'), redeem: document.getElementById('redeemPage'), billing: document.getElementById('billingPage'), author: document.getElementById('authorPage'), login: document.getElementById('loginPage') };
-    const protectedRoutes = new Set(['generate', 'profile', 'recharge', 'redeem', 'billing']);
+    const state = { page: 'inspiration', previousPage: 'inspiration', query: '', selected: 0, loggedIn: false, authToken: initialAuthToken, userId: null, pendingIntent: null, currentSessionId: null, creditsRemaining: null, creditsTotal: null, frozenPoints: null, authMode: 'login', generationFilters: { query: '', time: 'all', timeFrom: '', timeTo: '', mode: 'all', operation: 'all' }, draft: newGenerationDraft() };
+    const pages = { inspiration: document.getElementById('inspirationPage'), detail: document.getElementById('detailPage'), generate: document.getElementById('generatePage'), profile: document.getElementById('profilePage'), session: document.getElementById('sessionPage'), author: document.getElementById('authorPage'), login: document.getElementById('loginPage') };
+    const protectedRoutes = new Set(['generate', 'profile', 'recharge', 'redeem', 'billing', 'orders']);
     let personalHome, publicAuthor, currentAuthorId = null, sessionIdentityReady = Promise.resolve();
     let detailArtworks = [], detailReturnAuthor = null;
     const toast = document.getElementById('toast');
     const sessionTimelines = new Map();
     const serverTasks = new Map();
-    let historyReady = false;
+    let historyReady = false, historyRequest = null;
     const taskPolls = new Map();
     const assetUrls = new Map();
     const assetTypes = new Map();
     let inspirationFeed = [];
 
     async function socialRequest(url, options = {}) {
-      if (!state.loggedIn || !state.authToken) { route('login', { skipAuth: true }); throw new UiError("errors.signInRequired"); }
-      const response = await fetch(url, { ...options, cache: 'no-store', headers: { ...(options.headers || {}), Authorization: `Bearer ${state.authToken}` } });
-      if (response.status === 401) { state.pendingIntent = { type: 'route', page: state.page }; void validateStoredSession(); route('login', { skipAuth: true }); throw new UiError("errors.sessionExpired"); }
+      if (!state.loggedIn || !state.authToken) {
+        state.pendingIntent = { type: 'route', page: 'detail' };
+        route('login');
+        throw new UiError('errors.signInRequired');
+      }
+      const token = state.authToken;
+      const response = await fetch(url, { ...options, cache: 'no-store', headers: { ...(options.headers || {}), Authorization: 'Bearer ' + token } });
+      if (token !== state.authToken) throw new UiError('errors.sessionExpired');
+      if (response.status === 401) { expireAccount(); throw new UiError("errors.sessionExpired"); }
       if (!response.ok) { const body = await response.json().catch(() => null); throw apiError(body, "errors.operationFailed"); }
       return response.json();
     }
@@ -366,81 +373,91 @@ const demoArtworks = [
       showToast.timer = setTimeout(() => toast.classList.remove('show'), 1800);
     }
 
-    function formatCreditValue(value) {
-      if (value >= 10000) return `${(value / 1000).toFixed(value >= 100000 ? 0 : 1).replace(/\.0$/, '')}K`;
-      return String(value);
-    }
-
     function updateQuota() {
       personalHome?.syncCredits();
-      const display = document.getElementById('quotaDisplay');
-      if (!display) return;
-      const percent = Math.max(0, Math.min(100, (state.creditsRemaining / state.creditsTotal) * 100));
-      const english = document.documentElement.lang === 'en';
-      document.getElementById('quotaValue').textContent = `${formatCreditValue(state.creditsRemaining)} / ${formatCreditValue(state.creditsTotal)}`;
-      bindText(document.getElementById('quotaLabel'), () => t("credits.title"));
-      bindText(document.getElementById('quotaHint'), () => t("credits.cycleRemaining"));
-      bindText(document.getElementById('quotaPercent'), () => t("credits.percentRemaining", {p0: Math.round(percent)}));
-      const currentCost = generationOptionsLoaded ? pointsByResolution[priceTier(state.draft || {})] : null;
-      bindText(document.getElementById('quotaCostHint'), () => currentCost ? (t("credits.perImage", {p0: currentCost})) : (t("generation.pricingUnavailable")));
-      document.getElementById('quotaProgress').style.width = `${percent}%`;
-      display.classList.toggle('is-low', percent <= 30 && percent > 10);
-      display.classList.toggle('is-critical', percent <= 10);
-      bindAttr(display, 'aria-label', () => t("credits.remaining", {p0: state.creditsRemaining, p1: state.creditsTotal}));
     }
 
     function syncAccountState() {
-      const english = document.documentElement.lang === 'en';
-      const action = document.getElementById('accountAction');
-      action.querySelector('[data-account-icon], svg')?.remove();
-      action.insertAdjacentHTML('afterbegin', `<i data-account-icon data-lucide="${state.loggedIn ? 'log-out' : 'log-in'}" aria-hidden="true"></i>`);
-      bindText(document.getElementById('accountLabel'), () => state.loggedIn ? (t("auth.signOut")) : (t("auth.signIn")));
-      document.getElementById('quotaDisplay').classList.toggle('hidden', !state.loggedIn);
-      document.getElementById('profileMenuButton').classList.toggle('hidden', !state.loggedIn);
-      document.getElementById('accountMenuButton').classList.toggle('logged-in', state.loggedIn);
-      bindAttr(document.getElementById('accountMenuButton'), 'aria-label', () => state.loggedIn ? (t("account.settings")) : (t("common.settings")));
-      try {
-        if (state.authToken) localStorage.setItem(authStorageKey, state.authToken);
-        else localStorage.removeItem(authStorageKey);
-      } catch (error) { /* File previews may disable storage. */ }
+      personalHome.syncNavigation();
       updateQuota();
-      if (window.lucide) lucide.createIcons();
+      if (state.loggedIn) void personalHome.refreshProfile();
     }
 
+    function forgetAccount() {
+      const token = state.authToken;
+      state.authToken = '';
+      sessionRevision += 1;
+      state.userId = null;
+      paymentReturn = null;
+      document.getElementById('usernameInput').value = '';
+      state.loggedIn = false;
+      state.pendingIntent = null;
+      try {
+        if (localStorage.getItem(authStorageKey) === token) localStorage.removeItem(authStorageKey);
+      } catch { /* The current tab can still sign out with storage disabled. */ }
+      clearGenerationHistory();
+      syncAccountState();
+    }
+
+    function expireAccount() {
+      const current = state.page;
+      forgetAccount();
+      if (protectedRoutes.has(current)) route(current);
+      else if (current === 'author') void publicAuthor.enter(currentAuthorId);
+    }
+
+    let sessionRevision = 0;
     async function validateStoredSession() {
       if (!state.authToken) return false;
-      const token = state.authToken;
+      const token = state.authToken, revision = ++sessionRevision;
+      const current = () => token === state.authToken && revision === sessionRevision && !lifecycle.signal.aborted;
       try {
         const response = await fetch('/api/user/auth/me', {
-          headers: { Authorization: `Bearer ${state.authToken}` }
+          cache: 'no-store', headers: { Authorization: 'Bearer ' + token }
         });
-        if (response.status !== 401 && response.status !== 403 && !response.ok) {
-          showToast(() => t("errors.serviceSessionRetained"));
+        if (!current()) return false;
+        if (response.status === 401 || response.status === 403) {
+          expireAccount();
           return false;
         }
-        if (!response.ok) throw new Error('Session expired');
+        if (!response.ok) {
+          showToast(() => t('errors.serviceSessionRetained'));
+          return false;
+        }
         const session = await response.json();
-        if (token !== state.authToken) return false;
+        if (!current() || !session.userId) return false;
+        const restoring = !state.loggedIn;
         state.userId = session.userId;
-        sessionsStorageKey = `dream-space-generation-sessions:${session.userId}`;
+        sessionsStorageKey = 'dream-space-generation-sessions:' + session.userId;
+        state.loggedIn = true;
         state.creditsRemaining = session.creditsRemaining;
         state.creditsTotal = session.creditsTotal;
-        updateQuota();
-        return true;
-      } catch (error) {
-        if (token !== state.authToken) return false;
-        // A restart or network outage is not evidence that the login expired.
-        if (!(error instanceof Error) || error.message !== 'Session expired') {
-          showToast(() => t("errors.networkSessionRetained"));
-          return false;
+        state.frozenPoints = null;
+        if (restoring) syncAccountState();
+        else {
+          updateQuota();
+          if (accountSection(state.page)) void personalHome.refreshProfile({ force: true });
         }
-        clearGenerationHistory();
-        state.authToken = '';
-        state.userId = null;
-        state.loggedIn = false;
-        syncAccountState();
-        if (protectedRoutes.has(state.page)) route('login', { skipAuth: true });
+        return true;
+      } catch {
+        if (current()) showToast(() => t('errors.networkSessionRetained'));
         return false;
+      }
+    }
+
+    async function refreshBalance({ refreshHistory = true } = {}) {
+      const token = state.authToken;
+      const pending = validateStoredSession();
+      const revision = sessionRevision;
+      const ok = await pending;
+      if (token !== state.authToken || revision !== sessionRevision) return;
+      if (!ok) {
+        state.creditsRemaining = state.creditsTotal = state.frozenPoints = null;
+        updateQuota();
+      }
+      if (refreshHistory) {
+        historyPanel.invalidate();
+        if (state.page === 'billing') void historyPanel.open();
       }
     }
 
@@ -494,10 +511,14 @@ const demoArtworks = [
     }
 
     function route(page, options = {}) {
-      if (protectedRoutes.has(page) && !state.loggedIn && !options.skipAuth) {
+      if (protectedRoutes.has(page) && !state.loggedIn) {
+        if (state.authToken) return recoverSession(page);
         state.pendingIntent = { type: 'route', page };
-        state.previousPage = state.page;
-        return route('login', { skipAuth: true });
+        return route('login');
+      }
+      if (page === 'login' && state.loggedIn) {
+        if (location.hash === '#login') history.replaceState(history.state, '', '#profile');
+        return route('profile', options);
       }
       if (state.page === 'detail' && page !== 'detail') {
         // Navigation must not silently turn a failed or pending reference into a text-only draft.
@@ -507,23 +528,45 @@ const demoArtworks = [
         }
         closeQuickComposer(page === 'generate' || state.pendingIntent?.type === 'transfer');
       }
-      rechargeRedeem.close(false);
-      if(state.page==='recharge'&&page!=='recharge')paymentUi.stopPolling();
-      if (state.page === 'profile' && page !== 'profile') personalHome?.leave();
-      if (state.page === 'author' && page !== 'author') publicAuthor?.leave();
-      if (state.page === 'login' && page !== 'login' && state.authMode === 'register') setAuthMode('login');
-      state.previousPage = state.page;
+      const previous = state.page;
+      const section = accountSection(page);
+      if (previous === 'redeem' && page !== 'redeem') rechargeRedeem.close();
+      if (previous === 'recharge' && page !== 'recharge') paymentUi.stopPolling();
+      if (previous === 'orders' && page !== 'orders') paymentUi.cancelBilling();
+      if (previous === 'billing' && page !== 'billing') historyPanel.cancel();
+      if (accountSection(previous) && !section) {
+        personalHome.leave();
+        closeProfile(false);
+      }
+      if (previous === 'author' && page !== 'author') publicAuthor?.leave();
+      if (previous === 'login' && page !== 'login') {
+        loginAttempt += 1;
+        document.getElementById('loginSubmit').disabled = false;
+        bindText(document.getElementById('loginError'), () => '');
+        if (!state.loggedIn) paymentReturn = null;
+        if (state.authMode === 'register') setAuthMode('login');
+        document.getElementById('passwordInput').value = '';
+        document.getElementById('verificationCodeInput').value = '';
+        if (!state.loggedIn) state.pendingIntent = null;
+      }
+      if (page !== previous) state.previousPage = previous;
       state.page = page;
-      document.getElementById('accountMenu').classList.add('hidden');
-      document.getElementById('accountMenuButton').setAttribute('aria-expanded', 'false');
       picker.close();
-      Object.entries(pages).forEach(([name, element]) => element.classList.toggle('hidden', name !== page));
+      Object.entries(pages).forEach(([name, element]) => element.classList.toggle('hidden', name !== (section ? 'profile' : page)));
       document.getElementById('primaryNav').classList.toggle('hidden', page === 'login');
-      document.querySelectorAll('.nav-btn[data-route]').forEach(button => button.classList.toggle('active', button.dataset.route === page || (page === 'detail' && button.dataset.route === 'inspiration')));
-      if (page === 'profile') { void personalHome?.enter(); }
-      if (page === 'recharge') { void loadRechargePage(); }
-      if (page === 'redeem') { resetRedeemPage(); }
-      if (page === 'billing') { void loadBillingPage(); }
+      document.querySelectorAll('.nav-btn[data-route]').forEach(button => button.classList.toggle('active',
+        button.dataset.route === page || (page === 'detail' && button.dataset.route === 'inspiration')));
+      accountCenter.show(page, previous, options.source);
+      if (section && !accountSection(previous) && state.loggedIn && !options.freshSession) void refreshBalance({ refreshHistory: false });
+      if (page === 'profile') personalHome.enter();
+      if (page === 'recharge' && (previous !== page || paymentReturn)) {
+        const context = options.resumed ? { resumed: options.resumed } : paymentReturn;
+        paymentReturn = null;
+        void paymentUi.page(context);
+      }
+      if (page === 'redeem') rechargeRedeem.open();
+      if (page === 'billing') void historyPanel.open();
+      if (page === 'orders') void paymentUi.billing();
       if (page === 'author') {
         currentAuthorId = options.authorId || currentAuthorId;
         if (currentAuthorId) void publicAuthor?.enter(currentAuthorId, { focusWorkId: options.focusWorkId });
@@ -537,41 +580,30 @@ const demoArtworks = [
         renderNewConversationState();
         applyDraft();
         loadGenerationOptions();
+        void ensureHistory();
       }
-      const nextHash = page === 'author' ? `author/${currentAuthorId}` : page;
-      if (location.hash !== `#${nextHash}`) window.location.hash = nextHash;
-      window.scrollTo(0, 0);
+      const nextHash = page === 'author' ? 'author/' + currentAuthorId : page === 'orders' ? 'billing/orders' : page;
+      if (location.hash !== '#' + nextHash) window.location.hash = nextHash;
+      if (!section) window.scrollTo(0, 0);
     }
 
-    function accountBack() { route(state.previousPage && !['recharge','redeem','billing','login'].includes(state.previousPage) ? state.previousPage : 'inspiration'); }
-    const paymentUi=createPaymentUi({session:()=>state,refreshBalance:validateStoredSession,toast:showToast,route,escape:escapePublicText,signal:lifecycle.signal});
-    async function loadRechargePage(){await paymentUi.page();}
-    const rechargeRedeem = mountRechargeRedeem({
-      session: () => state, login: () => route('login', { skipAuth: true }),
-      loadPlans: paymentUi.loadModal, refreshBalance: validateStoredSession, signal: lifecycle.signal
+    let paymentReturn = null;
+    const accountOptions = { state, session: () => state, refreshBalance, onUnauthorized: expireAccount, signal: lifecycle.signal };
+    const accountCenter = mountAccountCenter(accountOptions);
+    const paymentUi = createPaymentUi({ ...accountOptions, toast: showToast, route, escape: escapePublicText });
+    const rechargeRedeem = mountRechargeRedeem(accountOptions);
+    const historyPanel = mountCreditHistory({
+      ...accountOptions, request: fetch, mountPicker: mountAccountPicker,
+      content: document.getElementById('creditHistoryContent'),
+      dateHost: document.getElementById('creditHistoryDateFilter')
     });
-    function resetRedeemPage(){ const form=document.getElementById('redeemPageForm'); form.reset(); document.getElementById('redeemPageError').textContent=''; document.getElementById('redeemPageSuccess').classList.add('hidden'); }
-    async function submitRedeemPage(event){ event.preventDefault(); const input=document.getElementById('redeemPageCode'),error=document.getElementById('redeemPageError'),button=document.getElementById('redeemPageSubmit'); const code=input.value.trim(); if(!code){bindText(error,()=>t("errors.codeRequired"));input.focus();return;} button.disabled=true; bindText(error, () => t("payment.redeeming")); try { const response=await fetch('/api/user/entitlements/redeem',{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${state.authToken}`},body:JSON.stringify({code})}); const result=await response.json().catch(()=>null); if(!response.ok)throw apiError(result, 'errors.invalidRedemption', {status: response.status, uncertain: 'errors.redemptionUncertain'}); await validateStoredSession(); error.textContent=''; bindText(document.getElementById('redeemPageSuccessCopy'), () => t("payment.redeemedPoints", {p0: Number(result?.points||0).toLocaleString(getLocale())})); document.getElementById('redeemPageSuccess').classList.remove('hidden'); } catch(e){bindText(error, () => errorText(e, 'errors.redemptionUncertain'));} finally{button.disabled=false;} }
-    async function loadBillingPage(){paymentUi.cancelBilling();document.querySelectorAll('[data-billing-tab]').forEach(button=>{const active=button.dataset.billingTab==='credits';button.classList.toggle('active',active);button.setAttribute('aria-selected',String(active));});await loadCreditBillingPage();}
-    async function loadCreditBillingPage() {
-      const content = document.getElementById('billingPageContent');
-      const token = state.authToken;
-      const current = () => token === state.authToken && document.querySelector('[data-billing-tab=credits]')?.classList.contains('active');
-      content.innerHTML = `<p role="status">${h("billing.loading")}</p>`;
-      try {
-        const response = await fetch('/api/user/credits/history/page?limit=30', {
-          headers: { Authorization: `Bearer ${token}` }, cache: 'no-store'
-        });
-        if (!response.ok) throw new UiError(response.status === 401 ? 'errors.sessionExpired' : 'errors.billingRetry');
-        const page = await response.json();
-        if (current()) content.innerHTML = creditHistoryTable(creditHistoryRows(page.items, 'billing.empty'));
-      } catch (error) {
-        if (current()) content.innerHTML = `<p class="form-error" role="alert">${errorHtml(error, 'errors.billingRetry')}</p>`;
-      }
-    }
 
     async function openAuthorPage(authorId, options = {}) {
-      if (state.authToken && !state.userId) await sessionIdentityReady;
+      if (state.authToken && !state.userId) {
+        const source = location.hash;
+        await sessionIdentityReady;
+        if (source !== location.hash || lifecycle.signal.aborted) return;
+      }
       if (isOwnAuthor(authorId, state.userId)) { route('profile'); return; }
       route('author', { ...options, authorId });
     }
@@ -976,7 +1008,6 @@ const demoArtworks = [
           pricingFailed = true;
           referenceImageAvailable = false;
           renderParameterOptions();
-          bindText(document.getElementById('quotaCostHint'), () => t("generation.pricingUnavailable"));
           showToast(() => t("errors.pricingLoad"));
           return false;
         }
@@ -1208,9 +1239,16 @@ const demoArtworks = [
       } catch (error) { /* Storage may be disabled. */ }
     }
 
-    async function restoreSessions() {
-      // The old cache is only migration evidence. Never restore cached HTML as live tasks.
-      historyReady = false;
+    // Public pages and the wallet never need the private studio history.
+    // A task link and the studio route can ask for it in the same turn.
+    function ensureHistory(taskId) {
+      if (!state.loggedIn || (historyReady && (!taskId || serverTasks.has(taskId)))) return;
+      if (historyRequest) return historyRequest;
+      const request = restoreServerHistory().finally(() => {
+        if (request === historyRequest) historyRequest = null;
+      });
+      historyRequest = request;
+      return request;
     }
 
     function clearGenerationHistory() {
@@ -1225,11 +1263,13 @@ const demoArtworks = [
       personalHome?.reset();
       closeProfile(false);
       document.getElementById('profileIdentityForm').reset();
-      for (const id of ['profileEmail', 'profileStatus', 'profileCreatedAt', 'profileIdentityMessage']) document.getElementById(id).textContent = '';
-      creditHistoryVersion += 1; creditHistoryLoading = false;
-      creditHistoryBackdrop.classList.add('hidden'); creditHistoryContent.replaceChildren();
-      rechargeRedeem.close(false);
-      redeemBackdrop.classList.add('hidden'); document.getElementById('redeemCode').value = '';
+      for (const id of ['profileEmail', 'profileStatus', 'profileCreatedAt', 'profileIdentityMessage']) {
+        bindText(document.getElementById(id), () => '');
+      }
+      accountCenter.reset();
+      historyPanel.reset();
+      paymentUi.reset();
+      rechargeRedeem.close();
       taskPolls.forEach(id => clearTimeout(id));
       taskPolls.clear();
       closeImagePreview();
@@ -1239,6 +1279,7 @@ const demoArtworks = [
       sessionTimelines.clear();
       serverTasks.clear();
       historyReady = false;
+      historyRequest = null;
       document.querySelectorAll('.session-row').forEach(row => row.remove());
       sessionsStorageKey = '';
       renderNewConversationState();
@@ -1259,23 +1300,26 @@ const demoArtworks = [
       const sessionResponse = await fetch('/api/user/generation/sessions/restore', {
         method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(legacy)
       });
+      if (token !== state.authToken || lifecycle.signal.aborted) return;
+      if (sessionResponse.status === 401) return expireAccount();
       if (!sessionResponse.ok) throw new Error('Session history unavailable');
       const sessions = await sessionResponse.json();
       const response = await fetch('/api/user/generation/tasks', { headers: { Authorization: `Bearer ${token}` } });
+      if (token !== state.authToken || lifecycle.signal.aborted) return;
+      if (response.status === 401) return expireAccount();
       if (!response.ok) throw new Error('History unavailable');
       const tasks = await response.json();
-      if (token !== state.authToken) return;
-      const previous = state.currentSessionId;
+      if (token !== state.authToken || lifecycle.signal.aborted) return;
       const processingTaskIds = [];
       taskPolls.forEach(clearTimeout); taskPolls.clear(); serverTasks.clear(); sessionTimelines.clear();
       document.querySelectorAll('.session-row').forEach(row => row.remove());
       state.currentSessionId = null;
       for (const session of [...sessions].reverse()) {
-        createSessionFromPrompt(session.title, session.id);
-        const row = document.querySelector(`[data-session-id="${session.id}"]`);
+        const row = createSessionRow(session.title, session.id);
         row.dataset.latestAt = session.latest_at;
         row.querySelector('.session-item').textContent = session.title;
-        const timeline = document.getElementById('timeline'); timeline.innerHTML = '';
+        // A late history response must not reset a draft, upload or reference import.
+        const timeline = document.createElement('div');
         // The API does not guarantee a stable order. Always render the
         // conversation timeline oldest-first so refresh/login produces the
         // same history order every time.
@@ -1289,17 +1333,12 @@ const demoArtworks = [
           if (processing) processingTaskIds.push({ taskId: task.id, sessionId: session.id });
         }
         addDateHeadings(timeline);
-        persistCurrentSession();
+        sessionTimelines.set(session.id, timeline.innerHTML);
       }
       historyReady = true;
       sortSessionRows();
-      // Restoring history must not implicitly open a conversation. The
-      // generation module always starts in a clean “new conversation” state;
-      // users can explicitly open any persisted session from the sidebar.
-      // Keep the previous session id only as migration context while the
-      // server-backed session list is rebuilt above.
-      void previous;
-      renderNewConversationState();
+      persistSessions();
+      window.lucide?.createIcons();
       // Refresh tasks that were still active when the page was reloaded.
       // Without this, the restored HTML kept the old “processing” label
       // forever because only newly submitted tasks started polling.
@@ -1353,23 +1392,27 @@ const demoArtworks = [
       if (window.lucide) lucide.createIcons();
     }
 
-    function createSessionFromPrompt(prompt, sessionId = crypto.randomUUID()) {
-      changeDraftContext();
-      const english = document.documentElement.lang === 'en';
+    function createSessionRow(prompt, sessionId) {
       const normalized = prompt.replace(/\s+/g, ' ').trim() || (t("generation.referenceCreation"));
       const limit = 14;
       const characters = [...normalized];
       const name = characters.length > limit ? `${characters.slice(0, limit).join('')}…` : normalized;
       const row = document.createElement('div');
-      row.className = 'session-row active';
+      row.className = 'session-row';
       row.dataset.sessionId = sessionId;
       row.dataset.latestAt = new Date().toISOString();
       row.innerHTML = `<span class="session-thumb hidden"><img alt=""></span><button class="session-item" type="button"></button><button class="icon-btn session-rename" type="button"><i data-lucide="pencil" aria-hidden="true"></i></button><button class="icon-btn session-delete" type="button"><i data-lucide="trash-2" aria-hidden="true"></i></button>`;
       row.querySelector('.session-item').textContent = name;
       bindAttr(row.querySelector('.session-rename'), 'aria-label', () => `${t("common.rename")} ${name}`);
       bindAttr(row.querySelector('.session-delete'), 'aria-label', () => `${t("common.delete")} ${name}`);
-      document.querySelectorAll('.session-row').forEach(item => item.classList.remove('active'));
       document.querySelector('.session-label').insertAdjacentElement('afterend', row);
+      return row;
+    }
+
+    function createSessionFromPrompt(prompt, sessionId = crypto.randomUUID()) {
+      changeDraftContext();
+      document.querySelectorAll('.session-row').forEach(item => item.classList.remove('active'));
+      createSessionRow(prompt, sessionId).classList.add('active');
       state.currentSessionId = sessionId;
       sessionTimelines.set(sessionId, '');
       persistSessions();
@@ -1406,7 +1449,8 @@ const demoArtworks = [
         const response = await fetch(`/api/user/generation/tasks/${taskId}`, {
           headers: { Authorization: `Bearer ${state.authToken}` }
         });
-        if (response.status === 404 || response.status === 401) return;
+        if (token !== state.authToken || response.status === 404) return;
+        if (response.status === 401) return expireAccount();
         if (!response.ok) throw new UiError("errors.taskStatus");
         const task = await response.json();
         if (token !== state.authToken || !sessionTimelines.has(generationSessionId)) return;
@@ -1414,6 +1458,7 @@ const demoArtworks = [
         if (state.currentSessionId !== generationSessionId) host.innerHTML = sessionTimelines.get(generationSessionId) || '';
         const article = host.querySelector(`[data-task-id="${taskId}"]`);
         if (!article) return;
+        const priorStatus = serverTasks.get(taskId)?.status;
         const processing = updateTaskStatus(task, article);
         if (state.currentSessionId === generationSessionId) {
           if (window.lucide) lucide.createIcons();
@@ -1428,7 +1473,10 @@ const demoArtworks = [
         }
         if (token !== state.authToken) return;
         if (processing) taskPolls.set(taskId, setTimeout(() => pollGenerationTask(taskId, generationSessionId), 5000));
-        else await validateStoredSession();
+        else if (priorStatus !== task.status) {
+          if (task.status === 'succeeded' || task.status === 'partially_succeeded') personalHome.refreshCreations();
+          await refreshBalance();
+        }
       } catch (error) {
         if (token !== state.authToken || !sessionTimelines.has(generationSessionId)) return;
         showToast(() => t("errors.taskStatusRetry"));
@@ -1716,8 +1764,12 @@ const demoArtworks = [
         const row = document.querySelector(`[data-session-id="${generationSessionId}"]`);
         if (row) row.dataset.latestAt = result.createdAt;
         sortSessionRows();
-        state.creditsRemaining = Math.max(0, state.creditsRemaining - result.reservedPoints);
+        const reserved = result.reservedPoints;
+        state.creditsRemaining = Number.isSafeInteger(state.creditsRemaining) && Number.isSafeInteger(reserved)
+          && reserved >= 0 && reserved <= state.creditsRemaining ? state.creditsRemaining - reserved : null;
+        state.frozenPoints = null;
         updateQuota();
+        if (accountSection(state.page)) void refreshBalance();
         persistCurrentSession();
         showToast(() => t("generation.taskQueued"));
         await pollGenerationTask(result.id, generationSessionId);
@@ -1746,7 +1798,7 @@ const demoArtworks = [
 
     document.querySelectorAll('[data-route]').forEach(button => button.addEventListener('click', () => {
       if (button.dataset.route === 'login' && state.loggedIn) return showToast(() => t("auth.alreadySignedIn"));
-      route(button.dataset.route);
+      route(button.dataset.route, { source: button });
     }));
     document.getElementById('inspirationSearch').addEventListener('input', event => {
       state.query = event.target.value;
@@ -1867,33 +1919,11 @@ const demoArtworks = [
       if (document.getElementById('generationSearchControl').classList.contains('expanded')) collapseGenerationSearch();
       openGenerationFilter(button);
     }));
-    document.getElementById('accountMenuButton').addEventListener('click', event => {
-      event.stopPropagation();
-      const menu = document.getElementById('accountMenu');
-      menu.classList.toggle('hidden');
-      event.currentTarget.setAttribute('aria-expanded', String(!menu.classList.contains('hidden')));
-    });
-    document.getElementById('rechargeMenuButton').addEventListener('click', () => route('recharge'));
-    document.getElementById('redeemMenuButton').addEventListener('click', () => route('redeem'));
-    document.getElementById('billingMenuButton').addEventListener('click', () => route('billing'));
-    document.querySelectorAll('[data-account-back]').forEach(button => button.addEventListener('click', accountBack));
-    document.getElementById('redeemPageForm').addEventListener('submit', submitRedeemPage);
-    document.getElementById('rechargeContinue').addEventListener('click', () => route('generate'));
-    document.querySelector('[data-billing-tab=orders]').addEventListener('click',()=>paymentUi.billing());
-    document.querySelector('[data-billing-tab=credits]').addEventListener('click',loadBillingPage);
-    document.getElementById('accountMenu').addEventListener('click', event => event.stopPropagation());
     listenDocument('click', event => {
-      document.getElementById('accountMenu').classList.add('hidden');
-      document.getElementById('accountMenuButton').setAttribute('aria-expanded', 'false');
       if (!event.target.closest('.generation-filter, .generation-filter-menu')) closeGenerationMenu();
       if (!event.target.closest('#generationSearchControl')) collapseGenerationSearch();
 
       if (!event.target.closest('.search-wrap')) document.getElementById('searchHistoryPanel').classList.add('hidden');
-    });
-    document.getElementById('themeMenuButton').addEventListener('click', () => {
-      const options = document.getElementById('themeOptions');
-      options.classList.toggle('hidden');
-      document.getElementById('themeMenuButton').setAttribute('aria-expanded', String(!options.classList.contains('hidden')));
     });
     const themeStorageKey = 'dream-space-theme';
     const systemThemeQuery = window.matchMedia('(prefers-color-scheme: dark)');
@@ -1905,16 +1935,14 @@ const demoArtworks = [
       const dark = preference === 'dark' || (preference === 'system' && systemThemeQuery.matches);
       document.body.classList.toggle('theme-dark', dark);
       document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
-      document.querySelectorAll('[data-theme]').forEach(item => item.classList.toggle('active', item.dataset.theme === preference));
-      const themeNames = {system:t('theme.system'),light:t('theme.light'),dark:t('theme.dark')};
-      document.getElementById('themeLabel').textContent = themeNames[preference];
+      document.querySelectorAll('[data-dark-mode]').forEach(input => { input.checked = dark; });
+      document.getElementById('systemTheme').disabled = preference === 'system';
       try { localStorage.setItem(themeStorageKey, preference); } catch (error) { /* File previews may disable storage. */ }
     }
-    document.querySelectorAll('[data-theme]').forEach(button => button.addEventListener('click', () => {
-      applyThemePreference(button.dataset.theme);
-      document.getElementById('themeOptions').classList.add('hidden');
-      document.getElementById('themeMenuButton').setAttribute('aria-expanded', 'false');
+    document.querySelectorAll('[data-dark-mode]').forEach(input => input.addEventListener('change', () => {
+      applyThemePreference(input.checked ? 'dark' : 'light');
     }));
+    document.getElementById('systemTheme').addEventListener('click', () => applyThemePreference('system'));
     systemThemeQuery.addEventListener?.('change', () => { if (themePreference === 'system') applyThemePreference('system'); }, { signal: lifecycle.signal });
     applyThemePreference(themePreference);
     const focusMessages = ['explore.thoughtDefault','explore.thoughtCraft','explore.thoughtAttempt','explore.thoughtBegin','explore.thoughtExpress','explore.thoughtCurious','explore.thoughtStep','explore.thoughtBeauty'];
@@ -1946,27 +1974,21 @@ const demoArtworks = [
         button.querySelector('.filter-label').textContent = value === 'all' ? baseLabels[key] : generationOptionLabel(option);
       });
     }
-    const applyInterfaceLanguage = language => setLocale(language);
     document.getElementById('dailyFocus').addEventListener('click', () => setMotivation(getLocale(), true));
     setMotivation(getLocale(), true);
     bindText(document.getElementById('studioDate'), () => formatDate(new Date(), { month:'short',day:'numeric',weekday:'short' }));
     const legalBackdrop = document.getElementById('legalBackdrop');
+    let legalTrigger;
     const openLegal = titleKey => {
+      legalTrigger = document.activeElement;
       bindText(document.getElementById('legalTitle'), () => t("legal.namedTitle", {p0: t(titleKey)}));
       legalBackdrop.classList.remove('hidden');
       document.getElementById('legalClose').focus();
     };
-    const closeLegal = () => legalBackdrop.classList.add('hidden');
-    document.getElementById('legalMenuButton').addEventListener('click', () => openLegal("legal.platformTerms"));
+    const closeLegal = () => { legalBackdrop.classList.add('hidden'); legalTrigger?.focus(); };
     document.querySelectorAll('[data-legal]').forEach(button => button.addEventListener('click', event => { event.preventDefault(); openLegal(button.dataset.legal); }));
     document.getElementById('legalClose').addEventListener('click', closeLegal);
     legalBackdrop.addEventListener('click', event => { if (event.target === legalBackdrop) closeLegal(); });
-    const creditHistoryBackdrop = document.getElementById('creditHistoryBackdrop');
-    const creditHistoryButton = document.getElementById('creditHistoryButton');
-    let creditHistoryTrigger = creditHistoryButton;
-    const closeCreditHistory = () => { creditHistoryBackdrop.classList.add('hidden'); creditHistoryTrigger?.focus(); };
-    document.getElementById('creditHistoryClose').addEventListener('click', closeCreditHistory);
-    creditHistoryBackdrop.addEventListener('click', event => { if (event.target === creditHistoryBackdrop) closeCreditHistory(); });
     const announcementBackdrop = document.getElementById('announcementBackdrop');
     const announcementButton = document.getElementById('announcementButton');
     const announcementBadge = document.getElementById('announcementBadge');
@@ -2001,135 +2023,14 @@ const demoArtworks = [
     document.getElementById('announcementClose').addEventListener('click', closeAnnouncements);
     announcementBackdrop.addEventListener('click', event => { if (event.target === announcementBackdrop) closeAnnouncements(); });
     loadAnnouncements().then(result => { if (result?.unread) showToast(() => t("announcements.new")); });
-    let creditHistoryCursors = [null], creditHistoryPageIndex = 0, creditHistoryNextCursor = null;
-    let creditHistoryLoading = false, creditHistoryVersion = 0;
-    let creditHistoryAppliedRange = creditHistoryDateRange('today');
-    const creditHistoryContent = document.getElementById('creditHistoryContent');
-    const creditHistoryMarkup = () => `<p class="credit-history-note">${h("billing.note")}</p><div class="credit-history-filters"><div id="creditHistoryDateFilter"></div></div><p class="form-error hidden" id="creditHistoryDateError" role="alert"></p>${creditHistoryTable()}<div class="credit-history-pagination"><button class="action-btn" type="button" data-history-prev disabled>${h("common.previousPage")}</button><span data-history-page aria-live="polite">${h("billing.firstPage")}</span><button class="action-btn" type="button" data-history-next disabled>${h("common.nextPage")}</button></div><p class="form-error hidden" data-history-error role="status" aria-live="polite"><span data-history-error-copy></span><button class="action-btn" type="button" data-history-retry>${h("common.retry")}</button></p>`;
-    let creditHistoryDatePicker, creditHistoryLocaleOff;
-    const mountCreditHistoryDatePicker = () => {
-      const host = creditHistoryContent.querySelector('#creditHistoryDateFilter');
-      if (!host || host.shadowRoot) return;
-      const initialToday = (() => { const date = new Date(); return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`; })();
-      creditHistoryDatePicker = mountDateRangePicker(host, {
-        mode: 'date-range', locale: getLocale().startsWith('en') ? 'en' : 'zh', presets: ['today', '7d', '30d', 'all'], requireCompleteRange: true,
-        from: initialToday, to: initialToday, defaultToday: true,
-        onApply: range => {
-          const applied = range.from || range.to
-            ? creditHistoryDateRange('custom', range.from, range.to)
-            : creditHistoryDateRange('all');
-          if (!applied) {
-            const error = creditHistoryContent.querySelector('#creditHistoryDateError');
-            bindText(error, () => t("errors.invalidDateRange")); error.classList.remove('hidden'); return;
-          }
-          creditHistoryAppliedRange = applied;
-          creditHistoryCursors = [null]; creditHistoryPageIndex = 0; creditHistoryNextCursor = null; creditHistoryVersion += 1; creditHistoryLoading = false;
-          creditHistoryContent.querySelector('#creditHistoryDateError')?.classList.add('hidden');
-          void loadCreditHistory();
-        }
-      });
-      creditHistoryLocaleOff?.();
-      creditHistoryLocaleOff = onLocaleChange(locale => creditHistoryDatePicker?.setLocale(locale.startsWith('en') ? 'en' : 'zh'), lifecycle.signal);
-    };
-    const loadCreditHistory = async () => {
-      if (creditHistoryLoading) return;
-      const version = creditHistoryVersion, token = state.authToken;
-      creditHistoryLoading = true;
-      const previousButton = creditHistoryContent.querySelector('[data-history-prev]'), nextButton = creditHistoryContent.querySelector('[data-history-next]');
-      const requestError = creditHistoryContent.querySelector('[data-history-error]');
-      const body = creditHistoryContent.querySelector('tbody');
-      if (previousButton) previousButton.disabled = true;
-      if (nextButton) nextButton.disabled = true;
-      if (requestError) requestError.classList.add('hidden');
-      if (!body) bindText(creditHistoryContent, () => t("common.loading"));
-      else { body.innerHTML = creditHistoryNotice('billing.loadingRecords'); creditHistoryContent.setAttribute('aria-busy', 'true'); }
-      bindText(creditHistoryContent.querySelector('[data-history-page]'), () => t("billing.pageLoading", {p0: creditHistoryPageIndex + 1}));
-      try {
-        const query = new URLSearchParams({ limit: '30' });
-        const cursor = creditHistoryCursors[creditHistoryPageIndex]; if (cursor) query.set('cursor', cursor);
-        creditHistoryNextCursor = null;
-        const dateRange = creditHistoryAppliedRange;
-        if (dateRange.from) query.set('from', dateRange.from);
-        if (dateRange.to) query.set('to', dateRange.to);
-        const response = await fetch(`/api/user/credits/history/page?${query}`, { cache: 'no-store', headers: { Authorization: `Bearer ${token}` } });
-        if (!response.ok) { if (response.status === 401) void validateStoredSession(); throw new UiError("errors.recordsLoadShort"); }
-        const page = await response.json(); if (version !== creditHistoryVersion || token !== state.authToken) return;
-        if (!body) { creditHistoryContent.innerHTML = creditHistoryMarkup(); mountCreditHistoryDatePicker(); }
-        creditHistoryContent.querySelector('tbody').innerHTML = creditHistoryRows(page.items);
-        creditHistoryNextCursor = page.nextCursor;
-        creditHistoryCursors[creditHistoryPageIndex + 1] = creditHistoryNextCursor;
-        bindText(creditHistoryContent.querySelector('[data-history-page]'), () => t("billing.pageCount", {p0: creditHistoryPageIndex + 1, p1: page.items.length}));
-        creditHistoryContent.querySelector('[data-history-prev]').disabled = creditHistoryLoading || creditHistoryPageIndex === 0;
-        creditHistoryContent.querySelector('[data-history-next]').disabled = creditHistoryLoading || !creditHistoryNextCursor;
-      } catch {
-        if (version !== creditHistoryVersion || token !== state.authToken) return;
-        if (body) body.innerHTML = creditHistoryNotice('errors.recordsRetry');
-        bindText(creditHistoryContent.querySelector('[data-history-page]'), () => t("billing.pageFailed", {p0: creditHistoryPageIndex + 1}));
-        if (requestError) { bindText(requestError.querySelector('[data-history-error-copy]'), () => t("errors.recordsLoad")); requestError.classList.remove('hidden'); }
-      } finally {
-        if (version === creditHistoryVersion) {
-          creditHistoryLoading = false; creditHistoryContent.setAttribute('aria-busy', 'false');
-          if (creditHistoryContent.querySelector('tbody')) {
-            creditHistoryContent.querySelector('[data-history-prev]').disabled = creditHistoryPageIndex === 0;
-            creditHistoryContent.querySelector('[data-history-next]').disabled = !creditHistoryNextCursor;
-          }
-        }
-      }
-    };
-    creditHistoryContent.addEventListener('click', event => {
-      if (event.target.closest('[data-history-prev]') && creditHistoryPageIndex > 0 && !creditHistoryLoading) { creditHistoryPageIndex -= 1; void loadCreditHistory(); }
-      if (event.target.closest('[data-history-next]') && creditHistoryNextCursor && !creditHistoryLoading) { creditHistoryPageIndex += 1; void loadCreditHistory(); }
-      if (event.target.closest('[data-history-retry]')) void loadCreditHistory();
-    });
-    creditHistoryButton.addEventListener('click', () => {
-      if (!state.loggedIn) return route('profile');
-      creditHistoryTrigger = creditHistoryButton; creditHistoryVersion += 1; creditHistoryLoading = false;
-      creditHistoryCursors = [null]; creditHistoryPageIndex = 0; creditHistoryNextCursor = null; creditHistoryAppliedRange = creditHistoryDateRange('today');
-      document.getElementById('accountMenu').classList.add('hidden'); creditHistoryBackdrop.classList.remove('hidden');
-      document.getElementById('creditHistoryClose').focus(); creditHistoryDatePicker?.destroy(); creditHistoryContent.innerHTML = creditHistoryMarkup(); mountCreditHistoryDatePicker(); void loadCreditHistory();
-    });
-    const redeemBackdrop = document.getElementById('redeemBackdrop');
-    const redeemButton = document.getElementById('redeemButton');
-    const closeRedeem = () => { redeemBackdrop.classList.add('hidden'); redeemButton.focus(); };
-    redeemButton.addEventListener('click', () => {
-      if (!state.loggedIn) return route('login', { skipAuth: true });
-      document.getElementById('accountMenu').classList.add('hidden');
-      redeemBackdrop.classList.remove('hidden');
-      document.getElementById('redeemError').textContent = '';
-      document.getElementById('redeemCode').value = '';
-      document.getElementById('redeemCode').focus();
-    });
-    document.getElementById('redeemClose').addEventListener('click', closeRedeem);
-    redeemBackdrop.addEventListener('click', event => { if (event.target === redeemBackdrop) closeRedeem(); });
-    document.getElementById('redeemForm').addEventListener('submit', async event => {
-      event.preventDefault();
-      if (!state.loggedIn) return route('login', { skipAuth: true });
-      const code = document.getElementById('redeemCode').value.trim();
-      const error = document.getElementById('redeemError'); const submit = document.getElementById('redeemSubmit');
-      if (!code) { bindText(error, () => t("errors.codeRequired")); return; }
-      submit.disabled = true; bindText(error, () => t("payment.redeeming"));
-      try {
-        const response = await fetch('/api/user/entitlements/redeem', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.authToken}` }, body: JSON.stringify({ code }) });
-        const result = await response.json().catch(() => null);
-        if (!response.ok) throw apiError(result, 'errors.invalidRedemption', {
-          status: response.status, uncertain: 'errors.redemptionUncertain'
-        });
-        await validateStoredSession();
-        if (state.page === 'profile') await personalHome.refreshProfile();
-        error.textContent = ''; closeRedeem(); showToast(() => t("payment.redeemedPoints", {p0: result?.points || 0}));
-      } catch (failure) { bindText(error, () => errorText(failure, 'errors.redemptionUncertain')); }
-      finally { submit.disabled = false; }
-    });
     const profileBackdrop = document.getElementById('profileBackdrop');
-    const profileButton = document.getElementById('profileMenuButton');
     const profileClose = document.getElementById('profileClose');
-    const profileAvatar = document.getElementById('profileAvatar');
-    let profileAvatarUrl = null, profileTrigger = null, profileRenderVersion = 0;
+    let profileTrigger = null, profileRenderVersion = 0;
     const closeProfile = (restoreFocus = true) => {
       profileRenderVersion += 1; profileBackdrop.classList.add('hidden'); document.body.classList.remove('profile-dialog-open');
-      if (profileAvatarUrl) { URL.revokeObjectURL(profileAvatarUrl); profileAvatarUrl = null; }
       document.getElementById('profilePasswordForm').reset(); document.getElementById('profilePasswordMessage').textContent = '';
-      if (restoreFocus) (profileTrigger?.getClientRects().length ? profileTrigger : document.getElementById('accountMenuButton')).focus();
+      if (restoreFocus) (profileTrigger?.getClientRects().length ? profileTrigger :
+        [...document.querySelectorAll('[data-profile-trigger]')].find(button => button.getClientRects().length))?.focus();
     };
     const renderProfile = async ({ preserveIdentity = false } = {}) => {
       const version = ++profileRenderVersion, token = state.authToken;
@@ -2137,7 +2038,9 @@ const demoArtworks = [
       loading.classList.remove('hidden'); bindText(loading, () => t("profile.loading")); details.classList.add('hidden');
       try {
         const response = await fetch('/api/user/auth/profile', { cache: 'no-store', headers: { Authorization: `Bearer ${token}` } });
-        if (!response.ok) { if (response.status === 401) void validateStoredSession(); throw new UiError("errors.profileLoad"); }
+        if (token !== state.authToken) return false;
+        if (response.status === 401) return expireAccount();
+        if (!response.ok) throw new UiError('errors.profileLoad');
         const profile = await response.json(); if (token !== state.authToken || version !== profileRenderVersion) return false;
         document.getElementById('profileEmail').textContent = profile.email || '—';
         const accountStatus = ['active', 'banned', 'disabled'].includes(profile.status)
@@ -2149,19 +2052,7 @@ const demoArtworks = [
           document.getElementById('profileBiography').value = profile.biography || '';
           document.getElementById('profileIdentityMessage').textContent = '';
         }
-        personalHome.setProfile(profile); updateQuota();
-        profileAvatar.replaceChildren();
-        if (profileAvatarUrl) { URL.revokeObjectURL(profileAvatarUrl); profileAvatarUrl = null; }
-        if (profile.avatarAvailable) {
-          const imageResponse = await fetch('/api/user/auth/profile/avatar', { cache: 'no-store', headers: { Authorization: `Bearer ${token}` } });
-          if (imageResponse.ok) {
-            const blob = await imageResponse.blob();
-            if (token !== state.authToken || version !== profileRenderVersion) return false;
-            profileAvatarUrl = URL.createObjectURL(blob); const image = document.createElement('img'); image.src = profileAvatarUrl; bindAttr(image, 'alt', () => t("profile.avatar")); profileAvatar.append(image);
-          }
-        }
-        if (token !== state.authToken || version !== profileRenderVersion) return false;
-        if (!profileAvatar.children.length) profileAvatar.innerHTML = '<i data-lucide="user-round" aria-hidden="true"></i>';
+        personalHome.setProfile(profile, { refreshAvatar: preserveIdentity });
         document.getElementById('profileAvatarReset').classList.toggle('hidden', !profile.avatarAvailable);
         loading.classList.add('hidden'); details.classList.remove('hidden');
         if (window.lucide) lucide.createIcons(); return true;
@@ -2172,7 +2063,7 @@ const demoArtworks = [
     };
     const openProfile = async (trigger, section = 'identity') => {
       if (!state.loggedIn) return route('profile');
-      profileTrigger = trigger; document.getElementById('accountMenu').classList.add('hidden');
+      profileTrigger = trigger;
       profileBackdrop.classList.remove('hidden'); document.body.classList.add('profile-dialog-open'); profileClose.focus();
       const loaded = await renderProfile();
       if (loaded && !profileBackdrop.classList.contains('hidden')) {
@@ -2180,12 +2071,16 @@ const demoArtworks = [
         target.focus(); target.scrollIntoView({ block: 'nearest' });
       }
     };
-    personalHome = mountPersonalHome({ state, request: fetch, signal: lifecycle.signal, showToast,
-      onEditProfile: openProfile, onUnauthorized: () => { void validateStoredSession(); },
+    personalHome = mountPersonalHome({
+      state, request: (url, options) => window.fetch(url, { signal: lifecycle.signal, ...options }),
+      signal: lifecycle.signal, showToast, refreshBalance,
+      onEditProfile: openProfile, onUnauthorized: expireAccount,
       onOpenAuthor: authorId => { void openAuthorPage(authorId); },
       onOpenTask: async item => {
+        const token = state.authToken;
         route('generate');
-        if (!historyReady || !serverTasks.has(item.taskId)) await restoreServerHistory();
+        await ensureHistory(item.taskId);
+        if (state.page !== 'generate' || token !== state.authToken) return;
         const task = serverTasks.get(item.taskId);
         if (!task?.sessionId || !sessionTimelines.has(task.sessionId)) { showToast(() => t("errors.taskUnavailable")); return; }
         loadSession(task.sessionId);
@@ -2195,10 +2090,13 @@ const demoArtworks = [
     publicAuthor = mountPublicAuthor({ request: fetch, signal: lifecycle.signal,
       onBack: () => route('inspiration', { skipAuth: true }),
       getAuthToken: key => key === 'userId' ? state.userId : state.authToken,
-      onRequireLogin: () => route('login', { skipAuth: true }),
+      onRequireLogin: () => {
+        if (state.loggedIn) expireAccount();
+        state.pendingIntent = { type: 'route', page: 'author' };
+        route('login');
+      }, showToast,
       onOpenWork: (index, collection, authorId) => openDetail(index, collection, authorId)
     });
-    profileButton.addEventListener('click', () => route('profile'));
     profileClose.addEventListener('click', () => closeProfile());
     profileBackdrop.addEventListener('click', event => { if (event.target === profileBackdrop) closeProfile(); });
     document.getElementById('profileIdentityForm').addEventListener('submit', async event => {
@@ -2211,7 +2109,8 @@ const demoArtworks = [
         const response = await fetch('/api/user/auth/profile/identity', { method: 'PATCH', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ nickname, biography }) });
         const result = await response.json().catch(() => null);
         if (token !== state.authToken) return;
-        if (!response.ok) { if (response.status === 401) void validateStoredSession(); throw apiError(result, "errors.profileSave"); }
+        if (response.status === 401) return expireAccount();
+        if (!response.ok) throw apiError(result, 'errors.profileSave');
         personalHome.setProfile(result); updateQuota();
         document.getElementById('profileNickname').value = result.nickname; document.getElementById('profileBiography').value = result.biography;
         bindText(message, () => t("profile.saved")); message.dataset.success = 'true';
@@ -2226,6 +2125,7 @@ const demoArtworks = [
       try {
         const form = new FormData(); form.append('file', file); const response = await fetch('/api/user/auth/profile/avatar', { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: form });
         if (token !== state.authToken) return;
+        if (response.status === 401) return expireAccount();
         if (!response.ok) throw new UiError("errors.avatarUpload");
         showToast(() => t("profile.avatarUpdated")); await renderProfile({ preserveIdentity: true });
       } catch (error) { if (token === state.authToken) showToast(() => errorText(error, 'errors.avatarUpload')); }
@@ -2235,7 +2135,9 @@ const demoArtworks = [
       const button = document.getElementById('profileAvatarReset'), token = state.authToken; button.disabled = true;
       try {
         const response = await fetch('/api/user/auth/profile/avatar', { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
-        if (token !== state.authToken) return; if (!response.ok) throw new UiError("errors.avatarReset");
+        if (token !== state.authToken) return;
+        if (response.status === 401) return expireAccount();
+        if (!response.ok) throw new UiError("errors.avatarReset");
         await renderProfile({ preserveIdentity: true }); showToast(() => t("profile.avatarReset"));
       } catch { if (token === state.authToken) showToast(() => t("errors.avatarResetRetry")); }
       finally { button.disabled = false; }
@@ -2250,29 +2152,29 @@ const demoArtworks = [
       try {
         const response = await fetch('/api/user/auth/profile/password', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ currentPassword, newPassword }) });
         if (token !== state.authToken) return;
+        if (response.status === 401) return expireAccount();
         if (!response.ok) { const error = await response.json().catch(() => null); throw apiError(error, "errors.passwordUpdate"); }
         bindText(message, () => t("auth.passwordUpdated")); setTimeout(() => { if (token === state.authToken) document.getElementById('accountAction').click(); }, 900);
       } catch (error) { if (token === state.authToken) bindText(message, () => errorText(error, 'errors.passwordUpdateRetry')); }
       finally { submit.disabled = false; }
     });
     document.getElementById('watermarkSwitch').addEventListener('change', event => showToast(() => event.target.checked ? t("account.watermarkEnabled") : t("account.watermarkDisabled")));
-    document.getElementById('accountAction').addEventListener('click', async () => {
-      if (!state.loggedIn) return route('login', { skipAuth: true });
-      try {
-        await fetch('/api/user/auth/logout', {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${state.authToken}` }
-        });
-      } catch (error) { /* Local session is cleared even when the service is unavailable. */ }
-      closeProfile(false); document.getElementById('profileIdentityForm').reset();
-      state.loggedIn = false;
-      state.authToken = '';
-      clearGenerationHistory();
-      syncAccountState();
-      route('inspiration', { skipAuth: true });
-      showToast(() => t("auth.signedOut"));
+    document.getElementById('accountAction').addEventListener('click', () => {
+      if (!state.loggedIn) return;
+      const token = state.authToken;
+      forgetAccount();
+      route('inspiration');
+      showToast(() => t('auth.signedOut'));
+      void fetch('/api/user/auth/logout', {
+        method: 'POST', headers: { Authorization: 'Bearer ' + token }, keepalive: true
+      }).catch(() => { /* The local session has already been cleared. */ });
     });
-    document.getElementById('loginClose').addEventListener('click', () => route(state.previousPage === 'login' ? 'inspiration' : state.previousPage, { skipAuth: true }));
+    let loginAttempt = 0;
+    document.getElementById('loginClose').addEventListener('click', () => {
+      state.pendingIntent = null;
+      const back = state.previousPage;
+      route(back === 'author' && currentAuthorId || back === 'detail' && detailArtworks.length ? back : 'inspiration');
+    });
     const loginModeButton = document.getElementById('loginModeButton');
     const registerModeButton = document.getElementById('registerModeButton');
     const registrationFields = document.querySelectorAll('#loginForm .register-only');
@@ -2341,6 +2243,10 @@ const demoArtworks = [
       if (registering && (password.length < 8 || password.length > 72)) { bindText(error, () => t("errors.passwordLength")); return; }
       if (registering && !agreement.checked) { bindText(error, () => t("errors.agreementRequired")); return; }
       bindText(error, () => registering ? t("auth.creatingAccount") : t("auth.signingIn"));
+      const submit = document.getElementById('loginSubmit');
+      if (submit.disabled) return;
+      submit.disabled = true;
+      const attempt = ++loginAttempt;
       let loginResult;
       try {
         const response = await fetch(registering ? '/api/user/auth/register' : '/api/user/auth/login', {
@@ -2351,17 +2257,21 @@ const demoArtworks = [
             : { username, password })
         });
         loginResult = await response.json();
+        if (attempt !== loginAttempt || lifecycle.signal.aborted) return;
         if (!response.ok) {
           const fallback = registering ? (response.status >= 500 ? 'errors.registerUnavailable' : 'errors.registerFailed')
             : response.status === 401 ? 'errors.invalidCredentials' : 'errors.loginUnavailable';
           throw apiError(loginResult, fallback, {status: response.status});
         }
       } catch (loginFailure) {
+        if (attempt !== loginAttempt || lifecycle.signal.aborted) return;
+        submit.disabled = false;
         bindText(error, () => errorText(loginFailure, registering ? 'errors.registerUnavailable' : 'errors.loginUnavailable'));
         return;
       }
       clearGenerationHistory();
       state.authToken = loginResult.token;
+      try { localStorage.setItem(authStorageKey, state.authToken); } catch { /* Memory-only session. */ }
       state.userId = loginResult.userId;
       sessionsStorageKey = `dream-space-generation-sessions:${loginResult.userId}`;
       state.loggedIn = true;
@@ -2369,8 +2279,6 @@ const demoArtworks = [
       state.creditsTotal = loginResult.creditsTotal;
       error.textContent = '';
       syncAccountState();
-      await restoreSessions();
-      await restoreServerHistory();
       const intent = state.pendingIntent;
       state.pendingIntent = null;
       if (intent?.type === 'transfer') {
@@ -2379,12 +2287,16 @@ const demoArtworks = [
         if (intent.usedDefaults) showToast(() => t('generation.useDefaults'));
         else if (!intent.withReference) showToast(() => t("auth.draftRestored"));
       }
-      else if (intent?.type === 'route') route(intent.page, { skipAuth: true });
+      else if (intent?.type === 'route') {
+        if (intent.page === 'author') void openAuthorPage(currentAuthorId);
+        else if (intent.page === 'detail') openDetail(state.selected);
+        else route(intent.page, { freshSession: true });
+      }
       else if (intent?.type === 'download') {
-        route('detail', { skipAuth: true });
+        openDetail(state.selected);
         downloadCurrentArtwork();
       }
-      else { route(state.previousPage === 'login' ? 'inspiration' : state.previousPage, { skipAuth: true }); showToast(() => registering ? t("auth.registered") : t("auth.signedIn")); }
+      else { route('profile', { freshSession: true }); showToast(() => registering ? t("auth.registered") : t("auth.signedIn")); }
     });
     document.getElementById('timeline').addEventListener('click', event => {
       const starter = event.target.closest('.starter-prompt');
@@ -2567,11 +2479,8 @@ const demoArtworks = [
     listenDocument('keydown', event => {
       if (event.key === 'Escape' && !document.getElementById('imagePreviewBackdrop').classList.contains('hidden')) { closeImagePreview(); return; }
       if (event.key === 'Escape' && !announcementBackdrop.classList.contains('hidden')) { closeAnnouncements(); return; }
-      if (event.key === 'Escape' && !creditHistoryBackdrop.classList.contains('hidden')) { closeCreditHistory(); return; }
-      if (event.key === 'Escape' && !redeemBackdrop.classList.contains('hidden')) { closeRedeem(); return; }
       if (event.key === 'Escape' && !profileBackdrop.classList.contains('hidden')) { closeProfile(); return; }
-      if (event.key === 'Escape' && !document.getElementById('rechargeRedeemBackdrop').classList.contains('hidden')) { rechargeRedeem.close(); return; }
-      const accountDialog = [profileBackdrop, creditHistoryBackdrop, redeemBackdrop,document.getElementById('rechargeRedeemBackdrop')].find(dialog => !dialog.classList.contains('hidden'));
+      const accountDialog = [legalBackdrop, announcementBackdrop, profileBackdrop].find(dialog => !dialog.classList.contains('hidden'));
       if (event.key === 'Tab' && accountDialog) {
         const focusable = [...accountDialog.querySelectorAll('button:not(:disabled), input:not(:disabled), textarea:not(:disabled)')].filter(node => !node.closest('.hidden'));
         if (focusable.length) {
@@ -2593,29 +2502,80 @@ const demoArtworks = [
     applyDraft();
     renderNewConversationState();
     syncAccountState();
-    const initialHash=location.hash.slice(1);
-    const returnedOrder=paymentReturnOrder(location.hash,location.search);
-    if(returnedOrder)sessionStorage.setItem('dreamspace.payment.return',returnedOrder);
-    const paypalReturned=paypalReturnContext(location.hash,location.search);
-    if(paypalReturned)sessionStorage.setItem('dreamspace.payment.paypal-return',JSON.stringify(paypalReturned));
-    const initialPage=/^recharge(?:\/(?:success|cancel))?(?:\?.*)?$/.test(initialHash)?'recharge':initialHash;
-    sessionIdentityReady = validateStoredSession();
-    sessionIdentityReady.then(async valid => {
-      if (valid) { await restoreSessions(); await restoreServerHistory(); }
-      if (location.hash.slice(1) !== initialHash) return;
-      if (initialPage === 'generate') route('generate');
-      else if (initialPage === 'profile') route('profile');
-      else if (['recharge','redeem','billing'].includes(initialPage)) route(initialPage);
-      else if (authorRouteId(initialPage)) await openAuthorPage(authorRouteId(initialPage));
-      else if (initialPage === 'login') route('login', { skipAuth: true });
-    });
-    window.addEventListener('hashchange', () => {
-      const hash=location.hash.slice(1), page=/^recharge(?:\/(?:success|cancel))?(?:\?.*)?$/.test(hash)?'recharge':hash, authorId = authorRouteId(page);
-      if (authorId) { if (state.page !== 'author' || authorId !== currentAuthorId) void openAuthorPage(authorId); return; }
-      if (pages[page] && page !== state.page && (['profile','recharge','redeem','billing'].includes(page) || ['profile','recharge','redeem','billing'].includes(state.page) || state.page === 'author' || page === 'detail')) route(page);
+    // Protected deep links wait for a verified session. A network error keeps
+    // the stored session but never reveals a cached private page.
+    let resumePage = '', recoveryId = 0;
+    async function recoverSession(page) {
+      const id = ++recoveryId;
+      resumePage = page;
+      Object.values(pages).forEach(element => element.classList.add('hidden'));
+      const waiting = document.getElementById('sessionPage');
+      waiting.classList.remove('hidden');
+      const retry = document.getElementById('sessionRetry');
+      retry.disabled = true;
+      bindText(document.getElementById('sessionStatus'), () => t('common.loading'));
+      sessionIdentityReady = validateStoredSession();
+      const valid = await sessionIdentityReady;
+      if (id !== recoveryId || resumePage !== page || waiting.classList.contains('hidden')) return;
+      retry.disabled = false;
+      if (!valid && state.authToken) {
+        bindText(document.getElementById('sessionStatus'), () => t('account.sessionRetry'));
+        return;
+      }
+      if (id === recoveryId && !waiting.classList.contains('hidden')) route(page, { freshSession: valid });
+    }
+    document.getElementById('sessionRetry').addEventListener('click', () => recoverSession(resumePage));
+    function captureReturn() {
+      const orderId = paymentReturnOrder(location.hash, location.search);
+      if (!orderId) return;
+      paymentReturn = paypalReturnContext(location.hash, location.search) || { orderId };
+      const url = new URL(location.href);
+      for (const key of ['order_id', 'token', 'PayerID', 'paypal_return', 'paypal_cancel']) url.searchParams.delete(key);
+      url.hash = 'recharge';
+      history.replaceState(history.state, '', url);
+    }
+    function readRoute(initial = false) {
+      let hash = location.hash.slice(1);
+      const target = accountRoute(hash);
+      if (target === 'recharge' || (initial && !hash)) {
+        captureReturn();
+        if (paymentReturn) hash = 'recharge';
+      }
+      const authorId = authorRouteId(hash);
+      const page = accountRoute(hash) || (['generate', 'login', 'detail', 'inspiration'].includes(hash) ? hash : 'inspiration');
+      if (initial && state.authToken) {
+        if (!authorId && (protectedRoutes.has(page) || page === 'login')) return recoverSession(page);
+        sessionIdentityReady = validateStoredSession();
+      }
+      if (authorId) {
+        if (state.page !== 'author' || authorId !== currentAuthorId) void openAuthorPage(authorId);
+        return;
+      }
+      if (page === 'detail' && !detailArtworks.length) return route('inspiration');
+      if (page !== state.page || (page === 'recharge' && paymentReturn) || !pages.session.classList.contains('hidden')) route(page);
+    }
+    readRoute(true);
+    window.addEventListener('hashchange', () => readRoute(), { signal: lifecycle.signal });
+    // Never carry private UI across a login/logout in a second tab.
+    const checkSharedAccount = () => {
+      let stored;
+      try { stored = localStorage.getItem(authStorageKey) || ''; } catch { return; }
+      if (stored !== state.authToken) {
+        forgetAccount();
+        location.reload();
+      }
+    };
+    window.addEventListener('storage', event => {
+      if (event.key === authStorageKey || event.key === null) checkSharedAccount();
+    }, { signal: lifecycle.signal });
+    window.addEventListener('pageshow', event => {
+      if (event.persisted) {
+        checkSharedAccount();
+        if (state.loggedIn && accountSection(state.page)) void refreshBalance();
+      }
     }, { signal: lifecycle.signal });
     onLocaleChange(() => {
-      applyThemePreference(themePreference); syncAccountState(); updateGenerationFilterLabels(); renderParameterOptions();
+      applyThemePreference(themePreference); personalHome.syncNavigation(); updateQuota(); updateGenerationFilterLabels(); renderParameterOptions();
       renderMasonry(); renderSearchHistory(); setMotivation(getLocale()); addDateHeadings(document.getElementById('timeline'));
       bindText(document.getElementById('costLabel'), () => guestQuickDraft() ? t('generation.signInToEstimate') : estimatedCostLabel());
       bindText(document.getElementById('studioDate'),()=>formatDate(new Date(),{month:'short',day:'numeric',weekday:'short'}));
@@ -2631,7 +2591,6 @@ const demoArtworks = [
     for (const key of referencePreviewUrls.keys()) disposePreview(key);
     paymentUi.stopPolling();
     assetUrls.forEach(url => URL.revokeObjectURL(url));
-    if (profileAvatarUrl) URL.revokeObjectURL(profileAvatarUrl);
     timers.forEach(id => window.clearTimeout(id));
     timers.clear();
   };

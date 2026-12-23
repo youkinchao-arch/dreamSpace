@@ -2,7 +2,7 @@ import * as localeRuntime from '../src/i18n.js';
 await localeRuntime.setLocale('zh-CN');
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { creditHistoryDateRange, creditHistorySize, creditHistoryTable, creditHistoryRows, creditHistoryNotice } from '../src/credit-history.js';
+import { mountCreditHistory, creditHistoryDateRange, creditHistorySize, creditHistoryTable, creditHistoryRows, creditHistoryNotice } from '../src/credit-history.js';
 import { dateRangeForPreset } from '../../../packages/ui/date-range-picker.js';
 
 test('shared presets resolve local calendar date ranges and all time', () => {
@@ -44,17 +44,19 @@ test('credit history size shows requested specifications, never guesses output d
 });
 
 // Exercise the actual ledger handlers without a real account or network writes.
-const { readFileSync } = await import('node:fs');
-const { runInNewContext } = await import('node:vm');
-const uiSource = readFileSync(new URL('../src/user-interface.js', import.meta.url), 'utf8');
 function ledgerHarness() {
   const elements = new Map();
   const element = key => {
     if (!elements.has(key)) elements.set(key, {
       value: '', textContent: '', innerHTML: '', disabled: false, listeners: {},
+      get children() { return this.innerHTML ? [{}] : []; },
       classList: { add() {}, remove() {}, toggle() {} },
       setAttribute() {}, focus() {},
-      querySelector: element,
+      querySelector(selector) {
+        if (selector === '.credit-history-row') return this.innerHTML.includes('class="credit-history-row') ? {} : null;
+        return element(selector);
+      },
+      replaceChildren() { this.innerHTML = ''; },
       addEventListener(type, callback) { this.listeners[type] = callback; }
     });
     return elements.get(key);
@@ -62,22 +64,18 @@ function ledgerHarness() {
   const requests = [];
   let applyDateRange;
   let nextResponse = async () => ({ ok: true, json: async () => ({ items: [], nextCursor: 'page-two' }) });
-  const start = uiSource.indexOf('    let creditHistoryCursors =');
-  const end = uiSource.indexOf('    const redeemBackdrop =', start);
-  runInNewContext(uiSource.slice(start, end), {
-    ...localeRuntime,
-    creditHistoryBackdrop: element('backdrop'), creditHistoryButton: element('button'), creditHistoryTrigger: null,
-    state: { loggedIn: true, authToken: 'test-token' },
-    document: { getElementById: element }, creditHistoryDateRange, creditHistoryTable, creditHistoryRows, creditHistoryNotice, URLSearchParams,
-    mountDateRangePicker(host, options) { host.shadowRoot = {}; applyDateRange = options.onApply; return { setLocale() {}, destroy() {} }; },
-    lifecycle: { signal: { addEventListener() {} } },
-    fetch: async url => { requests.push(new URL(url, 'http://localhost')); return nextResponse(); },
-    validateStoredSession() {}, route() {}
+  const state = { loggedIn: true, authToken: 'test-token' };
+  const history = mountCreditHistory({
+    state, content: element('creditHistoryContent'), dateHost: element('dateHost'),
+    mountPicker(host, options) { applyDateRange = options.onApply; return { setLocale() {}, destroy() {} }; },
+    signal: new AbortController().signal,
+    request: async url => { requests.push(new URL(url, 'http://localhost')); return nextResponse(); },
+    onUnauthorized() { state.loggedIn = false; }
   });
   return {
     element, requests,
     respondWith(callback) { nextResponse = callback; },
-    async open() { element('button').listeners.click(); await new Promise(setImmediate); },
+    open: history.open, cancel: history.cancel, reset: history.reset, invalidate: history.invalidate, state,
     async applyRange(from, to) { applyDateRange({ from, to, preset: '' }); await new Promise(setImmediate); },
     async click(selector) { element('creditHistoryContent').listeners.click({target: {closest: candidate => candidate === selector}}); await new Promise(setImmediate); }
   };
@@ -94,20 +92,11 @@ test('invalid ledger values do not become an amount, dimensions or technical tex
     assert.doesNotMatch(row, /INTERNAL|3:4|\[object Object\]|data-number|NaN|4K|has-images/);
   }
 });
-test('both ledger views render five fields and omit prompt and note even from hidden markup', async () => {
+test('standalone renderer and mounted ledger render five fields and omit prompt and note even from hidden markup', async () => {
   const ui = ledgerHarness();
   ui.respondWith(async () => ({ ok: true, json: async () => ({ items: [sample] }) }));
   await ui.open();
-  const start = uiSource.indexOf('    async function loadCreditBillingPage()');
-  const end = uiSource.indexOf('    async function openAuthorPage(', start);
-  const content = {};
-  const renderPage = runInNewContext(`(${uiSource.slice(start, end).trim()})`, {
-    ...localeRuntime, creditHistoryTable, creditHistoryRows, state: {authToken: 'isolated'},
-    document: {getElementById: () => content, querySelector: () => ({classList:{contains: () => true}})},
-    fetch: async () => ({ok: true, json: async () => ({items:[sample]})})
-  });
-  await renderPage();
-  for (const html of [content.innerHTML, ui.element('creditHistoryContent').innerHTML + ui.element('tbody').innerHTML]) {
+  for (const html of [creditHistoryTable(creditHistoryRows([sample])), ui.element('creditHistoryContent').innerHTML + ui.element('tbody').innerHTML]) {
     assert.equal(html.match(/<th /g)?.length, 5);
     assert.equal(html.match(/<td /g)?.length, 5);
     assert.match(html, /生图消费/);
@@ -175,4 +164,46 @@ test('failed page shows an error and retries the same cursor instead of staying 
   await ui.click('[data-history-retry]');
   assert.equal(ui.requests.at(-1).searchParams.get('cursor'), 'page-two');
   assert.equal(ui.element('[data-history-page]').textContent, '第 2 页 · 0 条');
+});
+
+test('paging offline preserves the last good rows, retry keeps the cursor, settlement starts on page one', async () => {
+  const ui = ledgerHarness();
+  const page = (points, nextCursor) => async () => ({
+    ok: true, json: async () => ({ items: [{ ...sample, points }], nextCursor })
+  });
+  ui.respondWith(page(26, 'more'));
+  await ui.open();
+  await ui.applyRange('', '');
+  const first = ui.element('tbody').innerHTML;
+  assert.match(first, /data-number="26"/);
+  ui.respondWith(async () => ({ ok: false, status: 503 }));
+  await ui.click('[data-history-next]');
+  assert.equal(ui.element('tbody').innerHTML, first);
+  ui.respondWith(page(27, null));
+  await ui.click('[data-history-retry]');
+  assert.equal(ui.requests.at(-1).searchParams.get('cursor'), 'more');
+  assert.match(ui.element('tbody').innerHTML, /data-number="27"/);
+  ui.invalidate();
+  ui.respondWith(page(28, 'newer'));
+  await ui.open();
+  assert.equal(ui.requests.at(-1).search, '?limit=30');
+  assert.match(ui.element('tbody').innerHTML, /data-number="28"/);
+});
+
+test('a delayed ledger response cannot replace the next account’s history or sign it out', async () => {
+  for (const old of [{ ok: false, status: 401 }, { ok: true, json: async () => ({ items: [sample] }) }]) {
+    const ui = ledgerHarness();
+    let resolve;
+    ui.respondWith(() => new Promise(done => { resolve = done; }));
+    const pending = ui.open();
+    ui.reset();
+    ui.state.authToken = 'next-account';
+    ui.respondWith(async () => ({ ok: true, json: async () => ({ items: [{ ...sample, points: 77 }] }) }));
+    await ui.open();
+    resolve(old);
+    await pending;
+    assert.equal(ui.state.loggedIn, true);
+    assert.match(ui.element('tbody').innerHTML, /data-number="77"/);
+    assert.doesNotMatch(ui.element('tbody').innerHTML, /data-number="20"/);
+  }
 });

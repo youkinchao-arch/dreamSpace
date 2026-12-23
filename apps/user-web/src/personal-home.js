@@ -1,7 +1,8 @@
 import { workSettings, fileDescription, imageMime, downloadWork } from './work-image.js';
-import { numberParam, dateHtml, numberHtml, errorText, errorHtml, t, h, attrMessage, bindText, bindAttr, getLocale, setLocale, onLocaleChange, formatDate, formatNumber, displayValue, apiError, apiMessage, UiError } from './i18n.js';
-import { mountDateRangePicker } from '../../../packages/ui/date-range-picker.js';
-// The personal gallery is owner-only. Public author pages use their own API in the next work package.
+import { errorText, t, h, bindText, bindAttr, getLocale, onLocaleChange, formatDate, formatNumber, displayValue, UiError } from './i18n.js';
+import { mountAccountPicker, renderCredits, reservationWatch } from './account-center.js';
+
+// Personal images are owner-only. Public author pages use their own API.
 export function creationPreviewLayout(aspectRatio) {
   const match = /^([1-9]\d*)\s*:\s*([1-9]\d*)$/.exec(String(aspectRatio || ''));
   const ratio = match ? Math.max(.25, Math.min(4, Number(match[1]) / Number(match[2]))) : 1;
@@ -31,28 +32,33 @@ export function galleryCountText({ total, nextCursor, timeFiltered }, loaded, re
   return formatNumber(total);
 }
 
-export function mountPersonalHome({ state, request, signal, showToast, onEditProfile, onOpenTask, onOpenAuthor, onUnauthorized }) {
+export function mountPersonalHome({ state, request, signal, showToast, refreshBalance, onEditProfile, onOpenTask, onOpenAuthor, onUnauthorized }) {
   const byId = id => document.getElementById(id);
-  const setText = (id, value) => { const node = byId(id); if (node) bindText(node, () => typeof value === 'function' ? value() : value); };
+  const setCount = read => bindText(byId('gallery-' + view).querySelector('.view-count'), read);
+  const initialDate = () => {
+    const now = new Date();
+    const day = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0')].join('-');
+    return { from: day, to: day };
+  };
   const gallery = byId('homeGallery');
   const backdrop = byId('creationDetailBackdrop');
   const urls = new Map();
   const imageRequests = new Map();
-  const today = new Date();
-  const todayValue = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
   let items = [], nextCursor = null, generation = 0, profileRequest = 0, avatarRequest = 0, view = 'creations';
-  let timeRange = { from: todayValue, to: todayValue };
+  let timeRange = initialDate();
   let selected = null, detailTrigger = null, avatarUrl = null, loading = false, observer = null;
   let thumbQueue = [], runningThumbs = 0;
+  let refreshPending = false, retryMore = false;
+  let galleryController = new AbortController();
   const fitGallery = () => gallery.style.setProperty('--work-scale', String(Math.max(.8, Math.min(1, (gallery.clientWidth - 42) / 656))));
   const layoutObserver = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fitGallery);
   layoutObserver?.observe(gallery);
   fitGallery();
   const icons = () => { if (window.lucide) window.lucide.createIcons(); };
   const listen = (node, event, action) => node.addEventListener(event, action, { signal });
-  const timePicker = mountDateRangePicker(byId('homeTimeFilter'), {
+  const timePicker = mountAccountPicker(byId('homeTimeFilter'), {
     mode: 'date-range', locale: getLocale().startsWith('en') ? 'en' : 'zh',
-    from: timeRange.from, to: timeRange.to, presets: ['today', '3d', '7d', 'month', 'all'],
+    ...timeRange, presets: ['today', '3d', '7d', 'month', 'all'],
     defaultToday: true,
     onApply: range => {
       timeRange = { from: range.from, to: range.to };
@@ -61,8 +67,9 @@ export function mountPersonalHome({ state, request, signal, showToast, onEditPro
   });
   onLocaleChange(locale => timePicker.setLocale(locale.startsWith('en') ? 'en' : 'zh'), signal);
   const authorized = async (url, options = {}) => {
-    const response = await request(url, { ...options, cache: 'no-store', headers: { ...options.headers, Authorization: `Bearer ${state.authToken}` } });
-    if (response.status === 401 || response.status === 403) { onUnauthorized(); throw new UiError("errors.sessionExpiredPeriod"); }
+    const token = state.authToken;
+    const response = await request(url, { ...options, cache: 'no-store', headers: { ...options.headers, Authorization: `Bearer ${token}` } });
+    if (response.status === 401 || response.status === 403) { if (state.authToken === token) onUnauthorized(); throw new UiError("errors.sessionExpiredPeriod"); }
     if (!response.ok) throw new UiError("errors.loadUnavailable");
     return response;
   };
@@ -71,17 +78,25 @@ export function mountPersonalHome({ state, request, signal, showToast, onEditPro
 
   function clearGallery() {
     generation += 1;
+    galleryController.abort();
+    galleryController = new AbortController();
     observer?.disconnect(); observer = null; thumbQueue = [];
     urls.forEach(url => URL.revokeObjectURL(url)); urls.clear(); imageRequests.clear();
     items = []; nextCursor = null; loading = false;
+    refreshPending = retryMore = false;
     gallery.replaceChildren(); gallery.setAttribute('aria-busy', 'false');
     byId('homeLoadMore').classList.add('hidden'); byId('homeGalleryEnd').classList.add('hidden');
-    setText('homeCreationCount', '');
+    setCount(() => '');
   }
 
   function closeDetail(restoreFocus = true) {
     selected = null; backdrop.classList.add('hidden');
-    byId('creationDetailImage').removeAttribute('src');
+    const image = byId('creationDetailImage');
+    image.onload = image.onerror = null;
+    image.removeAttribute('src');
+    for (const field of ['Prompt', 'Ratio', 'Resolution', 'Count', 'Quality', 'Format', 'CreatedAt', 'Pixels', 'Status', 'Error']) {
+      bindText(byId('creationDetail' + field), () => '');
+    }
     document.body.classList.remove('home-dialog-open');
     if (restoreFocus && detailTrigger?.isConnected) detailTrigger.focus();
     detailTrigger = null;
@@ -111,7 +126,9 @@ export function mountPersonalHome({ state, request, signal, showToast, onEditPro
     if (urls.has(item.assetId)) return urls.get(item.assetId);
     if (imageRequests.has(item.assetId)) return imageRequests.get(item.assetId);
     const pending = (async () => {
-      const response = item.publicImage ? await request(item.imageUrl, { cache: 'no-store' }) : await authorized(`/api/user/generation/assets/${item.assetId}/download`);
+      const options = { signal: galleryController.signal, cache: 'no-store' };
+      const response = item.publicImage ? await request(item.imageUrl, options)
+        : await authorized('/api/user/generation/assets/' + item.assetId + '/download', options);
       if (!response.ok) throw new UiError('errors.imageDisplay');
       const blob = await response.blob();
       const mime = await imageMime(blob);
@@ -144,10 +161,11 @@ export function mountPersonalHome({ state, request, signal, showToast, onEditPro
     }
   }
 
-  function appendCards(added) {
+  function appendCards(added, before = null) {
     const version = generation, token = state.authToken;
     if (!observer && typeof IntersectionObserver !== 'undefined') {
       observer = new IntersectionObserver(entries => {
+        if (version !== generation || token !== state.authToken) return;
         for (const entry of entries) if (entry.isIntersecting) {
           observer?.unobserve(entry.target);
           const item = items.find(work => work.assetId === entry.target.dataset.assetId);
@@ -171,7 +189,7 @@ export function mountPersonalHome({ state, request, signal, showToast, onEditPro
         const label=document.createElement('span');bindText(label,()=>item.privateContent?t('generation.privateContent'):t('profile.published'));badge.append(label);
         card.querySelector('.home-work-media').append(badge);
       }
-      gallery.append(card);
+      gallery.insertBefore(card, before);
       if (observer) observer.observe(card); else thumbQueue.push({ card, item, version, token });
     }
     icons(); void pumpThumbnails();
@@ -188,17 +206,28 @@ export function mountPersonalHome({ state, request, signal, showToast, onEditPro
     }
   }
 
+  // A task can finish while the owner is reading an earlier page. Fetch the
+  // newest page only, retaining the existing cards, detail and pagination cursor.
+  function refreshCreations() {
+    if (!state.loggedIn || view !== 'creations') return;
+    refreshPending = true;
+    if (!loading && state.page === 'profile') void loadCreations();
+  }
+
   async function loadCreations(more = false) {
     if (loading || !state.loggedIn) return;
     const version = generation, token = state.authToken;
+    const refreshing = !more && items.length > 0;
+    if (!more) refreshPending = false;
+    retryMore = more;
     loading = true; gallery.setAttribute('aria-busy', 'true');
     byId('homeLoadMore').disabled = true; bindText(byId('homeLoadMore'), () => t("common.loadingMore"));
     byId('homeGalleryRetry').disabled = true;
-    if (!more) status(() => view === 'creations' ? t("profile.loadingCreations") : view === 'liked' ? t("profile.loadingLikes") : view === 'favorites' ? t("profile.loadingFavorites") : view === 'published' ? t("profile.loadingPublished") : t("profile.loadingFollowing"), () => t("common.pleaseWait"));
+    if (!more && !refreshing) status(() => view === 'creations' ? t("profile.loadingCreations") : view === 'liked' ? t("profile.loadingLikes") : view === 'favorites' ? t("profile.loadingFavorites") : view === 'published' ? t("profile.loadingPublished") : t("profile.loadingFollowing"), () => t("common.pleaseWait"));
     try {
       const query = galleryParams(view, timeRange, more ? nextCursor : null);
       const endpoint = view === 'creations' ? `/api/user/profile/creations?${query}` : view === 'following' ? `/api/user/social/following?${query}` : view === 'published' ? `/api/user/social/published?${query}` : `/api/user/social/saved/${view}?${query}`;
-      const response = await authorized(endpoint);
+      const response = await authorized(endpoint, { signal: galleryController.signal });
       const page = await response.json();
       if (version !== generation || token !== state.authToken || signal.aborted) return;
       if (!Array.isArray(page?.items)) throw new UiError('errors.loadUnavailable');
@@ -206,90 +235,191 @@ export function mountPersonalHome({ state, request, signal, showToast, onEditPro
       const existing = new Set(items.map(item => item.assetId));
       if (view === 'following') {
         const addedAuthors = sourceItems.filter(item => matchesTime(item) && !items.some(existingAuthor => existingAuthor.id === item.id));
-        items.push(...addedAuthors); nextCursor = page.nextCursor; appendFollowing(addedAuthors);
-        setText('homeCreationCount', '');
+        // The API pages by descending follow time. Do not claim an empty result
+        // before the page containing the selected range has been reached.
+        const last = Date.parse(sourceItems.at(-1)?.followedAt);
+        const pastStart = timeRange.from && last < new Date(timeRange.from + 'T00:00:00').getTime();
+        items.push(...addedAuthors);
+        nextCursor = pastStart ? null : page.nextCursor;
+        appendFollowing(addedAuthors);
+        setCount(() => '');
         byId('homeGalleryState').classList.add('hidden'); byId('homeLoadMore').classList.toggle('hidden', !nextCursor); byId('homeGalleryEnd').classList.toggle('hidden', !items.length || Boolean(nextCursor));
-        if (!items.length) status(() => t("profile.noFollowing"), () => t("profile.noFollowingHelp"), 'empty');
+        if (!items.length && nextCursor) status(() => t('account.moreAuthors'), () => t('account.moreAuthorsHint'), 'more');
+        else if (!items.length) {
+          status(() => t('profile.noFollowing'), () => t('profile.noFollowingHelp'), 'empty');
+          byId('homeStartCreating').classList.add('hidden');
+        }
         return;
       }
       const added = sourceItems.map(item => view === 'creations' ? item : ({ assetId: item.id, taskId: null, sessionId: null, assetIndex: 0, prompt: item.publicPrompt, title: item.title, aspectRatio: item.aspectRatio, resolution: item.resolution, imageCount: item.imageCount,
         quality: item.quality, outputFormat: item.outputFormat, pixelWidth: item.pixelWidth, pixelHeight: item.pixelHeight,
         contentType: item.contentType, createdAt: item.publishedAt, publishedAt: item.publishedAt, privateContent: false, published: true, imageUrl: item.imageUrl, publicImage: true }));
-      const unique = added.filter(item => matchesTime(item) && !existing.has(item.assetId)); items.push(...unique); nextCursor = page.nextCursor;
+      const unique = added.filter(item => matchesTime(item) && !existing.has(item.assetId));
+      const before = refreshing ? gallery.firstElementChild : null;
+      if (refreshing) {
+        items.unshift(...unique);
+        // If an entire page arrived in between, keep a path to any intervening rows.
+        if (page.nextCursor && !added.some(item => existing.has(item.assetId))) nextCursor = page.nextCursor;
+      } else {
+        items.push(...unique);
+        nextCursor = page.nextCursor;
+      }
       const loaded = items.length;
       const requireTimeFilter = view === 'creations' && (query.has('from') || query.has('to'));
-      setText('homeCreationCount', () => galleryCountText(page, loaded, requireTimeFilter));
-      byId('homeGalleryState').classList.add('hidden'); appendCards(unique);
+      const counted = { ...page, nextCursor };
+      setCount(() => galleryCountText(counted, loaded, requireTimeFilter));
+      byId('homeGalleryState').classList.add('hidden'); appendCards(unique, before);
       byId('homeLoadMore').classList.toggle('hidden', !nextCursor);
       byId('homeGalleryEnd').classList.toggle('hidden', !items.length || Boolean(nextCursor));
       if (!items.length) status(() => view === 'creations' ? t("profile.noCreations") : view === 'following' ? t("profile.noFollowing") : view === 'liked' ? t("profile.noLikes") : view === 'published' ? t("profile.noPublished") : t("profile.noFavorites"), () => view === 'creations' ? t("profile.noCreationsHelp") : t("profile.hiddenPublicContent"), 'empty');
     } catch (error) {
-      if (version === generation && token === state.authToken) status(() => t("profile.creationsUnavailable"), () => errorText(error) || t("errors.retryLater"), 'error');
+      if (version === generation && token === state.authToken) {
+        byId('homeLoadMore').classList.add('hidden');
+        status(() => t("profile.creationsUnavailable"), () => errorText(error) || t("errors.retryLater"), 'error');
+      }
     } finally {
       if (version === generation) {
         loading = false; gallery.setAttribute('aria-busy', 'false'); byId('homeGalleryRetry').disabled = false;
         byId('homeLoadMore').disabled = false; bindText(byId('homeLoadMore'), () => t("common.loadMore"));
+        if (refreshPending && state.page === 'profile') void loadCreations();
       }
     }
   }
 
   function setView(next) {
     if (!['creations', 'liked', 'favorites', 'published', 'following'].includes(next) || view === next) return;
-    view = next; clearGallery();
-    document.querySelectorAll('[data-home-view]').forEach(button => { const active = button.dataset.homeView === view; button.classList.toggle('active', active); button.setAttribute('aria-selected', String(active)); });
-    bindText(byId('homeCreationsLabel'), () => view === 'creations' ? t("profile.myCreations") : view === 'liked' ? t("profile.liked") : view === 'favorites' ? t("profile.favorites") : view === 'published' ? t("profile.publishedInspiration") : t("profile.following"));
-    byId('homeGalleryToolbarNote').innerHTML = `<i data-lucide="${view === 'creations' ? 'lock-keyhole' : 'heart'}" aria-hidden="true"></i>${view === 'creations' ? h("profile.privateNewestFirst") : h("profile.privateOfflineHidden")}`;
-    icons(); void loadCreations();
+    clearGallery();
+    view = next;
+    syncView();
+    const tab = byId('gallery-' + view);
+    tab.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+    void loadCreations();
   }
 
-  function syncCredits(frozenPoints) {
-    if (!state.loggedIn) return;
-    bindText(byId('homeAvailablePoints'), () => Number(state.creditsRemaining).toLocaleString(getLocale()));
-    if (frozenPoints !== undefined) bindText(byId('homeFrozenPoints'), () => Number(frozenPoints).toLocaleString(getLocale()));
+  function syncView() {
+    gallery.classList.toggle('is-following', view === 'following');
+    document.querySelectorAll('[data-home-view]').forEach(button => {
+      const active = button.dataset.homeView === view;
+      button.setAttribute('aria-selected', String(active));
+      button.tabIndex = active ? 0 : -1;
+      if (active) button.querySelector('.view-count').id = 'homeCreationCount';
+      else button.querySelector('.view-count').removeAttribute('id');
+    });
+    byId('galleryPanel').setAttribute('aria-labelledby', 'gallery-' + view);
+    const note = byId('homeGalleryToolbarNote');
+    note.classList.toggle('hidden', view === 'following');
+    note.innerHTML = '<i data-lucide="lock-keyhole" aria-hidden="true"></i>' +
+      h(view === 'creations' ? 'account.activityHint' : 'profile.privateOfflineHidden');
+    icons();
   }
 
-  async function updateAvatar(profile) {
-    const version = ++avatarRequest, token = state.authToken;
-    if (avatarUrl) { URL.revokeObjectURL(avatarUrl); avatarUrl = null; }
-    const target = byId('homeAvatar'); target.querySelector(':scope > img')?.remove();
-    target.querySelector(':scope > svg')?.classList.remove('hidden');
-    if (!profile.avatarAvailable) return;
-    try {
-      const response = await authorized('/api/user/auth/profile/avatar'); const blob = await response.blob();
-      if (version !== avatarRequest || token !== state.authToken || signal.aborted) return;
-      avatarUrl = URL.createObjectURL(blob); const image = document.createElement('img'); image.src = avatarUrl; bindAttr(image, 'alt', () => t("profile.avatar"));
-      target.querySelector(':scope > svg')?.classList.add('hidden'); target.prepend(image);
-    } catch { /* Keep a usable default avatar if the image is unavailable. */ }
+  const reservations = reservationWatch({
+    state,
+    read: async () => (await authorized('/api/user/auth/profile')).json(),
+    onChange() {
+      refreshCreations();
+      void refreshBalance();
+    }
+  });
+  listen(document, 'visibilitychange', reservations.sync);
+
+  function syncCredits() {
+    renderCredits(state);
+    reservations.sync();
   }
 
-  function setProfile(profile) {
-    profileRequest += 1;
-    byId('homeNickname').textContent = profile.nickname;
-    bindText(byId('homeBiography'), () => profile.biography || t("profile.noBio"));
-    bindText(byId('homeJoinedAt'), () => t("profile.joinedAt", {p0: date(profile.createdAt)}));
-    state.creditsRemaining = profile.availablePoints; syncCredits(profile.frozenPoints);
-    byId('homeAvatar').disabled = false; byId('homeEditProfile').disabled = false;
-    byId('homeProfileNotice').classList.add('hidden'); void updateAvatar(profile);
+  // Navigation, the editor and the profile share the same private object URL.
+  function paintAvatar(url) {
+    const previous = avatarUrl;
+    avatarUrl = url;
+    for (const target of [byId('homeAvatar'), byId('profileAvatar'), ...document.querySelectorAll('.nav-identity')]) {
+      target.querySelector(':scope > img')?.remove();
+      target.querySelector(':scope > :is(i,svg)')?.classList.toggle('hidden', Boolean(url));
+      if (!url) continue;
+      const image = document.createElement('img');
+      image.alt = '';
+      image.addEventListener('error', () => { if (avatarUrl === url) paintAvatar(null); }, { once: true });
+      image.src = url;
+      target.prepend(image);
+    }
+    if (previous && previous !== url) URL.revokeObjectURL(previous);
   }
 
-  async function loadProfile() {
-    const version = ++profileRequest, token = state.authToken;
-    try {
-      const response = await authorized('/api/user/auth/profile'); const profile = await response.json();
-      if (version !== profileRequest || token !== state.authToken || signal.aborted) return;
-      setProfile(profile);
-    } catch (error) {
-      if (version === profileRequest && token === state.authToken) {
-        byId('homeProfileNotice').classList.remove('hidden'); bindText(byId('homeProfileNotice').querySelector('p'), () => errorText(error));
-        bindText(byId('homeJoinedAt'), () => t("profile.unavailable"));
+  function syncNavigation() {
+    const key = state.loggedIn ? 'profile.title' : 'auth.signIn';
+    for (const button of document.querySelectorAll('[data-profile-trigger]')) {
+      const target = button.querySelector('.nav-identity');
+      const icon = state.loggedIn ? 'user-round' : 'log-in';
+      if (target.dataset.icon !== icon) {
+        target.dataset.icon = icon;
+        target.innerHTML = '<i data-lucide="' + icon + '"></i>';
       }
+      button.setAttribute('aria-label', t(key));
+      button.dataset.tooltip = t(key);
+      button.classList.toggle('logged-in', state.loggedIn);
+    }
+    byId('mobileAccountLabel').textContent = t(state.loggedIn ? 'navigation.account' : 'auth.signIn');
+    icons();
+  }
+
+  async function updateAvatar(available, force) {
+    const version = ++avatarRequest, token = state.authToken;
+    if (!available) { paintAvatar(null); return; }
+    if (avatarUrl && !force) return;
+    try {
+      const response = await authorized('/api/user/auth/profile/avatar');
+      const blob = await response.blob();
+      if (version !== avatarRequest || token !== state.authToken || signal.aborted) return;
+      paintAvatar(URL.createObjectURL(blob));
+    } catch {
+      if (version === avatarRequest && token === state.authToken) paintAvatar(null);
     }
   }
 
-  async function enter() {
-    clearGallery(); const version = generation;
-    await Promise.allSettled([loadProfile(), loadCreations()]);
-    if (version !== generation) return;
+  let identityReady = false;
+  let profilePending = null;
+  function setProfile(profile, { refreshAvatar = false } = {}) {
+    profileRequest += 1;
+    identityReady = true;
+    bindText(byId('homeNickname'), () => profile.nickname || t('profile.title'));
+    bindText(byId('homeBiography'), () => profile.biography || t('profile.noBio'));
+    bindText(byId('homeJoinedAt'), () => t('profile.joinedAt', { p0: date(profile.createdAt) }));
+    state.frozenPoints = profile.availablePoints === state.creditsRemaining ? profile.frozenPoints : null;
+    syncCredits();
+    byId('homeAvatar').disabled = false;
+    byId('homeEditProfile').disabled = false;
+    byId('homeProfileNotice').classList.add('hidden');
+    void updateAvatar(profile.avatarAvailable, refreshAvatar);
+  }
+
+  function loadProfile({ force = false } = {}) {
+    if (!state.loggedIn) return;
+    if (!force && profilePending) return profilePending;
+    const version = ++profileRequest, token = state.authToken;
+    const pending = (async () => {
+      try {
+        const response = await authorized('/api/user/auth/profile');
+        const profile = await response.json();
+        if (version !== profileRequest || token !== state.authToken || signal.aborted) return;
+        setProfile(profile);
+      } catch (error) {
+        if (version === profileRequest && token === state.authToken) {
+          byId('homeProfileNotice').classList.remove('hidden');
+          bindText(byId('homeProfileNotice').querySelector('p'), () => errorText(error));
+          if (!identityReady) bindText(byId('homeJoinedAt'), () => t('profile.unavailable'));
+        }
+      } finally {
+        if (pending === profilePending) profilePending = null;
+      }
+    })();
+    profilePending = pending;
+    return pending;
+  }
+
+  function enter() {
+    syncView();
+    if (!identityReady) void loadProfile();
+    if (!loading && (refreshPending || !items.length)) void loadCreations();
   }
 
   async function openDetail(item, trigger) {
@@ -327,7 +457,7 @@ export function mountPersonalHome({ state, request, signal, showToast, onEditPro
   });
   document.querySelectorAll('[data-home-view]').forEach(button => listen(button, 'click', () => setView(button.dataset.homeView)));
   listen(byId('homeProfileRetry'), 'click', async () => { byId('homeProfileRetry').disabled = true; try { await loadProfile(); } finally { byId('homeProfileRetry').disabled = false; } });
-  listen(byId('homeGalleryRetry'), 'click', () => { void loadCreations(items.length > 0); });
+  listen(byId('homeGalleryRetry'), 'click', () => { void loadCreations(retryMore); });
   listen(byId('homeLoadMore'), 'click', () => { void loadCreations(true); });
   listen(byId('homeEditProfile'), 'click', event => onEditProfile(event.currentTarget, 'identity'));
   listen(byId('homeAvatar'), 'click', event => onEditProfile(event.currentTarget, 'avatar'));
@@ -355,16 +485,30 @@ export function mountPersonalHome({ state, request, signal, showToast, onEditPro
     }
   });
 
-  function leave() { closeDetail(false); clearGallery(); }
+  function leave() { reservations.stop(); closeDetail(false); clearGallery(); }
+  // A reload can otherwise start another queued thumbnail during teardown.
+  listen(window, 'pagehide', () => { if (state.loggedIn) leave(); });
+  listen(window, 'pageshow', event => {
+    if (event.persisted && state.loggedIn && state.page === 'profile') enter();
+  });
   function reset() {
-    leave(); profileRequest += 1; avatarRequest += 1;
-    if (avatarUrl) { URL.revokeObjectURL(avatarUrl); avatarUrl = null; }
-    byId('homeAvatar').querySelector(':scope > img')?.remove(); byId('homeAvatar').querySelector(':scope > svg')?.classList.remove('hidden');
-    byId('homeAvatar').disabled = true; byId('homeEditProfile').disabled = true;
-    for (const id of ['homeBiography', 'homeJoinedAt']) byId(id).textContent = '';
-    bindText(byId('homeNickname'), () => t("profile.title"));
-    byId('homeAvailablePoints').textContent = '—'; byId('homeFrozenPoints').textContent = '—';
+    leave();
+    profileRequest += 1;
+    avatarRequest += 1;
+    profilePending = null;
+    identityReady = false;
+    paintAvatar(null);
+    view = 'creations';
+    timeRange = initialDate();
+    timePicker.setRange({ ...timeRange, preset: 'today' });
+    byId('homeAvatar').disabled = true;
+    byId('homeEditProfile').disabled = true;
+    byId('homeProfileNotice').classList.add('hidden');
+    for (const id of ['homeBiography', 'homeJoinedAt']) bindText(byId(id), () => '');
+    bindText(byId('homeNickname'), () => t('profile.title'));
+    state.creditsRemaining = state.creditsTotal = state.frozenPoints = null;
+    syncCredits();
   }
-  signal.addEventListener('abort', () => { layoutObserver?.disconnect(); timePicker.destroy(); reset(); }, { once: true });
-  return { enter, leave, reset, setProfile, refreshProfile: loadProfile, syncCredits };
+  signal.addEventListener('abort', () => { layoutObserver?.disconnect(); reset(); timePicker.destroy(); }, { once: true });
+  return { enter, leave, reset, setProfile, refreshCreations, refreshProfile: loadProfile, syncCredits, syncNavigation };
 }

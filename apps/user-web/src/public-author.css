@@ -9,10 +9,7 @@
 .author-summary span, .author-privacy-note { font-size: 12px; color: var(--muted); }
 .author-summary strong:nth-of-type(n+2) { margin-left: 10px; font-size: 18px; }
 .author-follow-button { margin-top: 18px; }
-.author-follow-button[aria-pressed="true"], .home-social-tab.active { color: var(--primary); border-color: var(--primary); background: var(--primary-soft); }
-.home-social-tabs { gap: 7px; flex-wrap: wrap; }
-.home-social-tab { border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--muted); padding: 6px 9px; cursor: pointer; font-size: 12px; }
-.home-social-tab:hover { color: var(--text); background: var(--surface-strong); }
+.author-follow-button[aria-pressed="true"] { color: var(--primary); border-color: var(--primary); background: var(--primary-soft); }
 .home-gallery-toolbar-note { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
 .home-gallery-toolbar-note svg { width: 14px; height: 14px; }
 .home-follow-author { width: min(100%, 420px); display: flex; align-items: center; gap: 13px; padding: 12px 0; border: 0; border-bottom: 1px solid var(--border); background: transparent; text-align: left; cursor: pointer; }
