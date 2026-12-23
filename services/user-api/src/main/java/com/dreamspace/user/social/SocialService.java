@@ -1,5 +1,6 @@
 package com.dreamspace.user.social;
 
+import com.dreamspace.user.profile.GalleryQuery;
 import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -10,6 +11,7 @@ import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -62,54 +64,71 @@ public class SocialService {
         count("author_follows", "follower_id", authorId), exists("select exists(select 1 from author_follows where follower_id=? and author_id=?)", followerId, authorId));
   }
 
-  public SavedPage saved(UUID userId, String kind, String cursor, int limit) {
-    if (!List.of("liked", "favorites").contains(kind)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "保存列表类型无效");
-    if (limit < 1 || limit > 48) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "每页数量须为 1–48");
-    String table = "liked".equals(kind) ? "inspiration_likes" : "inspiration_favorites";
-    var args = new ArrayList<Object>(); args.add(userId); String after = "";
-    if (cursor != null && !cursor.isBlank()) {
-      try {
-        if (cursor.length() > 180) throw new IllegalArgumentException();
-        String[] parts = new String(Base64.getUrlDecoder().decode(cursor), StandardCharsets.UTF_8).split(",", -1);
-        if (parts.length != 2) throw new IllegalArgumentException();
-        args.add(Timestamp.from(Instant.parse(parts[0]))); args.add(UUID.fromString(parts[1]));
-        after = " and (r.created_at,r.inspiration_id)<(?,?)";
-      } catch (RuntimeException invalid) { throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "列表分页标记无效"); }
-    }
-    args.add(limit + 1);
-    var rows = jdbc.query("select i.id,i.title,i.public_prompt,i.aspect_ratio,i.resolution,i.image_count,"
-      + "t.image_parameters->>'quality' as quality,t.image_parameters->>'outputFormat' as output_format,a.pixel_width,a.pixel_height,a.content_type,"
-      + "coalesce(i.published_at,i.created_at) published_at,'/api/user/inspirations/' || i.asset_id || '/image' image_url,"
-      + "u.id author_id,coalesce(u.nickname,'用户' || right(replace(u.id::text,'-',''),8)) author_nickname,"
-      + "case when u.avatar_object_key is not null then '/api/user/authors/' || u.id || '/avatar' end author_avatar_url,"
-      + "(select count(*) from inspiration_likes x where x.inspiration_id=i.id) like_count,(select count(*) from inspiration_favorites x where x.inspiration_id=i.id) favorite_count "
-      + "from " + table + " r join inspiration_items i on i.id=r.inspiration_id join generation_assets a on a.id=i.asset_id"
-      + " join generation_tasks t on t.id=a.task_id join users u on u.id=t.user_id"
-      + " where r.user_id=? and " + VISIBLE + after + " order by r.created_at desc,r.inspiration_id desc limit ?",
-      (rs,n) -> new SavedWork(rs.getObject("id",UUID.class),rs.getString("title"),rs.getString("public_prompt"),
-        rs.getString("aspect_ratio"),rs.getString("resolution"),(Integer)rs.getObject("image_count"),rs.getTimestamp("published_at").toInstant(),
-        rs.getString("image_url"),rs.getObject("author_id",UUID.class),rs.getString("author_nickname"),rs.getString("author_avatar_url"),
-        rs.getLong("like_count"),rs.getLong("favorite_count"),"liked".equals(kind),"favorites".equals(kind),
-        rs.getString("quality"), rs.getString("output_format"), rs.getObject("pixel_width", Integer.class), rs.getObject("pixel_height", Integer.class), rs.getString("content_type")), args.toArray());
-    boolean more = rows.size() > limit; List<SavedWork> items = List.copyOf(rows.subList(0, Math.min(limit, rows.size()))); String next = null;
-    if (more) { var last = items.getLast(); next = Base64.getUrlEncoder().withoutPadding().encodeToString((last.publishedAt() + "," + last.id()).getBytes(StandardCharsets.UTF_8)); }
-    return new SavedPage(items, next);
+  private static final String PUBLISHED_AT = "coalesce(i.published_at,i.created_at)";
+  private static final String WORK_JOINS = """
+       join generation_assets a on a.id=i.asset_id
+       join generation_tasks t on t.id=a.task_id join users u on u.id=t.user_id
+      """;
+
+  @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+  public SavedPage saved(UUID userId, String kind, GalleryQuery query) {
+    String table = switch (kind) {
+      case "liked" -> "inspiration_likes";
+      case "favorites" -> "inspiration_favorites";
+      default -> throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "保存列表类型无效");
+    };
+    String source = " from " + table + " r join inspiration_items i on i.id=r.inspiration_id"
+        + WORK_JOINS + " where r.user_id=? and " + VISIBLE;
+    String flags = "liked".equals(kind) ? "true as liked, false as favorited" : "false as liked, true as favorited";
+    // Date filters refer to the work, but the list is sorted by when the user saved it.
+    return works(userId, query, source, flags, "r.created_at", "r.inspiration_id");
   }
 
-  public SavedPage published(UUID userId, String cursor, int limit) {
-    if (limit < 1 || limit > 48) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "每页数量须为 1–48");
-    var args = new ArrayList<Object>(); args.add(userId); args.add(userId); args.add(userId); String after = "";
-    if (cursor != null && !cursor.isBlank()) {
-      try { if (cursor.length() > 180) throw new IllegalArgumentException(); String[] p = new String(Base64.getUrlDecoder().decode(cursor), StandardCharsets.UTF_8).split(",", -1); if (p.length != 2) throw new IllegalArgumentException(); args.add(Timestamp.from(Instant.parse(p[0]))); args.add(UUID.fromString(p[1])); after = " and (coalesce(i.published_at,i.created_at),i.id)<(?,?)"; }
-      catch (RuntimeException invalid) { throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "列表分页标记无效"); }
+  @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+  public SavedPage published(UUID userId, GalleryQuery query) {
+    String source = " from inspiration_items i" + WORK_JOINS + " where t.user_id=? and " + VISIBLE;
+    String flags = """
+        exists(select 1 from inspiration_likes x where x.user_id=t.user_id and x.inspiration_id=i.id) as liked,
+        exists(select 1 from inspiration_favorites x where x.user_id=t.user_id and x.inspiration_id=i.id) as favorited
+        """;
+    return works(userId, query, source, flags, PUBLISHED_AT, "i.id");
+  }
+
+  private record WorkRow(SavedWork work, Instant sortTime) {}
+
+  private SavedPage works(UUID userId, GalleryQuery query, String source, String flags, String sortTime, String sortId) {
+    var filters = new ArrayList<Object>();
+    filters.add(userId);
+    String visible = source + query.dateFilter(PUBLISHED_AT, filters);
+    var args = new ArrayList<>(filters);
+    String page = query.page(sortTime, sortId, args);
+    var rows = jdbc.query("""
+        select i.id,i.title,i.public_prompt,i.aspect_ratio,i.resolution,i.image_count,
+               t.image_parameters->>'quality' as quality,t.image_parameters->>'outputFormat' as output_format,
+               a.pixel_width,a.pixel_height,a.content_type,
+               coalesce(i.published_at,i.created_at) as published_at,
+               '/api/user/inspirations/' || i.asset_id || '/image' as image_url,
+               u.id as author_id,coalesce(u.nickname,'用户'||right(replace(u.id::text,'-',''),8)) as author_nickname,
+               case when u.avatar_object_key is not null then '/api/user/authors/' || u.id || '/avatar' end as author_avatar_url,
+               (select count(*) from inspiration_likes x where x.inspiration_id=i.id) as like_count,
+               (select count(*) from inspiration_favorites x where x.inspiration_id=i.id) as favorite_count,
+        """ + sortTime + " as sort_time," + flags + visible + page,
+        (rs, n) -> new WorkRow(new SavedWork(rs.getObject("id", UUID.class), rs.getString("title"),
+            rs.getString("public_prompt"), rs.getString("aspect_ratio"), rs.getString("resolution"),
+            (Integer) rs.getObject("image_count"), rs.getTimestamp("published_at").toInstant(), rs.getString("image_url"),
+            rs.getObject("author_id", UUID.class), rs.getString("author_nickname"), rs.getString("author_avatar_url"),
+            rs.getLong("like_count"), rs.getLong("favorite_count"), rs.getBoolean("liked"), rs.getBoolean("favorited"),
+            rs.getString("quality"), rs.getString("output_format"), rs.getObject("pixel_width", Integer.class),
+            rs.getObject("pixel_height", Integer.class), rs.getString("content_type")), rs.getTimestamp("sort_time").toInstant()),
+        args.toArray());
+    var items = rows.stream().limit(query.limit()).map(WorkRow::work).toList();
+    String next = null;
+    if (rows.size() > query.limit()) {
+      var last = rows.get(query.limit() - 1);
+      next = GalleryQuery.cursorFor(last.sortTime(), last.work().id());
     }
-    args.add(limit + 1);
-    var rows = jdbc.query("select i.id,i.title,i.public_prompt,i.aspect_ratio,i.resolution,i.image_count,"
-      + "t.image_parameters->>'quality' as quality,t.image_parameters->>'outputFormat' as output_format,a.pixel_width,a.pixel_height,a.content_type,"
-      + "coalesce(i.published_at,i.created_at) published_at,'/api/user/inspirations/'||i.asset_id||'/image' image_url,u.id author_id,coalesce(u.nickname,'用户'||right(replace(u.id::text,'-',''),8)) author_nickname,case when u.avatar_object_key is not null then '/api/user/authors/'||u.id||'/avatar' end author_avatar_url,(select count(*) from inspiration_likes x where x.inspiration_id=i.id) like_count,(select count(*) from inspiration_favorites x where x.inspiration_id=i.id) favorite_count,exists(select 1 from inspiration_likes x where x.user_id=? and x.inspiration_id=i.id) liked,exists(select 1 from inspiration_favorites x where x.user_id=? and x.inspiration_id=i.id) favorited from inspiration_items i join generation_assets a on a.id=i.asset_id join generation_tasks t on t.id=a.task_id join users u on u.id=t.user_id where t.user_id=? and " + VISIBLE + after + " order by coalesce(i.published_at,i.created_at) desc,i.id desc limit ?",
-      (rs,n) -> new SavedWork(rs.getObject("id",UUID.class),rs.getString("title"),rs.getString("public_prompt"),rs.getString("aspect_ratio"),rs.getString("resolution"),(Integer)rs.getObject("image_count"),rs.getTimestamp("published_at").toInstant(),rs.getString("image_url"),rs.getObject("author_id",UUID.class),rs.getString("author_nickname"),rs.getString("author_avatar_url"),rs.getLong("like_count"),rs.getLong("favorite_count"),rs.getBoolean("liked"),rs.getBoolean("favorited"),
-        rs.getString("quality"), rs.getString("output_format"), rs.getObject("pixel_width", Integer.class), rs.getObject("pixel_height", Integer.class), rs.getString("content_type")), args.toArray());
-    boolean more=rows.size()>limit; List<SavedWork> items=List.copyOf(rows.subList(0,Math.min(limit,rows.size()))); String next=null; if(more){var last=items.getLast();next=Base64.getUrlEncoder().withoutPadding().encodeToString((last.publishedAt()+","+last.id()).getBytes(StandardCharsets.UTF_8));} return new SavedPage(items,next);
+    long total = jdbc.queryForObject("select count(*)" + visible, Long.class, filters.toArray());
+    return new SavedPage(items, next, total);
   }
 
   public FollowPage following(UUID followerId, String cursor, int limit) {
@@ -139,7 +158,7 @@ public class SocialService {
   public record FollowStatus(UUID authorId,long followerCount,long followingCount,boolean following) {}
   public record SavedWork(UUID id,String title,String publicPrompt,String aspectRatio,String resolution,Integer imageCount,Instant publishedAt,String imageUrl,UUID authorId,String authorNickname,String authorAvatarUrl,long likeCount,long favoriteCount,boolean liked,boolean favorited,
       String quality, String outputFormat, Integer pixelWidth, Integer pixelHeight, String contentType) {}
-  public record SavedPage(List<SavedWork> items,String nextCursor) {}
+  public record SavedPage(List<SavedWork> items, String nextCursor, long total) {}
   public record FollowedAuthor(UUID id,String nickname,String biography,String avatarUrl,Instant followedAt) {}
   public record FollowPage(List<FollowedAuthor> items,String nextCursor) {}
 }

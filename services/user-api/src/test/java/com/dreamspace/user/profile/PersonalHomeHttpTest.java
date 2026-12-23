@@ -21,14 +21,34 @@ class PersonalHomeHttpTest {
   @Test void galleryUsesSessionOwnerEvenWhenClientSuppliesAnotherUserAndIsNotCacheable() throws Exception {
     var auth = mock(UserAuthService.class); var home = mock(PersonalHomeService.class); UUID owner = UUID.randomUUID();
     when(auth.require("test")).thenReturn(new UserAuthService.Session(owner, "private@example.test", Instant.now().plusSeconds(600), 100, 100));
-    when(home.creations(owner, null, 24)).thenReturn(new PersonalHomeService.CreationsPage(List.of(), null, 0));
+    when(home.creations(owner, new GalleryQuery(null, 24, null, null))).thenReturn(new PersonalHomeService.CreationsPage(List.of(), null, 0, false));
     var mvc = MockMvcBuilders.standaloneSetup(new PersonalHomeController(auth, home)).setControllerAdvice(new UserAuthErrorHandler()).build();
     mvc.perform(get("/api/user/profile/creations").param("userId", UUID.randomUUID().toString()).header("Authorization", "Bearer test"))
         .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "private, no-store"))
-        .andExpect(jsonPath("$.items").isArray()).andExpect(jsonPath("$.email").doesNotExist());
-    verify(home).creations(owner, null, 24);
+        .andExpect(jsonPath("$.items").isArray()).andExpect(jsonPath("$.timeFiltered").value(false))
+        .andExpect(jsonPath("$.email").doesNotExist());
+    verify(home).creations(owner, new GalleryQuery(null, 24, null, null));
     mvc.perform(get("/api/user/profile/creations").param("limit", "bad").header("Authorization", "Bearer test")).andExpect(status().isBadRequest());
   }
+  @Test void creationsAcceptLocalDayBoundariesAsInstantsAndRejectEmptyRanges() throws Exception {
+    var auth = mock(UserAuthService.class);
+    var home = mock(PersonalHomeService.class);
+    UUID owner = UUID.randomUUID();
+    when(auth.require("test")).thenReturn(new UserAuthService.Session(owner, "user@test.invalid", Instant.now().plusSeconds(60), 1, 1));
+    var query = new GalleryQuery(null, 24, Instant.parse("2026-11-01T07:00:00Z"), Instant.parse("2026-11-02T08:00:00Z"));
+    when(home.creations(owner, query)).thenReturn(new PersonalHomeService.CreationsPage(List.of(), null, 0, true));
+    var mvc = MockMvcBuilders.standaloneSetup(new PersonalHomeController(auth, home)).build();
+    String url = "/api/user/profile/creations";
+    mvc.perform(get(url).header("Authorization", "Bearer test")
+            .param("from", query.from().toString()).param("to", query.to().toString()))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(0)).andExpect(jsonPath("$.timeFiltered").value(true));
+    mvc.perform(get(url).header("Authorization", "Bearer test")
+        .param("from", query.from().toString()).param("to", query.from().toString())).andExpect(status().isBadRequest());
+    mvc.perform(get(url).header("Authorization", "Bearer test").param("to", "bad")).andExpect(status().isBadRequest());
+    verify(home).creations(owner, query);
+    verifyNoMoreInteractions(home);
+  }
+
   @Test void identityValidationReturns400AndDoesNotRouteToLegacyEmailPasswordUpdate() throws Exception {
     var auth = mock(UserAuthService.class);
     when(auth.updateIdentity(eq("test"), anyString(), anyString())).thenThrow(new UserAuthService.InvalidIdentityException());

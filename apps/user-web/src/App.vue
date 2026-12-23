@@ -109,7 +109,7 @@ onUnmounted(() => { dispose?.(); });
           </section>
         </aside>
         <section class="home-content" aria-labelledby="homeCreationsTitle">
-          <header class="home-content-header"><div><span class="home-eyebrow">MY CREATIONS</span><h2 id="homeCreationsTitle"><span id="homeCreationsLabel" v-once><span data-message="profile.myCreations">{{ t('profile.myCreations') }}</span></span><span id="homeCreationCount" aria-hidden="true">&nbsp;</span></h2></div><div id="homeTimeFilter" class="home-time-filter" :aria-label="t('profile.timeFilter')"></div></header>
+          <header class="home-content-header"><div><span class="home-eyebrow">MY CREATIONS</span><h2 id="homeCreationsTitle"><span id="homeCreationsLabel" v-once><span data-message="profile.myCreations">{{ t('profile.myCreations') }}</span></span><span id="homeCreationCount" v-once></span></h2></div><div id="homeTimeFilter" class="home-time-filter" :aria-label="t('profile.timeFilter')"></div></header>
           <div class="home-gallery-toolbar home-social-tabs" role="tablist" :aria-label="t('profile.contentList')">
             <button class="home-social-tab active" id="homeViewCreations" type="button" role="tab" aria-selected="true" data-home-view="creations">{{ t('profile.myCreations') }}</button>
             <button class="home-social-tab" id="homeViewLiked" type="button" role="tab" aria-selected="false" data-home-view="liked">{{ t('profile.liked') }}</button>

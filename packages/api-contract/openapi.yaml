@@ -79,13 +79,15 @@ paths:
     get:
       operationId: userOwnCreations
       security: [{ bearerAuth: [] }]
-      description: Owner-only approved output images, including private tasks. Excludes deleted tasks and physically deleted assets. One row per image; no object keys or provider internals. Sorted by image creation time and asset ID descending. This does not publish any work.
+      description: Owner-only approved output images including private tasks. Excludes deleted tasks and physically deleted assets. One row per image. Filter and sort by image creation time, then asset ID descending. No storage keys or provider internals are returned. Total includes all matches before applying the cursor.
       parameters:
         - { in: query, name: cursor, schema: { type: string, maxLength: 180 }, description: Opaque nextCursor from the previous page }
         - { in: query, name: limit, schema: { type: integer, default: 24, minimum: 1, maximum: 48 } }
+        - { in: query, name: from, schema: { type: string, format: date-time }, description: Inclusive start instant }
+        - { in: query, name: to, schema: { type: string, format: date-time }, description: Exclusive end instant }
       responses:
         '200': { description: Private no-store gallery, content: { application/json: { schema: { $ref: '#/components/schemas/OwnCreationsPage' } } } }
-        '400': { description: Invalid cursor or page size }
+        '400': { description: 'Invalid cursor, page size or time range' }
         '401': { description: Authentication required }
   /api/user/social/inspirations/{id}:
     get:
@@ -139,11 +141,14 @@ paths:
     get:
       operationId: getSavedInspirations
       security: [{ bearerAuth: [] }]
+      description: Visible inspirations liked or favorited by the current user. Filter by publication time (falling back to inspiration creation time). Page by the time of the like or favorite and inspiration ID descending. Total includes all matches before applying the cursor.
       parameters:
         - { in: path, name: kind, required: true, schema: { type: string, enum: [liked, favorites] } }
         - { in: query, name: cursor, schema: { type: string, maxLength: 180 } }
         - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 48, default: 24 } }
-      responses: { '200': { description: Private saved list; currently hidden inspirations are omitted, content: { application/json: { schema: { $ref: '#/components/schemas/SavedPage' } } } }, '400': { description: Invalid list type, cursor or page size }, '401': { description: Authentication required } }
+        - { in: query, name: from, schema: { type: string, format: date-time }, description: Inclusive start instant }
+        - { in: query, name: to, schema: { type: string, format: date-time }, description: Exclusive end instant }
+      responses: { '200': { description: Private saved list; currently hidden inspirations are omitted, content: { application/json: { schema: { $ref: '#/components/schemas/SavedPage' } } } }, '400': { description: 'Invalid list type, cursor, page size or time range' }, '401': { description: Authentication required } }
   /api/user/social/following:
     get:
       operationId: getFollowingAuthors
@@ -156,10 +161,13 @@ paths:
     get:
       operationId: getOwnPublishedInspirations
       security: [{ bearerAuth: [] }]
+      description: Visible inspirations published for the current user. Filter and sort by publication time (falling back to inspiration creation time), then inspiration ID descending. Total includes all matches before applying the cursor.
       parameters:
         - { in: query, name: cursor, schema: { type: string, maxLength: 180 } }
         - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 48, default: 24 } }
-      responses: { '200': { description: Private list of the current user's published inspirations, content: { application/json: { schema: { $ref: '#/components/schemas/SavedPage' } } } }, '400': { description: Invalid cursor or page size }, '401': { description: Authentication required } }
+        - { in: query, name: from, schema: { type: string, format: date-time }, description: Inclusive start instant }
+        - { in: query, name: to, schema: { type: string, format: date-time }, description: Exclusive end instant }
+      responses: { '200': { description: Private list of the current user's published inspirations, content: { application/json: { schema: { $ref: '#/components/schemas/SavedPage' } } } }, '400': { description: 'Invalid cursor, page size or time range' }, '401': { description: Authentication required } }
   /api/user/credits/history/page:
     get:
       operationId: userCreditHistoryPage
@@ -1160,11 +1168,12 @@ components:
         imageUrl: { type: string, description: Owner-authenticated download endpoint; not a public URL }
     OwnCreationsPage:
       type: object
-      required: [items, nextCursor, total]
+      required: [items, nextCursor, total, timeFiltered]
       properties:
         items: { type: array, items: { $ref: '#/components/schemas/OwnCreation' } }
         nextCursor: { type: [string, 'null'] }
-        total: { type: integer, format: int64 }
+        total: { type: integer, format: int64, minimum: 0 }
+        timeFiltered: { type: boolean, description: True when a time bound was applied to both the page and the total. Older servers omit this field and return the all-time total. }
     UserCreditHistoryEntry:
       type: object
       required: [id, type, points, created_at]
@@ -1403,10 +1412,11 @@ components:
         following: { type: boolean }
     SavedPage:
       type: object
-      required: [items, nextCursor]
+      required: [items, nextCursor, total]
       properties:
         items: { type: array, items: { $ref: '#/components/schemas/SavedWork' } }
         nextCursor: { type: [string, 'null'] }
+        total: { type: integer, format: int64, minimum: 0 }
     SavedWork:
       unevaluatedProperties: false
       allOf:

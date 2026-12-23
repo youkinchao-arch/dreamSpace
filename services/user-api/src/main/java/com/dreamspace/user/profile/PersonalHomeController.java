@@ -2,6 +2,7 @@ package com.dreamspace.user.profile;
 
 import com.dreamspace.user.auth.UserAuthService;
 import jakarta.servlet.http.HttpServletRequest;
+import java.time.Instant;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -20,12 +21,13 @@ public class PersonalHomeController {
 
   @GetMapping("/creations")
   public ResponseEntity<PersonalHomeService.CreationsPage> creations(HttpServletRequest request,
-      @RequestParam(required = false) String cursor, @RequestParam(defaultValue = "24") int limit) {
+      @RequestParam(required = false) String cursor, @RequestParam(defaultValue = "24") int limit,
+      @RequestParam(required = false) Instant from, @RequestParam(required = false) Instant to) {
     String header = request.getHeader("Authorization");
     if (header == null || !header.startsWith("Bearer ")) throw new UserAuthService.UnauthorizedException();
     var user = auth.require(header.substring(7));
     return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL, "private, no-store")
-        .body(home.creations(user.userId(), cursor, limit));
+        .body(home.creations(user.userId(), new GalleryQuery(cursor, limit, from, to)));
   }
 
   @ExceptionHandler(ResponseStatusException.class)
