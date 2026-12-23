@@ -140,7 +140,7 @@ export interface OwnCreation extends WorkImageInfo {
   prompt: string; aspectRatio: string; resolution: string; imageCount: number;
   createdAt: string; privateContent: boolean; published: boolean; imageUrl: string;
 }
-export interface OwnCreationsPage { items: OwnCreation[]; nextCursor: string | null; total: number }
+export interface OwnCreationsPage { items: OwnCreation[]; nextCursor: string | null; total: number; timeFiltered: boolean }
 export interface UserCreditHistoryEntry {
   id: string; type: string; points: number; note: string | null; created_at: string;
   task_id: string | null; prompt: string | null; aspect_ratio: string | null; resolution: string | null; image_count: number | null;
@@ -166,7 +166,7 @@ export interface UserInspiration extends ImageSettingsRow, ImageFileInfo {
 export interface SocialStatus { inspirationId: string; likeCount: number; favoriteCount: number; liked: boolean; favorited: boolean }
 export interface FollowStatus { authorId: string; followerCount: number; followingCount: number; following: boolean }
 export interface SavedWork extends PublicAuthorWork { authorId: string; authorNickname: string; authorAvatarUrl: string | null; likeCount: number; favoriteCount: number; liked: boolean; favorited: boolean }
-export interface SavedPage { items: SavedWork[]; nextCursor: string | null }
+export interface SavedPage { items: SavedWork[]; nextCursor: string | null; total: number }
 export interface FollowedAuthor { id: string; nickname: string; biography: string; avatarUrl: string | null; followedAt: string }
 export interface FollowPage { items: FollowedAuthor[]; nextCursor: string | null }
 

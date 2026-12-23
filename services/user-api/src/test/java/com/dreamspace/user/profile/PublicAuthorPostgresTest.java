@@ -59,13 +59,13 @@ class PublicAuthorPostgresTest {
     assertEquals(3840,work.pixelHeight());
     assertEquals("webp",work.outputFormat());
     var home=new PersonalHomeService(jdbc);
-    assertEquals("image/webp",home.creations(owner,null,24).items().getFirst().contentType());
-    assertTrue(home.creations(other,null,24).items().isEmpty());
+    assertEquals("image/webp",home.creations(owner, new GalleryQuery(null, 24, null, null)).items().getFirst().contentType());
+    assertTrue(home.creations(other, new GalleryQuery(null, 24, null, null)).items().isEmpty());
     var social=new com.dreamspace.user.social.SocialService(jdbc);
     social.like(other,id,true);
     social.favorite(other,id,true);
-    for(var page:java.util.List.of(social.saved(other,"liked",null,12),
-        social.saved(other,"favorites",null,12),social.published(owner,null,12))) {
+    for(var page:java.util.List.of(social.saved(other,"liked", new GalleryQuery(null, 12, null, null)),
+        social.saved(other,"favorites", new GalleryQuery(null, 12, null, null)),social.published(owner, new GalleryQuery(null, 12, null, null)))) {
       var item=page.items().getFirst();
       assertEquals("high",item.quality());
       assertEquals("webp",item.outputFormat());

@@ -8,6 +8,29 @@ export function creationPreviewLayout(aspectRatio) {
   return { ratio, width: Math.round(Math.max(132, Math.min(340, 164 * Math.sqrt(ratio / (9 / 16))))) };
 }
 
+export function galleryParams(view, range, cursor) {
+  const query = new URLSearchParams({ limit: '24' });
+  if (cursor) query.set('cursor', cursor);
+  if (view === 'following') return query;
+  if (range.from) query.set('from', new Date(`${range.from}T00:00:00`).toISOString());
+  if (range.to) {
+    // Advance a calendar day in local time, including 23/25-hour days.
+    const end = new Date(`${range.to}T00:00:00`);
+    end.setDate(end.getDate() + 1);
+    query.set('to', end.toISOString());
+  }
+  return query;
+}
+
+export function galleryCountText({ total, nextCursor, timeFiltered }, loaded, requireTimeFilter = false) {
+  // Older servers omit social totals and always return the all-time creations total.
+  if (total === undefined || (requireTimeFilter && timeFiltered !== true)) {
+    return nextCursor === null ? formatNumber(loaded) : '';
+  }
+  if (!Number.isSafeInteger(total) || total < loaded || (nextCursor && total === loaded)) return '';
+  return formatNumber(total);
+}
+
 export function mountPersonalHome({ state, request, signal, showToast, onEditProfile, onOpenTask, onOpenAuthor, onUnauthorized }) {
   const byId = id => document.getElementById(id);
   const setText = (id, value) => { const node = byId(id); if (node) bindText(node, () => typeof value === 'function' ? value() : value); };
@@ -17,7 +40,7 @@ export function mountPersonalHome({ state, request, signal, showToast, onEditPro
   const imageRequests = new Map();
   const today = new Date();
   const todayValue = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-  let items = [], nextCursor = null, generation = 0, profileRequest = 0, avatarRequest = 0, view = 'creations', timeFilter = 'today';
+  let items = [], nextCursor = null, generation = 0, profileRequest = 0, avatarRequest = 0, view = 'creations';
   let timeRange = { from: todayValue, to: todayValue };
   let selected = null, detailTrigger = null, avatarUrl = null, loading = false, observer = null;
   let thumbQueue = [], runningThumbs = 0;
@@ -33,7 +56,6 @@ export function mountPersonalHome({ state, request, signal, showToast, onEditPro
     defaultToday: true,
     onApply: range => {
       timeRange = { from: range.from, to: range.to };
-      timeFilter = range.preset || (range.from || range.to ? 'custom' : 'all');
       clearGallery(); void loadCreations();
     }
   });
@@ -76,7 +98,7 @@ export function mountPersonalHome({ state, request, signal, showToast, onEditPro
   }
 
   function matchesTime(item) {
-    if (timeFilter === 'all' || (!timeRange.from && !timeRange.to)) return true;
+    if (!timeRange.from && !timeRange.to) return true;
     const raw = item.createdAt || item.publishedAt || item.followedAt;
     const timestamp = raw ? Date.parse(raw) : NaN;
     if (!Number.isFinite(timestamp)) return false;
@@ -174,12 +196,13 @@ export function mountPersonalHome({ state, request, signal, showToast, onEditPro
     byId('homeGalleryRetry').disabled = true;
     if (!more) status(() => view === 'creations' ? t("profile.loadingCreations") : view === 'liked' ? t("profile.loadingLikes") : view === 'favorites' ? t("profile.loadingFavorites") : view === 'published' ? t("profile.loadingPublished") : t("profile.loadingFollowing"), () => t("common.pleaseWait"));
     try {
-      const query = new URLSearchParams({ limit: '24' }); if (more && nextCursor) query.set('cursor', nextCursor);
+      const query = galleryParams(view, timeRange, more ? nextCursor : null);
       const endpoint = view === 'creations' ? `/api/user/profile/creations?${query}` : view === 'following' ? `/api/user/social/following?${query}` : view === 'published' ? `/api/user/social/published?${query}` : `/api/user/social/saved/${view}?${query}`;
       const response = await authorized(endpoint);
       const page = await response.json();
       if (version !== generation || token !== state.authToken || signal.aborted) return;
-      const sourceItems = Array.isArray(page.items) ? page.items : [];
+      if (!Array.isArray(page?.items)) throw new UiError('errors.loadUnavailable');
+      const sourceItems = page.items;
       const existing = new Set(items.map(item => item.assetId));
       if (view === 'following') {
         const addedAuthors = sourceItems.filter(item => matchesTime(item) && !items.some(existingAuthor => existingAuthor.id === item.id));
@@ -193,7 +216,9 @@ export function mountPersonalHome({ state, request, signal, showToast, onEditPro
         quality: item.quality, outputFormat: item.outputFormat, pixelWidth: item.pixelWidth, pixelHeight: item.pixelHeight,
         contentType: item.contentType, createdAt: item.publishedAt, publishedAt: item.publishedAt, privateContent: false, published: true, imageUrl: item.imageUrl, publicImage: true }));
       const unique = added.filter(item => matchesTime(item) && !existing.has(item.assetId)); items.push(...unique); nextCursor = page.nextCursor;
-      setText('homeCreationCount', () => timeFilter === 'all' ? Number(page.total).toLocaleString(getLocale()) : Number(items.length).toLocaleString(getLocale()));
+      const loaded = items.length;
+      const requireTimeFilter = view === 'creations' && (query.has('from') || query.has('to'));
+      setText('homeCreationCount', () => galleryCountText(page, loaded, requireTimeFilter));
       byId('homeGalleryState').classList.add('hidden'); appendCards(unique);
       byId('homeLoadMore').classList.toggle('hidden', !nextCursor);
       byId('homeGalleryEnd').classList.toggle('hidden', !items.length || Boolean(nextCursor));

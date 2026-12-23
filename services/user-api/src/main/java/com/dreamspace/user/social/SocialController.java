@@ -1,7 +1,9 @@
 package com.dreamspace.user.social;
 
 import com.dreamspace.user.auth.UserAuthService;
+import com.dreamspace.user.profile.GalleryQuery;
 import jakarta.servlet.http.HttpServletRequest;
+import java.time.Instant;
 import java.util.UUID;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
@@ -21,8 +23,18 @@ public class SocialController {
   @GetMapping("/authors/{id}") public ResponseEntity<SocialService.FollowStatus> followStatus(HttpServletRequest r,@PathVariable UUID id) { return ok(social.followStatus(user(r),id)); }
   @PutMapping("/authors/{id}/follow") public ResponseEntity<SocialService.FollowStatus> follow(HttpServletRequest r,@PathVariable UUID id) { return ok(social.follow(user(r),id,true)); }
   @DeleteMapping("/authors/{id}/follow") public ResponseEntity<SocialService.FollowStatus> unfollow(HttpServletRequest r,@PathVariable UUID id) { return ok(social.follow(user(r),id,false)); }
-  @GetMapping("/saved/{kind}") public ResponseEntity<SocialService.SavedPage> saved(HttpServletRequest r,@PathVariable String kind,@RequestParam(required=false) String cursor,@RequestParam(defaultValue="24") int limit) { return ok(social.saved(user(r),kind,cursor,limit)); }
-  @GetMapping("/published") public ResponseEntity<SocialService.SavedPage> published(HttpServletRequest r,@RequestParam(required=false) String cursor,@RequestParam(defaultValue="24") int limit) { return ok(social.published(user(r),cursor,limit)); }
+  @GetMapping("/saved/{kind}")
+  public ResponseEntity<SocialService.SavedPage> saved(HttpServletRequest r, @PathVariable String kind,
+      @RequestParam(required = false) String cursor, @RequestParam(defaultValue = "24") int limit,
+      @RequestParam(required = false) Instant from, @RequestParam(required = false) Instant to) {
+    return ok(social.saved(user(r), kind, new GalleryQuery(cursor, limit, from, to)));
+  }
+  @GetMapping("/published")
+  public ResponseEntity<SocialService.SavedPage> published(HttpServletRequest r,
+      @RequestParam(required = false) String cursor, @RequestParam(defaultValue = "24") int limit,
+      @RequestParam(required = false) Instant from, @RequestParam(required = false) Instant to) {
+    return ok(social.published(user(r), new GalleryQuery(cursor, limit, from, to)));
+  }
   @GetMapping("/following") public ResponseEntity<SocialService.FollowPage> following(HttpServletRequest r,@RequestParam(required=false) String cursor,@RequestParam(defaultValue="24") int limit) { return ok(social.following(user(r),cursor,limit)); }
   private UUID user(HttpServletRequest r) { String h=r.getHeader("Authorization"); if(h==null||!h.startsWith("Bearer ")) throw new UserAuthService.UnauthorizedException(); return auth.require(h.substring(7)).userId(); }
   private <T> ResponseEntity<T> ok(T value) { return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL,"private, no-store").body(value); }

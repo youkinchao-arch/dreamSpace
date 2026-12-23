@@ -78,7 +78,8 @@ class PersonalHomePostgresTest {
     asset(publicTask, 1, "pending", false); asset(publicTask, 2, "rejected", false); asset(publicTask, 3, "approved", true);
     asset(task(other, false, false), 0, "approved", false); asset(task(owner, false, true), 0, "approved", false);
     jdbc.update("insert into inspiration_items(asset_id,title,public_prompt,category,publish_status) values(?,'public title','public prompt','摄影','published')", published);
-    var page = home.creations(owner, null, 24);
+    var page = home.creations(owner, new GalleryQuery(null, 24, null, null));
+    assertFalse(page.timeFiltered());
     assertEquals(2, page.total()); assertEquals(2, page.items().size());
     assertEquals(java.util.Set.of(published, privateAsset), new HashSet<>(page.items().stream().map(PersonalHomeService.Creation::assetId).toList()));
     assertTrue(page.items().stream().filter(i -> i.assetId().equals(published)).findFirst().orElseThrow().published());
@@ -89,21 +90,46 @@ class PersonalHomePostgresTest {
 
   @Test void keysetPagingIsStableForIdenticalTimesAndUnaffectedByNewImagesAtTheTop() {
     UUID task = task(owner, false, false); for (int i = 0; i < 35; i++) asset(task, i, "approved", false);
-    var first = home.creations(owner, null, 24); assertEquals(24, first.items().size()); assertNotNull(first.nextCursor());
+    var first = home.creations(owner, new GalleryQuery(null, 24, null, null)); assertEquals(24, first.items().size()); assertNotNull(first.nextCursor());
     UUID newest = asset(task(owner, false, false), 0, "approved", false);
     jdbc.update("update generation_assets set created_at=now() where id=?", newest);
-    var second = home.creations(owner, first.nextCursor(), 24); assertEquals(11, second.items().size()); assertNull(second.nextCursor());
+    var second = home.creations(owner, new GalleryQuery(first.nextCursor(), 24, null, null)); assertEquals(11, second.items().size()); assertNull(second.nextCursor());
     var ids = new HashSet<>(first.items().stream().map(PersonalHomeService.Creation::assetId).toList());
     assertTrue(second.items().stream().noneMatch(i -> ids.contains(i.assetId()))); assertFalse(second.items().stream().anyMatch(i -> i.assetId().equals(newest)));
-    assertEquals(newest, home.creations(owner, null, 24).items().getFirst().assetId());
+    assertEquals(newest, home.creations(owner, new GalleryQuery(null, 24, null, null)).items().getFirst().assetId());
+  }
+
+  @Test void filteredTotalsIncludeAllMatchingImagesBeforeTheCursorAndExcludeTheEnd() {
+    UUID task = task(owner, true, false);
+    for (int i = 0; i < 26; i++) asset(task, i, "approved", false);
+    UUID before = asset(task, 26, "approved", false), end = asset(task, 27, "approved", false);
+    jdbc.update("update generation_assets set created_at='2026-11-25T01:59:59.999999Z' where id=?", before);
+    jdbc.update("update generation_assets set created_at='2026-11-25T03:00:00Z' where id=?", end);
+    asset(task(other, false, false), 0, "approved", false);
+    var from = Instant.parse("2026-11-25T02:00:00Z");
+    var to = Instant.parse("2026-11-25T03:00:00Z");
+    var first = home.creations(owner, new GalleryQuery(null, 24, from, to));
+    assertTrue(first.timeFiltered());
+    assertEquals(26, first.total());
+    assertEquals(24, first.items().size());
+    assertNotNull(first.nextCursor());
+    var second = home.creations(owner, new GalleryQuery(first.nextCursor(), 24, from, to));
+    assertTrue(second.timeFiltered());
+    assertEquals(26, second.total());
+    assertEquals(2, second.items().size());
+    assertNull(second.nextCursor());
+    for (var page : List.of(first, second)) assertTrue(page.items().stream().allMatch(i -> i.createdAt().equals(from)));
+    assertEquals(1, home.creations(owner, new GalleryQuery(null, 24, null, from)).total());
+    assertEquals(1, home.creations(owner, new GalleryQuery(null, 24, to, null)).total());
+    assertEquals(0, home.creations(owner, new GalleryQuery(null, 24, to.plusSeconds(1), null)).total());
   }
 
   @Test void malformedCursorsAndPageSizesFailClosed() {
-    assertThrows(ResponseStatusException.class, () -> home.creations(owner, "%%%", 24));
-    assertThrows(ResponseStatusException.class, () -> home.creations(owner, "a".repeat(181), 24));
-    assertThrows(ResponseStatusException.class, () -> home.creations(owner, null, 0));
-    assertThrows(ResponseStatusException.class, () -> home.creations(owner, null, 49));
-    assertTrue(home.creations(other, null, 24).items().isEmpty());
+    assertThrows(ResponseStatusException.class, () -> home.creations(owner, new GalleryQuery("%%%", 24, null, null)));
+    assertThrows(ResponseStatusException.class, () -> home.creations(owner, new GalleryQuery("a".repeat(181), 24, null, null)));
+    assertThrows(ResponseStatusException.class, () -> home.creations(owner, new GalleryQuery(null, 0, null, null)));
+    assertThrows(ResponseStatusException.class, () -> home.creations(owner, new GalleryQuery(null, 49, null, null)));
+    assertTrue(home.creations(other, new GalleryQuery(null, 24, null, null)).items().isEmpty());
   }
 
   @Test void identityChangesAreOwnedIdempotentAuditedAndDoNotInvalidateSessionsOrChangeBalances() {
