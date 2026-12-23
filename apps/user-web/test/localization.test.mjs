@@ -16,7 +16,7 @@ test('every application key and parameter exists in both dictionaries',async()=>
  }
  const backendKeys=readFileSync(new URL('../../../services/user-api/src/main/java/com/dreamspace/user/localization/UserMessageKeys.java',import.meta.url),'utf8');
  for(const [,key]of backendKeys.matchAll(/"((?:errors|payment)\.[\w.]+)"/g))assert.ok(keys.includes(key),`API reason: ${key}`);
- for(const file of ['App.vue','LanguagePicker.vue']){const template=readFileSync(new URL(`../src/${file}`,import.meta.url),'utf8').split('<template>')[1].replace(/<!--[\s\S]*?-->/g,'').replace(/<[^>]+>/g,'').replace(/\{\{[\s\S]*?\}\}/g,'');assert.doesNotMatch(template,/[\u4e00-\u9fff]/,`${file}: hard-coded interface text`);}
+ for(const file of ['App.vue','AccountCenter.vue','LanguagePicker.vue']){const template=readFileSync(new URL(`../src/${file}`,import.meta.url),'utf8').split('<template>')[1].replace(/<!--[\s\S]*?-->/g,'').replace(/<[^>]+>/g,'').replace(/\{\{[\s\S]*?\}\}/g,'');assert.doesNotMatch(template,/[\u4e00-\u9fff]/,`${file}: hard-coded interface text`);}
  for(const id of ['zh-CN','en']){await setLocale(id);for(const key of keys){const params=Object.fromEntries(parameters(dictionaries[id][key]).map(p=>[p,2]));assert.notEqual(t(key,params),key,key);}}
 });
 test('locale preference wins, browser variants resolve, unsupported locales fall back to English',()=>{
@@ -103,9 +103,9 @@ test('PayPal processing, approval, cancellation and credited labels follow curre
 });
 test('switching during a payment read translates completion, never submits orders and detaches on unmount',async()=>{
  const previousDocument=globalThis.document,previousFetch=globalThis.fetch;const nodes=new Map();
- const node=id=>{if(!nodes.has(id))nodes.set(id,{isConnected:true,children:[],textContent:'',innerHTML:'',disabled:false,classList:{add(){},remove(){},contains(){return false;}},addEventListener(){},querySelectorAll(){return [];}});return nodes.get(id);};
+ const node=id=>{if(!nodes.has(id))nodes.set(id,{isConnected:true,children:[],textContent:'',innerHTML:'',disabled:false,replaceChildren(){this.children=[];},classList:{add(){},remove(){},contains(){return false;}},addEventListener(){},querySelectorAll(){return [];}});return nodes.get(id);};
  const reads=[];let release;const gate=new Promise(resolve=>release=resolve);const controller=new AbortController();
  globalThis.document={getElementById:node,querySelectorAll:()=>[],documentElement:{lang:'en'},title:''};
  globalThis.fetch=async(path,options)=>{reads.push({path,method:options.method||'GET'});await gate;return {ok:true,json:async()=>[]};};
- try{await setLocale('en');const ui=createPaymentUi({session:()=>({authToken:'test',userId:'test'}),refreshBalance:async()=>{},toast(){},route(){},escape:String,signal:controller.signal});const load=ui.loadModal();await setLocale('zh-CN');release();await load;assert.match(node('rechargeModalPlans').innerHTML,/暂无/);assert.equal(reads.length,2);assert.ok(reads.every(r=>r.method==='GET'));const before=reads.length;await setLocale('en');assert.equal(reads.length,before);controller.abort();ui.stopPolling();}finally{controller.abort();globalThis.document=previousDocument;globalThis.fetch=previousFetch;}
+ try{await setLocale('en');const ui=createPaymentUi({session:()=>({authToken:'test',userId:'test'}),refreshBalance:async()=>{},toast(){},route(){},escape:String,signal:controller.signal});const load=ui.page();await setLocale('zh-CN');release();await load;assert.match(node('rechargeState').innerHTML,/暂无/);assert.equal(reads.length,2);assert.ok(reads.every(r=>r.method==='GET'));const before=reads.length;await setLocale('en');assert.equal(reads.length,before);controller.abort();ui.stopPolling();}finally{controller.abort();globalThis.document=previousDocument;globalThis.fetch=previousFetch;}
 });

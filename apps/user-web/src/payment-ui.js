@@ -1,5 +1,7 @@
 import QRCode from 'qrcode';
-import { numberParam, dateHtml, numberHtml, errorText, errorHtml, paymentFailureKey, t, h, attrMessage, bindText, bindAttr, getLocale, setLocale, onLocaleChange, formatMoney, formatDate, formatNumber, displayValue, apiError, apiMessage, UiError } from './i18n.js';
+import { dateHtml, errorText, errorHtml, paymentFailureKey, t, h, attrMessage, bindText,
+  onLocaleChange, formatMoney, formatNumber, apiError, UiError } from './i18n.js';
+
 const paymentKeys = {
   pending: 'payment.awaitingPayment', payment_processing: 'payment.processing', paid: 'payment.crediting',
   credited: 'payment.credited', failed: 'payment.incomplete', cancelled: 'payment.cancelled',
@@ -10,52 +12,518 @@ const paypalKeys = {
   pending: 'payment.paypalPending', needs_attention: 'payment.providerReview',
   declined: 'payment.paypalDeclined', expired: 'payment.expired'
 };
-export function paymentReturnOrder(hash,search='') { const fragment=hash.includes('?')?hash.slice(hash.indexOf('?')+1):'';const value=new URLSearchParams(fragment).get('order_id')||new URLSearchParams(search).get('order_id');return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value||'')?value:null; }
-export function paypalReturnContext(hash,search='') {
- const fragment=new URLSearchParams(hash.includes('?')?hash.slice(hash.indexOf('?')+1):''),query=new URLSearchParams(search);
- const token=fragment.get('token')||query.get('token'),orderId=paymentReturnOrder(hash,search);
- if(!orderId||(!token&&!fragment.has('paypal_return')&&!fragment.has('paypal_cancel')))return null;
- return {orderId,token:token&&/^[A-Za-z0-9_-]{1,64}$/.test(token)?token:null,cancelled:/^#recharge\/cancel(?:\?|$)/.test(hash)||fragment.has('paypal_cancel')};
+export function paymentReturnOrder(hash, search = '') {
+  const fragment = hash.includes('?') ? hash.slice(hash.indexOf('?') + 1) : '';
+  const value = new URLSearchParams(fragment).get('order_id') || new URLSearchParams(search).get('order_id');
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value || '') ? value : null;
 }
+
+export function paypalReturnContext(hash, search = '') {
+  const fragment = new URLSearchParams(hash.includes('?') ? hash.slice(hash.indexOf('?') + 1) : '');
+  const query = new URLSearchParams(search);
+  const token = fragment.get('token') || query.get('token');
+  const orderId = paymentReturnOrder(hash, search);
+  const cancelled = /^#recharge\/cancel(?:\?|$)/.test(hash) || fragment.has('paypal_cancel') || query.has('paypal_cancel');
+  if (!orderId || (!token && !cancelled && !fragment.has('paypal_return') && !query.has('paypal_return'))) return null;
+  return { orderId, token: token && /^[A-Za-z0-9_-]{1,64}$/.test(token) ? token : null, cancelled };
+}
+
+const pending = order => ['pending', 'payment_processing'].includes(order.status);
+const terminal = order => ['credited', 'failed', 'cancelled', 'refunded'].includes(order.status);
+
 export function paymentStateKey(order) {
-  if (order.status === 'credited') return 'payment.credited';
-  if (order.provider === 'paypal' && typeof order.paypal_state === 'string' && Object.hasOwn(paypalKeys, order.paypal_state)) {
+  if (pending(order) && order.provider === 'paypal' && typeof order.paypal_state === 'string' && Object.hasOwn(paypalKeys, order.paypal_state)) {
     return paypalKeys[order.paypal_state];
   }
   return typeof order.status === 'string' && Object.hasOwn(paymentKeys, order.status)
     ? paymentKeys[order.status] : 'payment.awaitingConfirmation';
 }
 export function paymentLabel(order) { return t(paymentStateKey(order)); }
-export function paymentAction(order){if(!['pending','payment_processing'].includes(order.status))return '';if(order.provider==='paypal')return order.paypal_state==='awaiting_approval'?t("payment.resume"):t("payment.reconfirm");return order.checkout_uncertain?'':t("payment.resume");}
-export function checkoutUrl(value) { const url=new URL(value);if(url.protocol!=='https:'&&!(url.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(url.hostname)))throw new UiError("errors.invalidCheckoutUrl");if(url.username||url.password)throw new UiError("errors.invalidCheckoutUrl");return url.href; }
-export function paymentRequestKey(storage,user,plan,method,uuid=()=>crypto.randomUUID()) {const key=`dreamspace.payment.${user}.${plan}.${method}`;let record;try{record=JSON.parse(storage.getItem(key)||'null');}catch{}if(!record?.key){record={key:uuid()};storage.setItem(key,JSON.stringify(record));}return record.key;}
-export function createPaymentUi({session,refreshBalance,toast,route,escape,signal}) {
- const byId=id=>document.getElementById(id);let cachedPlans=[],methods=[],selected='',busy=false,pollTimer,activeOrder='',billingCursor='',billingGeneration=0,rechargeGeneration=0;
- const headers=()=>({Authorization:`Bearer ${session().authToken}`});
- const storageKey=(plan,method)=>`dreamspace.payment.${session().userId}.${plan}.${method}`;
- async function request(path, options = {}) {
-   const response = await fetch(`/api/user/payments${path}`, {
-     ...options, headers: {...headers(), ...options.headers}, cache: 'no-store'
-   });
-   const data = await response.json().catch(() => null);
-   if (!response.ok) {
-     const uncertain = options.method !== 'POST' ? undefined
-       : path === '/orders' ? 'errors.checkoutUncertain' : 'payment.unconfirmed';
-     throw apiError(data, 'errors.paymentUnavailable', {status: response.status, uncertain});
-   }
-   return data;
- }
- function updateButtons(){document.querySelectorAll('[data-buy-plan]').forEach(button=>{const method=methods.find(item=>item.id===selected);const available=!!method&&method.planVersionIds?.includes(button.dataset.buyPlan);button.disabled=busy||!available;bindText(button, () => busy?t("payment.creatingOrder"):available?t("payment.proceed"):t("payment.unavailableMethod"));});}
- function renderMethods(items,pickerId){methods=items;selected=items.some(item=>item.id===selected)?selected:items[0]?.id||'';const picker=byId(pickerId);picker.innerHTML=items.length?items.map(item=>`<button class="payment-method-option ${item.id===selected?'active':''}" type="button" data-payment-method="${escape(item.id)}" aria-pressed="${item.id===selected}"><span class="payment-method-symbol" aria-hidden="true">${({card:'▤',wallet:'◈',wechat:h("payment.wechatSymbol"),alipay:h("payment.alipaySymbol")})[item.icon]||'◈'}</span>${["wechat","alipay","unionpay","card","wallet"].includes(item.type)?h("payment.methods."+item.type):escape(item.name)}</button>`).join(''):`<p class="account-empty">${h("payment.noMethods")}</p>`;picker.querySelectorAll('[data-payment-method]').forEach(button=>button.addEventListener('click',()=>{selected=button.dataset.paymentMethod;picker.querySelectorAll('button').forEach(item=>{const active=item===button;item.classList.toggle('active',active);item.setAttribute('aria-pressed',String(active));});updateButtons();}));}
- function renderPlans(plans,id){cachedPlans=plans;const node=byId(id);node.innerHTML=plans.length?plans.map(plan=>`<article class="recharge-plan"><div><strong>${['PLAN_10','PLAN_20','PLAN_50'].includes(plan.code)?h('payment.planLabel',{p0:formatNumber(plan.grant_points)}):`${escape(plan.name)} <small>${h('common.originalContent')}</small>`}</strong><span>${h("credits.countOne", {p1: numberParam(plan.grant_points)})}</span></div><b>${formatMoney(plan.price_cents)}</b><button class="action-btn primary" type="button" data-buy-plan="${escape(plan.version_id)}">${h("payment.proceed")}</button></article>`).join(''):`<div class="account-empty">${h("payment.noPlans")}</div>`;node.querySelectorAll('[data-buy-plan]').forEach(button=>button.addEventListener('click',()=>createOrder(button.dataset.buyPlan)));updateButtons();}
- async function load(modal=false){const generation=++rechargeGeneration,node=byId(modal?'rechargeModalState':'rechargeState'),plans=byId(modal?'rechargeModalPlans':'rechargePlans');node.classList.remove('hidden');bindText(node, () => t("payment.loading"));plans.innerHTML='';byId(modal?'paymentMethodPicker':'rechargePageMethods').innerHTML='';try{const [p,m]=await Promise.all([request('/plans'),request('/methods')]);if(generation!==rechargeGeneration)return;renderMethods(m,modal?'paymentMethodPicker':'rechargePageMethods');renderPlans(p,modal?'rechargeModalPlans':'rechargePlans');node.classList.add('hidden');}catch(error){if(generation!==rechargeGeneration)return;node.innerHTML=`${errorHtml(error, 'errors.paymentUnavailable')} <button class="action-btn" type="button" data-payment-reload>${h("common.retry")}</button>`;node.querySelector('button').addEventListener('click',()=>load(modal));}}
- async function createOrder(plan){if(busy||!selected)return;busy=true;updateButtons();const method=selected;try{const key=paymentRequestKey(sessionStorage,session().userId,plan,method);const order=await request('/orders',{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':key},body:JSON.stringify({planVersionId:plan,paymentMethod:method,idempotencyKey:key})});sessionStorage.setItem(storageKey(plan,method),JSON.stringify({key,orderId:order.id}));await openOrder(order);}catch(error){toast(() => errorText(error, 'errors.checkoutUncertain'));}finally{busy=false;updateButtons();}}
- async function openOrder(order){if(order.status==='credited'){toast(() => t("payment.creditedPoints", {p0: Number(order.granted_points).toLocaleString(getLocale())}));await refreshBalance();sessionStorage.removeItem(storageKey(order.plan_version_id,`${order.provider}:${order.payment_method}`));return;}if(['pending','payment_processing'].includes(order.status)&&(order.checkout_action||order.checkout_url)){sessionStorage.setItem(`dreamspace.payment.last.${session().userId}`,order.id);const action=order.checkout_action;if(action?.type==='qr'){byId('rechargeRedeemBackdrop').classList.add('hidden');route('recharge');const state=byId('rechargeOrderCopy');state.innerHTML=`<div class="payment-qr-presentation"><strong>${h('payment.scanToPay')}</strong><div class="payment-qr-frame"><canvas id="paymentQr" aria-label="${h('payment.qrCode')}"></canvas></div><code class="payment-order-id">${escape(order.id)}</code></div><p data-payment-status role="status">${h('payment.checkingOrder')}</p>`;byId('rechargeOrder').classList.remove('hidden');try{await QRCode.toCanvas(byId('paymentQr'),action.payload,{width:220,margin:2,errorCorrectionLevel:'M'});}catch{const status=state.querySelector('[data-payment-status]');bindText(status,()=>t('payment.qrRenderFailed'));}void queryOrder(order.id,20);return;}if(action?.type==='form-post'){const form=document.createElement('form');form.method='POST';form.action=checkoutUrl(action.url);form.hidden=true;for(const [name,value] of Object.entries(action.fields||{})){const input=document.createElement('input');input.type='hidden';input.name=name;input.value=String(value);form.append(input);}document.body.append(form);form.submit();return;}const target=action?.url||order.checkout_url;if(target){window.location.assign(checkoutUrl(target));return;}}if(['failed','cancelled'].includes(order.status))sessionStorage.removeItem(storageKey(order.plan_version_id,`${order.provider}:${order.payment_method}`));if(order.provider==='paypal'){sessionStorage.setItem(`dreamspace.payment.last.${session().userId}`,order.id);byId('rechargeRedeemBackdrop').classList.add('hidden');route('recharge');void queryOrder(order.id);return;}toast(() => paymentLabel(order));}
- function stopPolling(){clearTimeout(pollTimer);}
- async function queryOrder(id,remaining=20,confirm=false,returnToken=null){stopPolling();activeOrder=id;const area=byId('rechargeOrder'),copy=byId('rechargeOrderCopy');area.classList.remove('hidden');byId('rechargeRetry').disabled=true;let statusNode=copy.querySelector('[data-payment-status]')||copy;bindText(statusNode, () => t("payment.checkingOrder"));try{let order=await request(`/orders/${id}`);if(activeOrder!==id)return;if(confirm&&order.provider==='paypal'&&['pending','payment_processing'].includes(order.status)){bindText(statusNode, () => t("payment.confirmingPaypal"));order=await request(`/orders/${id}/confirm`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:returnToken})});if(activeOrder!==id)return;}bindText(statusNode, () => t("payment.orderSummary", {p0: paymentLabel(order), p1: formatMoney(order.amount_minor), p2: Number(order.granted_points).toLocaleString(getLocale()), p3: order.status==='credited'?t("payment.creditedDetails"):['failed','cancelled'].includes(order.status)?t("payment.retryDetails"):t(paymentFailureKey(order.failure_key))}));if(['credited','failed','cancelled'].includes(order.status)){copy.querySelector('.payment-qr-presentation')?.remove();}if(order.status==='credited'){sessionStorage.removeItem('dreamspace.payment.return');sessionStorage.removeItem(storageKey(order.plan_version_id,`${order.provider}:${order.payment_method}`));sessionStorage.removeItem(`dreamspace.payment.last.${session().userId}`);await refreshBalance();bindText(byId('rechargeBalance'), () => Number(session().creditsRemaining||0).toLocaleString(getLocale()));}else if(['failed','cancelled'].includes(order.status)){sessionStorage.removeItem(storageKey(order.plan_version_id,`${order.provider}:${order.payment_method}`));sessionStorage.removeItem(`dreamspace.payment.last.${session().userId}`);}else if(remaining>0&&['pending','payment_processing','paid'].includes(order.status))pollTimer=setTimeout(()=>{if(!byId('rechargePage').classList.contains('hidden'))void queryOrder(id,remaining-1);},3000);}catch(error){statusNode=copy.querySelector('[data-payment-status]')||copy;bindText(statusNode, () => errorText(error, 'payment.unconfirmed'));}finally{byId('rechargeRetry').disabled=false;}}
- async function page(){bindText(byId('rechargeBalance'), () => Number(session().creditsRemaining||0).toLocaleString(getLocale()));const id=paymentReturnOrder(location.hash,location.search)||sessionStorage.getItem('dreamspace.payment.return')||sessionStorage.getItem(`dreamspace.payment.last.${session().userId}`);let returned;try{returned=JSON.parse(sessionStorage.getItem('dreamspace.payment.paypal-return')||'null');}catch{}if(id){if(returned?.orderId===id){sessionStorage.removeItem('dreamspace.payment.paypal-return');if(returned.cancelled)toast(() => t("payment.returned"));void queryOrder(id,20,!returned.cancelled&&!!returned.token,returned.token);}else{void request(`/orders/${id}`).then(order=>{if(order.checkout_action?.type==='qr'&&['pending','payment_processing'].includes(order.status))void openOrder(order);else void queryOrder(id);}).catch(()=>void queryOrder(id));}}else byId('rechargeOrder').classList.add('hidden');await load(false);}
- async function billing(before='',append=false){const generation=++billingGeneration,node=byId('billingPageContent');document.querySelectorAll('[data-billing-tab]').forEach(button=>{const on=button.dataset.billingTab==='orders';button.classList.toggle('active',on);button.setAttribute('aria-selected',String(on));});if(!append)node.innerHTML=`<p role="status">${h("payment.loadingOrders")}</p>`;try{const page=await request(`/orders?limit=20${before?`&before=${encodeURIComponent(before)}`:''}`);if(generation!==billingGeneration)return;billingCursor=page.nextCursor;const rows=page.items.map(order=>`<tr><td>${dateHtml(order.created_at)}<small class="payment-order-id">${escape(order.id)}</small></td><td>${formatMoney(order.amount_minor)}<small class="payment-order-id">${h("credits.countThree", {p3: numberParam(order.granted_points)})}</small></td><td>${escape(order.provider)}</td><td>${h(paymentStateKey(order))}${(order.failure_key || order.failure_reason)?`<small class="payment-order-id">${h(paymentFailureKey(order.failure_key))}</small>`:''}</td><td>${paymentAction(order)?`<button class="action-btn" type="button" data-payment-resume="${escape(order.id)}">${h(paymentAction(order)==='继续支付'||paymentAction(order)===t('payment.resume')?'payment.resume':'payment.reconfirm')}</button>`:order.checkout_uncertain?h("payment.awaitingProvider"):'—'}</td></tr>`).join('');if(!append)node.innerHTML=`<div class="billing-table-wrap"><table><thead><tr><th>${h("billing.timeAndOrder")}</th><th>${h("billing.amountAndCredits")}</th><th>${h("billing.provider")}</th><th>${h("common.status")}</th><th>${h("common.actions")}</th></tr></thead><tbody>${rows||`<tr><td colspan="5" class="account-empty">${h("payment.noOrders")}</td></tr>`}</tbody></table></div><div class="payment-billing-footer"><button class="action-btn" type="button" data-payment-billing-refresh>${h("payment.checkAgain")}</button><button class="action-btn" type="button" data-payment-more>${h("common.loadMore")}</button></div>`;else node.querySelector('tbody').insertAdjacentHTML('beforeend',rows);node.querySelector('[data-payment-more]').disabled=!billingCursor;node.querySelectorAll('[data-payment-resume]').forEach(button=>{button.onclick=async()=>{if(busy)return;busy=true;button.disabled=true;try{await openOrder(await request(`/orders/${button.dataset.paymentResume}/resume`,{method:'POST'}));}catch(error){toast(() => errorText(error));}finally{busy=false;button.disabled=false;}};});node.querySelector('[data-payment-more]').onclick=async event=>{event.target.disabled=true;try{await billing(billingCursor,true);}finally{if(event.target.isConnected)event.target.disabled=!billingCursor;}};node.querySelector('[data-payment-billing-refresh]').onclick=()=>billing();}catch(error){if(generation!==billingGeneration)return;node.innerHTML=`<p class="form-error" role="alert">${errorHtml(error, 'errors.billingRetry')}</p><button class="action-btn" type="button" data-payment-billing-retry>${h("common.retry")}</button>`;node.querySelector('button').onclick=()=>billing();}}
- onLocaleChange(()=>{for(const [picker,plans] of [['paymentMethodPicker','rechargeModalPlans'],['rechargePageMethods','rechargePlans']])if(byId(picker)?.children.length){renderMethods(methods,picker);renderPlans(cachedPlans,plans);}},signal);
- byId('rechargeRetry').addEventListener('click',()=>activeOrder?queryOrder(activeOrder,20,true):load(false),{signal});byId('paymentOrdersLink').addEventListener('click',()=>{byId('rechargeRedeemBackdrop').classList.add('hidden');route('billing');void billing();},{signal});
- return {loadModal:()=>load(true),page,billing,stopPolling,cancelBilling:()=>{billingGeneration++;}};
+export function paymentAction(order) {
+  if (!pending(order)) return '';
+  if (order.provider === 'paypal') return t(order.paypal_state === 'awaiting_approval' ? 'payment.resume' : 'payment.reconfirm');
+  return order.checkout_uncertain ? '' : t('payment.resume');
+}
+
+export function checkoutUrl(value) {
+  const url = new URL(value);
+  const local = url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  if ((!local && url.protocol !== 'https:') || url.username || url.password) throw new UiError('errors.invalidCheckoutUrl');
+  return url.href;
+}
+
+const paymentStorageKey = (user, plan, method) => `dreamspace.payment.${user}.${plan}.${method}`;
+
+export function paymentRequestKey(storage, user, plan, method, uuid = () => crypto.randomUUID()) {
+  const key = paymentStorageKey(user, plan, method);
+  let record;
+  try { record = JSON.parse(storage.getItem(key) || 'null'); } catch { /* No readable previous attempt. */ }
+  if (!record?.key) {
+    record = { key: uuid() };
+    storage.setItem(key, JSON.stringify(record));
+  }
+  return record.key;
+}
+
+function methodName(method) {
+  if (method.provider === 'paypal') return 'PayPal';
+  const type = ['wechat', 'alipay'].includes(method.provider) ? method.provider : method.type;
+  if (['wechat', 'alipay', 'unionpay', 'card', 'wallet'].includes(type)) {
+    const name = t('payment.methods.' + type);
+    return method.type === 'h5' ? name + ' · H5' : name;
+  }
+  const known = { stripe: 'Stripe', creem: 'Creem', visa: 'Visa', mastercard: 'Mastercard', epay: 'Epay', waffo_pancake: 'Waffo' };
+  return method.name || (Object.hasOwn(known, type) && known[type]) ||
+    (Object.hasOwn(known, method.provider) ? known[method.provider] : t('account.otherMethod'));
+}
+
+export function compatibleMethods(methods, planId) {
+  return methods.filter(method => Array.isArray(method.planVersionIds) && method.planVersionIds.includes(planId));
+}
+
+export function createPaymentUi({ session, refreshBalance, toast, route, escape, signal, onUnauthorized }) {
+  const byId = id => document.getElementById(id);
+  const choices = byId('checkoutChoices'), submit = byId('checkoutSubmit'), notice = byId('rechargeState');
+  const planList = byId('rechargePlans'), methodList = byId('paymentMethodPicker');
+  const orderArea = byId('rechargeOrder'), orderCopy = byId('rechargeOrderCopy'), retry = byId('rechargeRetry');
+  const ledger = byId('billingPageContent'), refresh = byId('ordersRefresh');
+  const backToPlans = byId('rechargeBack');
+  const keyFor = (plan, method) => paymentStorageKey(session().userId, plan, method);
+  const lastKey = () => `dreamspace.payment.last.${session().userId}`;
+  const valid = n => Number.isSafeInteger(n) && n >= 0;
+  const money = amount => valid(amount) ? formatMoney(amount) : '—';
+  const points = n => valid(n) ? t('credits.count', { p0: formatNumber(n) }) : '—';
+  const icon = name => `<i data-lucide="${name}" aria-hidden="true"></i>`;
+  const check = `<span class="choice-check" aria-hidden="true">${icon('check')}</span>`;
+  let plans = [], methods = [], planId = '', methodId = '', wallet = 0, billingVersion = 0;
+  let activeOrder = '', pollTimer, checking = false, busy = false, submitting = null;
+  let orders = [], cursor = '', loadingOrders = false, ordersError = false;
+
+  // A response is valid only for the account and view that requested it.
+  function scope(panel) {
+    const token = session().authToken;
+    const version = panel === 'orders' ? billingVersion : wallet;
+    return () => !signal.aborted && token && session().authToken === token &&
+      version === (panel === 'orders' ? billingVersion : wallet);
+  }
+  async function request(path, options = {}) {
+    const token = session().authToken;
+    if (!token) throw new UiError('errors.signInRequired');
+    const response = await fetch('/api/user/payments' + path, {
+      ...options, headers: { Authorization: 'Bearer ' + token, ...options.headers }, cache: 'no-store', signal
+    });
+    const data = await response.json().catch(() => null);
+    if (!response.ok) {
+      if (response.status === 401 && token === session().authToken) onUnauthorized();
+      if (path.startsWith('/orders/') && [403, 404].includes(response.status)) {
+        throw new UiError('payment.orderUnavailable');
+      }
+      const uncertain = options.method !== 'POST' ? undefined
+        : path === '/orders' ? 'errors.checkoutUncertain' : 'payment.unconfirmed';
+      throw apiError(data, 'errors.paymentUnavailable', { status: response.status, uncertain });
+    }
+    return data;
+  }
+
+  function updateChoices() {
+    const plan = plans.find(p => p.version_id === planId);
+    const compatible = compatibleMethods(methods, planId);
+    if (!compatible.some(m => m.id === methodId)) methodId = compatible[0]?.id || '';
+    const locked = busy || Boolean(submitting) || checking || Boolean(activeOrder);
+    for (const button of planList.querySelectorAll('button')) {
+      button.setAttribute('aria-pressed', String(button.dataset.plan === planId));
+      button.disabled = locked;
+    }
+    for (const button of methodList.querySelectorAll('button')) {
+      button.setAttribute('aria-pressed', String(button.dataset.paymentMethod === methodId));
+      button.disabled = locked;
+    }
+    byId('checkoutPoints').textContent = plan ? points(plan.grant_points) : '—';
+    submit.disabled = locked || !methodId || !plan;
+    submit.textContent = busy || submitting ? t('payment.creatingOrder') : activeOrder ? t('payment.awaitingConfirmation')
+      : !plan || !methodId ? t('payment.unavailableMethod') : t('account.confirmPayment', { p0: money(plan.price_cents) });
+  }
+  function renderMethods() {
+    const compatible = compatibleMethods(methods, planId);
+    methodList.innerHTML = compatible.length ? compatible.map(method => {
+      const type = method.provider === 'wechat' || method.type === 'wechat' ? 'message-circle'
+        : ['visa', 'mastercard', 'card', 'unionpay'].includes(method.type) ? 'credit-card' : 'wallet';
+      return `<button class="payment-method-option" type="button" data-payment-method="${escape(method.id)}">
+        ${icon(type)}<span>${escape(methodName(method))}</span>${check}</button>`;
+    }).join('') : `<p class="account-empty" role="status">${h('payment.noMethods')}</p>`;
+    updateChoices();
+    window.lucide?.createIcons();
+  }
+  function renderPlans() {
+    planList.innerHTML = plans.map(plan => {
+      const title = ['PLAN_10', 'PLAN_20', 'PLAN_50'].includes(plan.code) ? '' : plan.name;
+      const price = money(plan.price_cents).replace(/\.00$/, '');
+      return `<button class="recharge-plan" type="button" data-plan="${escape(plan.version_id)}">
+        <span class="plan-credits">${icon('sparkles')}${escape(points(plan.grant_points))}</span>
+        ${check}<strong>${escape(price)}</strong>${title ? `<small>${escape(title)}</small>` : ''}</button>`;
+    }).join('');
+    renderMethods();
+  }
+  async function load() {
+    const current = scope('recharge');
+    choices.classList.add('hidden');
+    notice.classList.remove('hidden');
+    notice.innerHTML = h('payment.loading');
+    try {
+      const [p, m] = await Promise.all([request('/plans'), request('/methods')]);
+      if (!current()) return;
+      plans = p.filter(plan => plan.version_id && valid(plan.grant_points) && valid(plan.price_cents));
+      methods = m.filter(method => method.id);
+      if (!plans.length) { notice.innerHTML = h('payment.noPlans'); return; }
+      if (!plans.some(plan => plan.version_id === planId)) {
+        planId = (plans.find(plan => compatibleMethods(methods, plan.version_id).length) || plans[0]).version_id;
+      }
+      renderPlans();
+      choices.classList.remove('hidden');
+      notice.classList.add('hidden');
+    } catch (error) {
+      if (!current()) return;
+      notice.innerHTML = `${errorHtml(error, 'errors.paymentUnavailable')}
+        <button class="action-btn" type="button" data-payment-reload>${h('common.retry')}</button>`;
+    }
+  }
+  planList.addEventListener('click', event => {
+    const button = event.target.closest('[data-plan]');
+    if (!button || button.disabled) return;
+    planId = button.dataset.plan;
+    renderMethods();
+  }, { signal });
+  methodList.addEventListener('click', event => {
+    const button = event.target.closest('[data-payment-method]');
+    if (!button || button.disabled) return;
+    methodId = button.dataset.paymentMethod;
+    updateChoices();
+  }, { signal });
+  notice.addEventListener('click', event => {
+    if (event.target.closest('[data-payment-reload]')) void load();
+  }, { signal });
+
+  function remember(id) {
+    try { sessionStorage.setItem(lastKey(), id); } catch { /* Current page still tracks the order. */ }
+  }
+  function lastOrder() {
+    try { return sessionStorage.getItem(lastKey()); } catch { return null; }
+  }
+  function forgetLast(id) {
+    try { if (lastOrder() === id) sessionStorage.removeItem(lastKey()); } catch { /* Storage is optional. */ }
+  }
+  function finish(order) {
+    forgetLast(order.id);
+    try {
+      const key = keyFor(order.plan_version_id, `${order.provider}:${order.payment_method}`);
+      const previous = JSON.parse(sessionStorage.getItem(key) || 'null');
+      if (previous?.orderId === order.id) sessionStorage.removeItem(key);
+    } catch { /* A blocked browser store cannot affect settlement. */ }
+  }
+  function stopPolling() {
+    wallet++;
+    clearOrder();
+  }
+  function clearOrder() {
+    clearTimeout(pollTimer);
+    activeOrder = '';
+    checking = false;
+    busy = false;
+    orderArea.classList.add('hidden');
+    orderCopy.replaceChildren();
+  }
+  function showOrder(id, verified) {
+    activeOrder = id;
+    orderArea.classList.remove('hidden');
+    retry.classList.remove('hidden');
+    backToPlans.classList.remove('hidden');
+    byId('rechargeContinue').classList.add('hidden');
+    orderCopy.innerHTML = '<p data-payment-status role="status"></p>';
+    if (verified) {
+      remember(id);
+      orderCopy.insertAdjacentHTML('afterbegin', `<code class="payment-order-id">${escape(id)}</code>`);
+    }
+    updateChoices();
+  }
+  // Closing a pending checkout only stops the view. Keep its idempotency key:
+  // the same plan and method must still refer to the same unsettled order.
+  backToPlans.addEventListener('click', () => {
+    if (checking || busy || submitting) return;
+    forgetLast(activeOrder);
+    clearOrder();
+    updateChoices();
+    (planList.querySelector('[aria-pressed="true"]') || byId('rechargeTab')).focus();
+  }, { signal });
+  async function renderQr(payload, current) {
+    if (orderCopy.querySelector('.payment-qr-presentation')) return;
+    orderCopy.insertAdjacentHTML('afterbegin', `<div class="payment-qr-presentation">
+      <strong>${h('payment.scanToPay')}</strong><div class="payment-qr-frame">
+      <canvas id="paymentQr" ${attrMessage('payment.qrCode', 'aria-label')}></canvas></div></div>`);
+    try {
+      await QRCode.toCanvas(byId('paymentQr'), payload, { width: 220, margin: 2, errorCorrectionLevel: 'M' });
+    } catch {
+      if (current()) orderCopy.querySelector('.payment-qr-presentation').innerHTML = h('payment.qrRenderFailed');
+    }
+  }
+  async function showResult(order, remaining, current) {
+    const credited = order.status === 'credited';
+    const action = order.checkout_action;
+    if (pending(order) && action?.type === 'qr') await renderQr(action.payload, current);
+    if (!current()) return;
+    if (!pending(order)) orderCopy.querySelector('.payment-qr-presentation')?.remove();
+    const status = orderCopy.querySelector('[data-payment-status]');
+    const detail = credited ? 'payment.creditedDetails' : ['failed', 'cancelled'].includes(order.status)
+      ? 'payment.retryDetails' : order.status === 'paid' ? 'payment.waitForCredits'
+        : ['refund_requested', 'refunded', 'refund_failed'].includes(order.status) ? '' : paymentFailureKey(order.failure_key);
+    bindText(status, () => t('payment.orderSummary', {
+      p0: paymentLabel(order), p1: money(order.amount_minor),
+      p2: valid(order.granted_points) ? formatNumber(order.granted_points) : '—', p3: detail ? t(detail) : ''
+    }));
+    if (terminal(order)) {
+      finish(order);
+      activeOrder = '';
+      retry.classList.add('hidden');
+      backToPlans.classList.add('hidden');
+      byId('rechargeContinue').classList.toggle('hidden', !credited);
+      if (credited) await refreshBalance();
+    } else if (remaining > 0 && (pending(order) || order.status === 'paid')) {
+      pollTimer = setTimeout(() => {
+        if (current() && activeOrder === order.id) void queryOrder(order.id, remaining - 1);
+      }, 3000);
+    }
+  }
+  async function queryOrder(id, remaining = 20, confirm = false, returnToken = null) {
+    if (!id || checking) return;
+    clearTimeout(pollTimer);
+    const current = scope('recharge');
+    if (activeOrder !== id) showOrder(id, false);
+    checking = retry.disabled = backToPlans.disabled = true;
+    let status = orderCopy.querySelector('[data-payment-status]');
+    if (!status.textContent || remaining === 20) bindText(status, () => t('payment.checkingOrder'));
+    try {
+      const path = '/orders/' + encodeURIComponent(id);
+      let order = await request(path);
+      if (!current()) return;
+      if (order?.id !== id) throw new UiError('payment.orderUnavailable');
+      if (!orderCopy.querySelector('.payment-order-id')) {
+        showOrder(id, true);
+        status = orderCopy.querySelector('[data-payment-status]');
+      }
+      if (confirm && order.provider === 'paypal' && pending(order)) {
+        bindText(status, () => t('payment.confirmingPaypal'));
+        order = await request(path + '/confirm', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: returnToken })
+        });
+        if (!current()) return;
+        if (order?.id !== id) throw new UiError('payment.orderUnavailable');
+      }
+      await showResult(order, remaining, current);
+    } catch (error) {
+      if (!current()) return;
+      if (error.messageKey === 'payment.orderUnavailable') {
+        forgetLast(id);
+        clearOrder();
+        updateChoices();
+        toast(() => t('payment.orderUnavailable'));
+      } else bindText(status, () => errorText(error, 'payment.unconfirmed'));
+    } finally {
+      if (current()) {
+        checking = retry.disabled = backToPlans.disabled = false;
+        updateChoices();
+      }
+    }
+  }
+  // Only explicit checkout or resume can hand control to a provider. A return,
+  // reload or language change must never submit the previous checkout again.
+  async function openOrder(order, current) {
+    if (!current()) return;
+    showOrder(order.id, true);
+    retry.disabled = backToPlans.disabled = false;
+    if (pending(order)) {
+      const action = order.checkout_action;
+      if (action?.type === 'form-post') {
+        const form = document.createElement('form');
+        form.method = 'POST';
+        form.action = checkoutUrl(action.url);
+        form.hidden = true;
+        for (const [name, value] of Object.entries(action.fields || {})) {
+          const input = document.createElement('input');
+          input.type = 'hidden';
+          input.name = name;
+          input.value = String(value);
+          form.append(input);
+        }
+        document.body.append(form);
+        HTMLFormElement.prototype.submit.call(form);
+        form.remove();
+        return;
+      }
+      if (action?.type !== 'qr' && (action?.url || order.checkout_url)) {
+        window.location.assign(checkoutUrl(action?.url || order.checkout_url));
+        return;
+      }
+    }
+    await showResult(order, 20, current);
+    if (current()) orderArea.scrollIntoView({ block: 'nearest' });
+  }
+  async function createOrder() {
+    if (busy || submitting || submit.disabled || !planId || !methodId || !compatibleMethods(methods, planId).some(m => m.id === methodId)) return;
+    const current = scope('recharge');
+    const token = session().authToken;
+    const plan = planId, method = methodId;
+    busy = true;
+    submitting = token;
+    updateChoices();
+    try {
+      const key = paymentRequestKey(sessionStorage, session().userId, plan, method);
+      const order = await request('/orders', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+        body: JSON.stringify({ planVersionId: plan, paymentMethod: method, idempotencyKey: key })
+      });
+      if (token !== session().authToken || signal.aborted) return;
+      if (!order?.id) throw new UiError('errors.checkoutUncertain');
+      try { sessionStorage.setItem(keyFor(plan, method), JSON.stringify({ key, orderId: order.id })); }
+      catch { /* Keep the existing request key if the storage quota changed. */ }
+      if (current()) await openOrder(order, current);
+      else if (terminal(order)) {
+        finish(order);
+        if (order.status === 'credited') await refreshBalance();
+      }
+      else remember(order.id);
+    } catch (error) {
+      if (current()) toast(() => errorText(error, 'errors.checkoutUncertain'));
+    } finally {
+      if (submitting === token) submitting = null;
+      if (current()) busy = false;
+      if (token === session().authToken && !signal.aborted) updateChoices();
+    }
+  }
+  submit.addEventListener('click', createOrder, { signal });
+  retry.addEventListener('click', () => { if (activeOrder) void queryOrder(activeOrder); }, { signal });
+  async function page(context) {
+    stopPolling();
+    const current = scope('recharge');
+    const id = context?.orderId || lastOrder();
+    if (context?.resumed) {
+      void openOrder(context.resumed, current).catch(error => {
+        if (current()) toast(() => errorText(error, 'payment.unconfirmed'));
+      });
+    } else if (id) {
+      if (context?.cancelled) toast(() => t('payment.returned'));
+      void queryOrder(id, 20, !context?.cancelled && Boolean(context?.token), context?.token);
+    }
+    await load();
+  }
+
+  function orderRow(order) {
+    const action = paymentAction(order);
+    const status = order.status === 'credited' ? 'credited' : pending(order) ? 'pending' : 'other';
+    const method = methodName({ type: order.payment_method, provider: order.provider });
+    const detail = order.failure_key || order.failure_reason ? h(paymentFailureKey(order.failure_key)) : '';
+    return `<tr class="order-row" data-status="${status}">
+      <td class="order-time">${dateHtml(order.created_at, { hour: '2-digit', minute: '2-digit' })}
+        <code class="payment-order-id">${escape(order.id)}</code></td>
+      <td class="order-amount"><strong>${escape(money(order.amount_minor))}</strong><span>${escape(points(order.granted_points))}</span></td>
+      <td class="order-method">${escape(method)}</td>
+      <td class="order-status"><strong>${h(paymentStateKey(order))}</strong>${detail ? `<small>${detail}</small>` : ''}</td>
+      <td class="order-action">${action ? `<button class="action-btn" type="button" data-payment-resume="${escape(order.id)}">${escape(action)}</button>`
+        : order.checkout_uncertain ? h('payment.awaitingProvider') : order.status === 'credited' && valid(order.granted_points)
+          ? `<span class="mobile-result">${icon('circle-check')}${h('payment.creditedPoints', { p0: formatNumber(order.granted_points) })}</span>` : ''}</td>
+    </tr>`;
+  }
+  function renderOrders() {
+    const table = orders.length ? `<table class="payment-table" ${attrMessage('billing.paymentOrders', 'aria-label')}>
+      <thead><tr>${['billing.timeAndOrder', 'billing.amountAndCredits', 'billing.provider', 'common.status', 'common.actions']
+        .map(key => `<th scope="col">${h(key)}</th>`).join('')}</tr></thead>
+      <tbody>${orders.map(orderRow).join('')}</tbody></table>` : '';
+    const footer = loadingOrders ? `<p role="status">${h('payment.loadingOrders')}</p>`
+      : ordersError ? `<p class="form-error" role="alert">${h('errors.billingRetry')}</p>
+          <button type="button" class="action-btn" data-payment-retry>${h('common.retry')}</button>`
+        : !orders.length ? `<p class="account-empty">${h('payment.noOrders')}</p>`
+          : cursor ? `<button type="button" class="action-btn" data-payment-more>${h('common.loadMore')}</button>` : '';
+    ledger.innerHTML = `${table}<div class="payment-billing-footer">${footer}</div>`;
+    refresh.disabled = loadingOrders || busy;
+    ledger.querySelectorAll('[data-payment-resume]').forEach(button => { button.disabled = busy || loadingOrders; });
+    window.lucide?.createIcons();
+  }
+  function cancelBilling() {
+    billingVersion++;
+    busy = loadingOrders = false;
+    ledger.setAttribute('aria-busy', 'false');
+  }
+  let retryAppend = false;
+  async function billing(append = false) {
+    if (loadingOrders || busy || (append && !cursor)) return;
+    const current = scope('orders');
+    const previous = orders.length;
+    loadingOrders = true;
+    ordersError = false;
+    ledger.setAttribute('aria-busy', 'true');
+    renderOrders();
+    try {
+      const page = await request('/orders?limit=20' + (append ? '&before=' + encodeURIComponent(cursor) : ''));
+      if (!current()) return;
+      const outstanding = new Set(orders.filter(order => !terminal(order)).map(order => order.id));
+      outstanding.add(lastOrder());
+      const seen = new Set(append ? orders.map(order => order.id) : []);
+      const added = page.items.filter(order => {
+        if (!order.id || seen.has(order.id)) return false;
+        seen.add(order.id);
+        return true;
+      });
+      orders = append ? [...orders, ...added] : added;
+      cursor = page.nextCursor;
+      for (const order of added) if (terminal(order)) finish(order);
+      if (added.some(order => order.status === 'credited' && outstanding.has(order.id))) void refreshBalance();
+    } catch {
+      if (current()) { ordersError = true; retryAppend = append; }
+    } finally {
+      if (current()) {
+        loadingOrders = false;
+        ledger.setAttribute('aria-busy', 'false');
+        renderOrders();
+        if (append && !ordersError) {
+          const row = ledger.querySelectorAll('.order-row')[previous];
+          if (row) { row.tabIndex = -1; row.focus({ preventScroll: true }); }
+        }
+      }
+    }
+  }
+  async function resume(id) {
+    if (busy || loadingOrders || !orders.some(order => order.id === id && paymentAction(order))) return;
+    const current = scope('orders');
+    busy = true;
+    renderOrders();
+    try {
+      const order = await request('/orders/' + encodeURIComponent(id) + '/resume', { method: 'POST' });
+      if (current() && id === order.id) route('recharge', { resumed: order });
+    } catch (error) {
+      if (current()) toast(() => errorText(error, 'payment.unconfirmed'));
+    } finally {
+      if (current()) { busy = false; renderOrders(); }
+    }
+  }
+  ledger.addEventListener('click', event => {
+    const resumeButton = event.target.closest('[data-payment-resume]');
+    if (resumeButton) void resume(resumeButton.dataset.paymentResume);
+    else if (event.target.closest('[data-payment-more]')) void billing(true);
+    else if (event.target.closest('[data-payment-retry]')) void billing(retryAppend);
+  }, { signal });
+  refresh.addEventListener('click', () => void billing(), { signal });
+  onLocaleChange(() => {
+    if (plans.length) renderPlans();
+    if (ledger.children.length) renderOrders();
+  }, signal);
+
+  function reset() {
+    stopPolling();
+    cancelBilling();
+    submitting = null;
+    plans = []; methods = []; orders = [];
+    cursor = planId = methodId = '';
+    for (const node of [planList, methodList, ledger, notice]) node.replaceChildren();
+    choices.classList.add('hidden');
+    updateChoices();
+  }
+  return { page, billing, stopPolling, cancelBilling, reset };
 }

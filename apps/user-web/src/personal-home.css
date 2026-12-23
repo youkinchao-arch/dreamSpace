@@ -14,23 +14,6 @@
 .home-joined { font-size: 12px; color: var(--muted); margin: 0; }
 .home-biography { min-height: 22px; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.8; margin: 20px 0 17px; }
 .home-edit { width: 100%; justify-content: center; min-height: 38px; }
-.home-recharge { display: none; }
-.home-account { margin-top: 28px; padding: 22px 0 14px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
-.home-account-title { display: flex; align-items: center; justify-content: space-between; }
-.home-account-title h2 { margin: 0; font-size: 14px; font-weight: 600; }
-.home-account-title > svg { width: 17px; height: 17px; color: var(--primary); }
-.home-balance { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; margin-top: 17px; }
-.home-balance strong { font-size: 30px; letter-spacing: -1px; line-height: 1.1; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.home-balance span, .home-frozen { color: var(--muted); font-size: 12px; }
-.home-frozen { margin: 12px 0 0; }
-.home-frozen strong { font-weight: 500; color: var(--text); }
-.home-account-note { margin: 12px 0 16px; font-size: 11px; color: var(--muted); line-height: 1.7; }
-.home-account .menu-row { padding: 0; min-height: 42px; height: auto; gap: 9px; text-align: left; }
-.home-account .menu-row > svg, .home-security > svg { width: 16px; height: 16px; flex-shrink: 0; color: var(--muted); }
-.home-account .menu-row:hover { background: transparent; color: var(--primary); }
-.home-security { width: 100%; display: flex; align-items: center; gap: 9px; min-height: 47px; border: 0; padding: 6px 0; background: transparent; cursor: pointer; font-size: 13px; }
-.home-security > svg:last-child { margin-left: auto; }
-.home-security:hover { color: var(--primary); }
 .home-profile-notice { margin-top: 12px; font-size: 12px; color: var(--danger); }
 .home-profile-notice .action-btn { font-size: 12px; }
 .home-content-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 0 0 21px; border-bottom: 1px solid var(--border); }
@@ -101,22 +84,6 @@ body.home-dialog-open { overflow: hidden; }
   .home-name { min-width: 0; }
   .home-name h1 { font-size: 21px; }
   .home-biography { margin-top: 16px; }
-  .home-profile-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 24px; }
-  .home-profile-actions .action-btn {
-    flex: 1 0 auto; width: auto; max-width: 100%; min-height: 44px; height: auto;
-    padding: 8px 12px; white-space: normal; overflow-wrap: anywhere;
-  }
-  .home-profile-actions svg { flex-shrink: 0; }
-  .home-recharge { display: inline-flex; }
-  .home-account { margin-top: 22px; padding-top: 18px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 16px; }
-  .home-account-title, .home-account-note { grid-column: 1 / -1; }
-  .home-balance { margin-top: 14px; }
-  .home-balance strong { font-size: 26px; }
-  .home-frozen { align-self: center; justify-self: end; }
-  .home-account-note { margin-bottom: 10px; }
-  .home-account .menu-row { font-size: 12px; }
-  .home-account .menu-row .menu-end { display: none; }
-  .home-security { margin-bottom: 24px; }
   .home-content-header { padding-bottom: 16px; }
   .home-content-header h2 { font-size: 20px; }
   .home-time-filter { flex-basis: min(100%, 300px); }
@@ -134,12 +101,7 @@ body.home-dialog-open { overflow: hidden; }
 }
 
 body.profile-dialog-open { overflow: hidden; }
-.home-signout { min-height: 36px; color: var(--muted); font-size: 12px; }
-@media (max-width: 767px) { .home-security { margin-bottom: 0; } .home-signout { margin-bottom: 28px; } }
-
 .credit-history-note { font-size: 12px; margin: 0 0 16px; }
-.credit-history-filters { min-width: 0; margin: 0 0 14px; }
-.credit-history-filters .date-range-picker-host { width: min(100%, 560px); }
 .credit-history-table-wrap { container: ledger / inline-size; min-width: 0; max-width: 100%; overflow-x: auto; overscroll-behavior-inline: contain; }
 .credit-history-table-wrap:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 .credit-history-table { table-layout: fixed; width: 100%; border-collapse: collapse; line-height: 1.5; }
@@ -190,7 +152,6 @@ body.profile-dialog-open { overflow: hidden; }
 .credit-history-pagination > button:disabled { opacity: .45; cursor: not-allowed; }
 @media (max-width: 767px) {
   .credit-history-dialog .legal-content { padding: 16px 12px; }
-  .credit-history-filters .date-range-picker-host { width: 100%; }
   .credit-history-pagination { gap: 6px; text-align: center; }
   .credit-history-pagination .action-btn { padding-inline: 8px; flex: none; }
 }

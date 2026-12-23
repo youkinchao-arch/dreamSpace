@@ -25,7 +25,7 @@ function form() {
   const state = { authMode: 'login', pendingIntent: { type: 'route', page: 'generate' } };
   const row = element('agreementRow');
   runInNewContext(source.slice(start, end), {
-    ...i18n, state, sessionsStorageKey: '',
+    ...i18n, state, sessionsStorageKey: '', loginAttempt: 0, lifecycle: new AbortController(),
     document: {
       getElementById: element,
       querySelectorAll(selector) { assert.equal(selector, '#loginForm .register-only'); return [row]; }
@@ -34,7 +34,7 @@ function form() {
       requests.push({ path, body: JSON.parse(options.body) });
       return { ok: true, json: async () => ({ token: 'test', userId: 'user' }) };
     },
-    clearGenerationHistory() {}, syncAccountState() {}, restoreSessions() {}, restoreServerHistory() {},
+    clearGenerationHistory() {}, syncAccountState() {},
     route(page) { state.page = page; }
   });
   return {

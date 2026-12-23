@@ -1,4 +1,4 @@
-import { attrMessage, dateHtml, displayValue, h, numberHtml } from './i18n.js';
+import { t, bindText, getLocale, onLocaleChange, attrMessage, dateHtml, displayValue, h, numberHtml } from './i18n.js';
 
 export function creditHistoryDateRange(period, fromValue = '', toValue = '', now = new Date()) {
   if (period === 'all') return { from: null, to: null };
@@ -38,7 +38,7 @@ export function creditHistoryNotice(key) {
   return `<tr><td class="credit-history-empty" colspan="${headings.length}">${h(key)}</td></tr>`;
 }
 
-// Both billing views render the same five fields. Prompts and notes never enter the markup.
+// Both layouts render the same five fields. Prompts and notes never enter the markup.
 export function creditHistoryRows(items, emptyKey = 'billing.noMatchingRecords') {
   if (!items.length) return creditHistoryNotice(emptyKey);
   return items.map(item => {
@@ -53,7 +53,7 @@ export function creditHistoryRows(items, emptyKey = 'billing.noMatchingRecords')
     return `<tr class="credit-history-row${hasImages ? ' has-images' : ''}" role="row">
       <td role="cell">${dateHtml(item.created_at)}</td>
       <td role="cell">${h(type)}</td>
-      <td role="cell">${Number.isSafeInteger(points) && points > 0 ? sign + numberHtml(points) : '—'}<span class="credit-unit" aria-hidden="true">${h('billing.creditUnit')}</span></td>
+      <td role="cell"${sign === '+' ? ' class="positive"' : ''}>${Number.isSafeInteger(points) && points > 0 ? sign + numberHtml(points) : '—'}<span class="credit-unit" aria-hidden="true">${h('billing.creditUnit')}</span></td>
       <td role="cell">${hasImages ? h('generation.imagesCount', { p0: count }) : '—'}</td>
       <td role="cell">${size}</td>
     </tr>`;
@@ -67,4 +67,113 @@ export function creditHistoryTable(rows = '') {
       <tbody role="rowgroup">${rows}</tbody>
     </table>
   </div>`;
+}
+
+// Preserve the applied range and cursor stack while moving between account sections.
+export function mountCreditHistory({ content, dateHost, state, request, onUnauthorized, mountPicker, signal }) {
+  const find = selector => content.querySelector(selector);
+  const locale = () => getLocale().startsWith('en') ? 'en' : 'zh';
+  let picker, range, version = 0, loading = false;
+  let cursors = [null], index = 0, next = null;
+  const resetPages = () => { cursors = [null]; index = 0; next = null; };
+  const cancel = () => { version++; loading = false; content.setAttribute('aria-busy', 'false'); };
+  function invalidate() {
+    cancel();
+    resetPages();
+    if (picker) find('tbody').innerHTML = creditHistoryNotice('billing.loadingRecords');
+  }
+  function reset() {
+    invalidate();
+    picker?.destroy();
+    picker = null;
+    content.replaceChildren();
+  }
+
+  function initialize() {
+    range = creditHistoryDateRange('today');
+    const today = new Date(range.from);
+    const day = [today.getFullYear(), String(today.getMonth() + 1).padStart(2, '0'), String(today.getDate()).padStart(2, '0')].join('-');
+    content.innerHTML = `
+      <p class="form-error hidden" data-date-error role="alert">${h('errors.invalidDateRange')}</p>
+      ${creditHistoryTable()}
+      <p class="form-error hidden" data-history-error role="status">
+        ${h('errors.recordsLoad')} <button class="action-btn" type="button" data-history-retry>${h('common.retry')}</button>
+      </p>
+      <div class="credit-history-pagination">
+        <button class="action-btn" type="button" data-history-prev disabled>${h('common.previousPage')}</button>
+        <span data-history-page aria-live="polite"></span>
+        <button class="action-btn" type="button" data-history-next disabled>${h('common.nextPage')}</button>
+      </div>
+      <p class="credit-history-note">${h('account.settlement')} ${h('billing.note')}</p>`;
+    picker = mountPicker(dateHost, {
+      mode: 'date-range', locale: locale(), presets: ['today', '7d', '30d', 'all'],
+      from: day, to: day, defaultToday: true, requireCompleteRange: true,
+      onApply: ({ from, to }) => {
+        const applied = creditHistoryDateRange(from || to ? 'custom' : 'all', from, to);
+        find('[data-date-error]').classList.toggle('hidden', Boolean(applied));
+        if (!applied) return;
+        cancel();
+        range = applied;
+        resetPages();
+        find('tbody').innerHTML = creditHistoryNotice('billing.loadingRecords');
+        void open();
+      }
+    });
+  }
+
+  async function open() {
+    if (!state.loggedIn || loading) return;
+    if (!picker) initialize();
+    const token = state.authToken, generation = ++version;
+    const current = () => generation === version && token === state.authToken && !signal.aborted;
+    const body = find('tbody'), counter = find('[data-history-page]');
+    const previous = find('[data-history-prev]'), following = find('[data-history-next]');
+    const pageNumber = index + 1;
+    loading = previous.disabled = following.disabled = true;
+    next = null;
+    find('[data-history-error]').classList.add('hidden');
+    content.setAttribute('aria-busy', 'true');
+    if (!body.children?.length) body.innerHTML = creditHistoryNotice('billing.loadingRecords');
+    bindText(counter, () => t('billing.pageLoading', { p0: pageNumber }));
+    try {
+      const query = new URLSearchParams({ limit: '30' });
+      if (cursors[index]) query.set('cursor', cursors[index]);
+      if (range.from) query.set('from', range.from);
+      if (range.to) query.set('to', range.to);
+      const response = await request('/api/user/credits/history/page?' + query, {
+        cache: 'no-store', headers: { Authorization: 'Bearer ' + token }
+      });
+      if (!current()) return;
+      if (response.status === 401 || response.status === 403) onUnauthorized();
+      if (!response.ok) throw new Error();
+      const page = await response.json();
+      if (!current()) return;
+      body.innerHTML = creditHistoryRows(page.items);
+      next = page.nextCursor;
+      cursors[index + 1] = next;
+      bindText(counter, () => t('billing.pageCount', { p0: pageNumber, p1: page.items.length }));
+    } catch {
+      if (!current()) return;
+      if (!body.querySelector?.('.credit-history-row')) body.innerHTML = creditHistoryNotice('errors.recordsRetry');
+      bindText(counter, () => t('billing.pageFailed', { p0: pageNumber }));
+      find('[data-history-error]').classList.remove('hidden');
+    } finally {
+      if (current()) {
+        content.setAttribute('aria-busy', 'false');
+        loading = false;
+        previous.disabled = index === 0;
+        following.disabled = !next;
+      }
+    }
+  }
+  content.addEventListener('click', event => {
+    if (loading) return;
+    if (event.target.closest('[data-history-prev]') && index > 0) index--;
+    else if (event.target.closest('[data-history-next]') && next) index++;
+    else if (!event.target.closest('[data-history-retry]')) return;
+    void open();
+  }, { signal });
+  onLocaleChange(() => picker?.setLocale(locale()), signal);
+  signal.addEventListener('abort', reset, { once: true });
+  return { open, cancel, invalidate, reset };
 }

@@ -4,7 +4,8 @@ import {
   ArrowLeft, ArrowUpRight, BadgeCheck, Bell, Bookmark, CalendarDays, Camera, ChevronDown,
   ChevronRight, ChevronUp, CircleCheck, CircleUserRound, CircleX, CloudSun, Copy, Download, Info,
   FileText, Globe, Heart, House, ImagePlus, Images, LoaderCircle, LockKeyhole, LogIn, LogOut,
-  MessagesSquare, Pencil, ReceiptText, RefreshCw, ScrollText, Search, Settings, Shield,
+  MessagesSquare, Pencil, ReceiptText, RefreshCw, Search, Shield, LayoutGrid, Moon, Check,
+  CreditCard, MessageCircle, Wallet,
   Sparkles, SquarePen, SunMoon, TicketCheck, Trash2, UserMinus, UserPlus, UserRound,
   WalletCards, X,
 } from 'lucide';
@@ -13,12 +14,14 @@ import { i18n, initializeLocale } from './i18n.js';
 import './style.css';
 import './personal-home.css';
 import './public-author.css';
+import './account-center.css';
 // The existing templates and dynamically inserted controls use the same browser API.
 const icons = {
   ArrowLeft, ArrowUpRight, BadgeCheck, Bell, Bookmark, CalendarDays, Camera, ChevronDown,
   ChevronRight, ChevronUp, CircleCheck, CircleUserRound, CircleX, CloudSun, Copy, Download, Info,
   FileText, Globe, Heart, House, ImagePlus, Images, LoaderCircle, LockKeyhole, LogIn, LogOut,
-  MessagesSquare, Pencil, ReceiptText, RefreshCw, ScrollText, Search, Settings, Shield,
+  MessagesSquare, Pencil, ReceiptText, RefreshCw, Search, Shield, LayoutGrid, Moon, Check,
+  CreditCard, MessageCircle, Wallet,
   Sparkles, SquarePen, SunMoon, TicketCheck, Trash2, UserMinus, UserPlus, UserRound,
   WalletCards, X,
 };

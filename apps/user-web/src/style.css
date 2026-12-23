@@ -42,46 +42,6 @@
       outline-offset: 2px;
     }
     .hidden { display: none !important; }
-    .standalone-account-page { padding: 48px clamp(24px, 6vw, 96px); }
-    .account-page-shell { max-width: 1040px; margin: 0 auto; }
-    .account-narrow { max-width: 640px; }
-    .account-page-head { display:flex; align-items:flex-start; gap:18px; margin-bottom:28px; }
-    .account-page-head h1 { margin:4px 0 8px; font-size:32px; }
-    .account-page-head p { margin:0; color:var(--muted); }
-    .account-page-balance { margin-left:auto; display:grid; gap:4px; text-align:right; color:var(--muted); }
-    .account-page-balance strong { color:var(--text); font-size:24px; }
-    .recharge-plans { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px; }
-    .recharge-plan { display:grid; gap:18px; padding:22px; border:1px solid var(--border); border-radius:var(--radius); background:var(--surface); box-shadow:0 8px 24px rgba(20,24,28,.05); }
-    .recharge-plan > div { display:grid; gap:8px; } .recharge-plan strong { font-size:18px; } .recharge-plan > div > span { color:var(--muted); } .recharge-plan b { font-size:26px; }
-    .account-form { display:grid; gap:16px; padding:24px; border:1px solid var(--border); border-radius:var(--radius); background:var(--surface); }
-    .account-form label { display:grid; gap:8px; color:var(--muted); }
-    .account-success { display:grid; gap:16px; margin-top:16px; padding:22px; border:1px solid var(--border); border-radius:var(--radius); background:var(--primary-soft); }
-    .account-success strong { font-size:20px; }
-    .account-page-state,.account-empty { padding:28px; color:var(--muted); text-align:center; }
-    .recharge-order { margin-top:24px; padding:22px; border:1px solid var(--border); border-radius:var(--radius); background:var(--surface); }
-    .billing-tabs { display:flex; gap:8px; margin-bottom:16px; }
-    .billing-content { min-height:180px; padding:18px; border:1px solid var(--border); border-radius:var(--radius); background:var(--surface); }
-    .billing-table-wrap { overflow:auto; } .billing-table-wrap table { width:100%; min-width:720px; border-collapse:collapse; } .billing-table-wrap th,.billing-table-wrap td { padding:12px 10px; border-bottom:1px solid var(--border); text-align:left; }
-    .account-switcher { display:flex; gap:8px; padding:12px 20px 0; }
-    .recharge-redeem-dialog { width:min(720px,100%); min-width:0; overflow-wrap:anywhere; overscroll-behavior:contain; }
-    .recharge-redeem-dialog .redeem-form, .recharge-redeem-dialog .redeem-form label { grid-template-columns: minmax(0, 1fr); }
-    .recharge-redeem-dialog .input { min-width: 0; }
-    .recharge-redeem-dialog .form-error[data-state="pending"] { color: var(--muted); }
-    .recharge-redeem-dialog .form-error[data-state="success"] { color: #086f61; }
-    body.theme-dark .recharge-redeem-dialog .form-error[data-state="success"] { color: #8bd9cd; }
-    .recharge-redeem-dialog .action-btn:disabled { opacity: .55; cursor: not-allowed; }
-    @media (max-width: 767px) {
-      #rechargeRedeemBackdrop { padding: 12px; }
-      .recharge-redeem-dialog .legal-header { padding: 10px 12px 10px 16px; }
-      .recharge-redeem-dialog .account-switcher { padding: 12px 12px 0; }
-      .recharge-redeem-dialog .home-social-tab { flex: 1; }
-      .recharge-redeem-dialog :is(.icon-btn, .home-social-tab, .action-btn, .input) { min-height: 44px; }
-      .recharge-redeem-dialog .input { font-size: 16px; }
-    }
-    .payment-method-picker { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0 18px; }
-    .payment-method-option { border:1px solid var(--border); border-radius:var(--radius); background:var(--surface); padding:10px 14px; cursor:pointer; }
-    .payment-method-option.active { border-color:var(--primary); background:var(--primary-soft); color:var(--primary); }
-    @media(max-width:760px){ .standalone-account-page{padding:28px 16px;} .account-page-head{gap:12px;} .account-page-head h1{font-size:26px;} .account-page-balance{display:none;} .recharge-plans{grid-template-columns:1fr;} }
     .app { min-height: 100vh; }
     .page { min-height: 100vh; padding-left: var(--nav-width); }
 
@@ -165,36 +125,6 @@
       cursor: pointer;
     }
     .dock-icon:hover { background: var(--surface-strong); color: var(--text); }
-    .account-menu {
-      position: fixed;
-      z-index: 90;
-      left: 82px;
-      bottom: 16px;
-      width: 272px;
-      padding: 10px;
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      background: var(--surface);
-      box-shadow: 0 18px 48px rgba(20,24,28,.14);
-    }
-    .menu-row {
-      width: 100%;
-      min-height: 44px;
-      border: 0;
-      border-radius: 6px;
-      background: transparent;
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      padding: 0 12px;
-      text-align: left;
-      cursor: pointer;
-    }
-    .menu-row:hover, .menu-row.active { background: var(--surface-strong); }
-    .menu-row .menu-end { margin-left: auto; color: var(--muted); }
-    .theme-options { margin: 2px 0 6px 34px; border-left: 1px solid var(--border); padding-left: 8px; }
-    .menu-footer { border-top: 1px solid var(--border); margin-top: 8px; padding: 10px 12px 2px; color: var(--muted); font-size: 12px; line-height: 1.6; }
-    .menu-switch { margin-left: auto; accent-color: var(--primary); }
     .dock-divider { width: 28px; height: 1px; background: var(--border); margin: 2px 0; }
     .dock-tooltip { position: relative; }
     .dock-tooltip::after {
@@ -285,18 +215,6 @@
     @keyframes motivation-scroll { 0%, 15% { transform: translateX(0); } 85%, 100% { transform: translateX(calc(-1 * var(--motivation-overflow))); } }
     .utility-meta { height: 36px; padding: 0 8px; display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 13px; line-height: 1; white-space: nowrap; }
     .utility-meta svg { width: 15px; height: 15px; }
-    .quota-panel { margin: 7px 8px 8px; padding: 12px 4px 13px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
-    .quota-heading { display: flex; align-items: center; gap: 9px; }
-    .quota-heading > svg { width: 18px; height: 18px; color: var(--primary); }
-    .quota-title { min-width: 0; display: grid; gap: 3px; }
-    .quota-title strong { font-size: 13px; font-weight: 600; }
-    .quota-title small { color: var(--muted); font-size: 10px; }
-    .quota-value { margin-left: auto; color: var(--text); font-size: 13px; font-weight: 600; white-space: nowrap; }
-    .quota-track { height: 5px; margin: 11px 0 7px 27px; overflow: hidden; border-radius: 99px; background: var(--surface-strong); }
-    .quota-track span { display: block; width: 80%; height: 100%; border-radius: inherit; background: var(--primary); transition: width 220ms ease, background 220ms ease; }
-    .quota-meta { margin-left: 27px; display: flex; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 10px; }
-    .quota-panel.is-low .quota-track span { background: var(--warning); }
-    .quota-panel.is-critical .quota-track span { background: var(--danger); }
     .language-control { position: relative; }
     .language-trigger { min-width: 70px; justify-content: center; color: var(--text); }
     .language-trigger svg:last-child { transition: transform 150ms ease; }
@@ -823,9 +741,6 @@
 .user-announcement small { color: var(--muted); }
  .announcement-badge { position: absolute; top: 7px; right: 7px; width: 7px; height: 7px; border-radius: 50%; background: var(--danger); }
  .dock-icon { position: relative; }
- .redeem-form { display: grid; gap: 14px; }
- .redeem-form label { display: grid; gap: 8px; color: var(--muted); }
- .redeem-form .input { width: 100%; height: 42px; border: 1px solid var(--border); border-radius: 6px; padding: 0 11px; background: var(--surface); color: var(--text); }
  .form-error { min-height: 20px; margin: 0; color: var(--danger); }
 
 /* Task privacy shares the existing compact action bar. */
@@ -834,15 +749,6 @@
 .task-actions > button:focus-visible { outline:2px solid var(--text); outline-offset:3px; }
 .draft-privacy-hint { margin:0 14px 8px; font-size:12px; line-height:1.5; color:var(--text-muted,var(--text)); }
 @media(max-width:600px) { .task-actions > button { padding:0 10px; gap:5px; } }
-    .payment-method-symbol { font-size:13px; opacity:.75; margin-right:7px; }
-    .payment-orders-link { margin-top:20px; padding:8px 0; color:var(--muted); background:transparent; border:0; font:inherit; font-size:13px; cursor:pointer; }
-    .payment-orders-link:hover { color:var(--text); }
-    .payment-order-id { display:block; max-width:290px; margin-top:5px; font-size:11px; color:var(--muted); overflow-wrap:anywhere; }
-    .payment-billing-footer { display:flex; justify-content:flex-end; gap:10px; margin-top:16px; }
-    .payment-method-option:focus-visible,.payment-orders-link:focus-visible { outline:2px solid var(--text); outline-offset:3px; }
-    .recharge-order { margin-top:24px; } .recharge-order p { line-height:1.8; margin-bottom:18px; }
-    @media(max-width:600px) { .payment-billing-footer { justify-content:stretch; } .payment-billing-footer button { flex:1; } .payment-method-picker { gap:8px; } }
-
 /* Language controls share the existing restrained account and toolbar surfaces. */
 .language-menu { width:230px; max-width:calc(100vw - 32px); max-height:min(380px,70vh); overflow-y:auto; }
 .language-option { grid-template-columns:minmax(0,1fr) 18px; height:auto; min-height:42px; line-height:1.5; }
@@ -852,31 +758,17 @@
 .language-control :is(button):focus-visible { outline:2px solid var(--primary); outline-offset:2px; }
 .language-control [role="menuitemradio"] { font-family:inherit; }
 .language-account .language-menu { top:auto; bottom:calc(100% + 4px); right:0; }
-html[lang="en"] :is(.account-page-shell,.legal-dialog,.account-menu,.auth-panel) { overflow-wrap:anywhere; }
-html[lang="en"] :is(.recharge-plan button,.profile-tab,.home-social-tab) { height:auto; min-height:36px; white-space:normal; line-height:1.4; }
+html[lang="en"] :is(.legal-dialog,.auth-panel) { overflow-wrap:anywhere; }
 [data-message] { font:inherit; color:inherit; }
 
-.home-content-header #homeCreationsLabel { font:inherit; color:inherit; letter-spacing:inherit; margin:0; }
-
-.profile-mobile-language { display:none; }
 html[lang="en"] .agreement-link { margin-inline:.15em; }
-@media (max-width:767px) {
-  .profile-mobile-language { display:block; margin:0 0 14px; border:1px solid var(--border); border-radius:8px; padding:2px 6px; }
-  .profile-mobile-language .language-menu { top:calc(100% + 6px); bottom:auto; width:100%; }
-}
-
-.recharge-plan { grid-template-rows:1fr auto auto; align-items:start; }
-.recharge-plan > div { align-content:start; }
-html[lang="en"] .recharge-plan strong { min-height:2.8em; line-height:1.4; }
-html[lang="en"] .recharge-plan > button { min-height:52px; }
-@media (max-width:760px) { html[lang="en"] .recharge-plan strong { min-height:0; } }
 
 @media (min-width:768px) and (max-width:1199px) {
   html[lang="en"] .toolbar { flex-wrap:wrap; height:auto; min-height:72px; padding-block:12px; row-gap:8px; }
   html[lang="en"] .toolbar .search-wrap { flex:1 1 200px; min-width:160px; max-width:none; }
 }
 
-/* The homepage owns the single language entry, including narrow screens. */
+/* Keep the language entry visible on narrow screens. */
 .language-option { grid-template-columns:24px minmax(0,1fr) 18px; }
 .language-flag { font-family:"Apple Color Emoji","Segoe UI Emoji",sans-serif; font-size:18px; }
 @media(max-width:767px) {
