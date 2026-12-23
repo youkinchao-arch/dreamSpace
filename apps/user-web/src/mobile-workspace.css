@@ -1,0 +1,147 @@
+/* A single search field per page. Desktop keeps the existing expandable control. */
+.composer-open, .composer-collapse, .search-hint,
+.app:not(.phone-workspace) .generation-search-control:not(.expanded) .generation-search-panel,
+.generation-search-control.expanded #generationSearch,
+.phone-workspace #generationSearch { display: none; }
+.generation-refine { display: contents; }
+
+/* Both top rows have the same search target and the same alignment. */
+.phone-workspace :is(.toolbar, .generation-top) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: 44px;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px 8px;
+  min-height: 0;
+}
+.phone-workspace .toolbar { height: auto; }
+.phone-workspace :is(.toolbar, .generation-top) .workspace-tools {
+  grid-area: 1 / 2; order: 0; width: auto; gap: 2px;
+}
+.phone-workspace :is(.toolbar, .generation-top) .workspace-trigger {
+  min-width: 44px; padding-inline: 6px; gap: 5px;
+}
+.phone-workspace :is(.toolbar, .generation-top) :is(.thought-excerpt, .weather-city.chosen, .workspace-divider,
+    .language-trigger svg, .theme-trigger svg:last-child) { display: none; }
+.phone-workspace .generation-top .weather-trigger:has(.weather-city:not(.chosen)) svg { display: block; }
+.phone-workspace .generation-top .weather-city { max-width: 100px; white-space: nowrap; }
+.phone-workspace .generation-filters { display: contents; }
+.phone-workspace .generation-top .generation-filters .generation-refine {
+  grid-area: 2 / 1 / 3 / -1; display: flex; gap: 8px; min-width: 0;
+}
+.phone-workspace .generation-refine .generation-time-filter { flex: 1; max-width: none; }
+.phone-workspace .generation-refine .generation-filter { min-width: 28%; justify-content: space-between; padding-inline: 12px; }
+.phone-workspace :is(.search-wrap, #generationSearchControl) {
+  grid-area: 1 / 1; min-width: 0; width: 100%; height: 44px; margin: 0; order: 0;
+}
+.phone-workspace :is(.search-wrap, .generation-search-panel) > svg {
+  width: 18px; height: 18px; top: 13px; left: 11px; pointer-events: none;
+}
+.phone-workspace :is(.search-input, #generationSearchInput) {
+  height: 44px; min-width: 0; font-size: 16px; padding-inline: 36px 10px;
+}
+.phone-workspace :is(.search-input, #generationSearchInput)::placeholder { font-size: 14px; color: var(--muted); }
+.phone-workspace :is(.search-input, #generationSearchInput):not(:focus)::placeholder { color: transparent; }
+.phone-workspace :is(.search-clear, .generation-search-clear) { inset: 0 0 auto auto; width: 44px; height: 44px; }
+.phone-workspace :is(.search-wrap, .generation-search-panel):not(:focus-within) :is(.search-clear, .generation-search-clear),
+.phone-workspace .search-wrap:not(:focus-within) .search-history-panel,
+.phone-workspace #generationSearchInput:placeholder-shown ~ .generation-search-clear { display: none; }
+.phone-workspace :is(.search-wrap, #generationSearchControl):focus-within { grid-column: 1 / -1; }
+/* Leave the tools in the tab order. Moving focus to one restores the row. */
+.phone-workspace :is(.toolbar, .generation-top):has(:is(.search-wrap, #generationSearchControl):focus-within) .workspace-tools {
+  opacity: 0; pointer-events: none;
+}
+.phone-workspace :is(.search-wrap, .generation-search-panel):focus-within input:not(:placeholder-shown) { padding-right: 44px; }
+.phone-workspace .search-history-panel {
+  width: 100%; max-height: min(320px, 48dvh); overflow-y: auto; overscroll-behavior: contain;
+}
+.phone-workspace .search-history-header { gap: 6px; }
+.phone-workspace .search-history-chip { max-width: 100%; }
+
+/* Clip only the hint. The real input keeps native selection and scrolling. */
+.phone-workspace input:placeholder-shown:not(:focus) + .search-hint {
+  position: absolute; inset: 0 10px 0 36px; display: flex; align-items: center;
+  pointer-events: none; white-space: nowrap; overflow: hidden; container-type: inline-size;
+  color: var(--muted); font-size: 14px;
+}
+.search-hint span { min-width: 100%; flex: none; }
+@keyframes search-hint-pan {
+  0%, 16% { transform: translateX(0); }
+  84%, 100% { transform: translateX(calc(100cqi - 100%)); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .phone-workspace input:placeholder-shown:not(:focus) + .search-hint {
+    inset-inline: 30px 2px;
+    mask-image: linear-gradient(to right, transparent, black 6px, black calc(100% - 10px), transparent);
+  }
+  .search-hint span { padding-inline: 6px 10px; animation: search-hint-pan 5s ease-in-out 2 alternate; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .search-hint span { width: 100%; overflow: hidden; text-overflow: ellipsis; }
+}
+@media (max-width: 439px) {
+  .phone-workspace :is(.toolbar, .generation-top) .weather-city { display: none; }
+}
+@media (max-width: 359px) {
+  .phone-workspace :is(.toolbar, .generation-top) { padding-inline: 8px; gap: 4px; }
+  .phone-workspace :is(.toolbar, .generation-top) .workspace-tools { gap: 0; }
+}
+
+/* The editor and the pencil occupy the same corner above the bottom navigation.
+   In landscape the navigation can be on the left instead. */
+.phone-workspace #generatePage { min-height: 100dvh; }
+.phone-workspace .generation-main {
+  --studio-header: 108px;
+  --pencil-size: 52px;
+  --pencil-inset: max(16px, env(safe-area-inset-bottom));
+  --editor-bottom: max(var(--composer-inset), calc(var(--keyboard-inset, 0px) - var(--bottom-nav, 0px) + 8px));
+  display: grid; grid-template-rows: minmax(0, 1fr);
+  height: calc(100dvh - var(--bottom-nav, 0px)); min-height: 0; padding-bottom: 0;
+}
+.phone-workspace .generation-main .timeline {
+  position: relative; grid-area: 1 / 1; overflow-y: auto; overscroll-behavior: contain;
+  --composer-space: calc(var(--pencil-size) + var(--pencil-inset));
+}
+.phone-workspace .generation-main.is-composing .timeline {
+  --composer-space: calc(var(--composer-height, 0px) + var(--editor-bottom));
+}
+.phone-workspace .generation-main.is-empty::after { display: none; }
+.phone-workspace .generation-main.is-empty .timeline { margin-top: var(--studio-header); align-items: safe center; padding: 0; }
+/* Keep the observed scrollport independent of the composer's measured height. */
+.phone-workspace .generation-main.is-empty .empty-session { margin-block: 12px calc(var(--composer-space) + 16px); }
+.phone-workspace .generation-main:not(.is-composing) > .composer { display: none; }
+.phone-workspace .generation-main:not(.is-composing) .composer-open {
+  display: grid; place-items: center; position: absolute; z-index: 20;
+  bottom: var(--pencil-inset); right: max(16px, env(safe-area-inset-right));
+  width: var(--pencil-size); height: var(--pencil-size); border-radius: 50%; padding: 0;
+  color: white; background: var(--primary); border: 1px solid rgb(255 255 255 / 14%);
+  box-shadow: 0 5px 16px rgb(8 80 69 / 24%), 0 2px 4px rgb(8 35 35 / 10%);
+  cursor: pointer; touch-action: manipulation;
+}
+.composer-open svg { width: 23px; height: 23px; }
+.composer-open:active { filter: brightness(.9); }
+.phone-workspace .generation-main.is-composing > #generateComposer {
+  position: absolute; grid-area: auto; inset: auto 0 var(--editor-bottom);
+  margin: 0 auto; width: min(680px, calc(100% - 24px)); min-height: 0;
+  max-height: calc(100% - var(--editor-bottom) - var(--visual-top, 0px) - 8px);
+  overflow-y: auto; overscroll-behavior: contain;
+}
+.phone-workspace .generation-main .composer-collapse {
+  display: inline-flex; align-items: center; justify-content: center; gap: 3px;
+  height: 44px; min-width: 44px; padding: 0 8px; margin-left: -6px; border: 0;
+  background: transparent; color: var(--text); border-radius: var(--radius); cursor: pointer; font-size: 13px;
+}
+.composer-collapse svg { width: 18px; height: 18px; }
+.composer-collapse:active { background: var(--surface-strong); }
+.phone-workspace .generation-main .composer-actions { gap: 8px; }
+.phone-workspace .generation-main .composer-actions .cost-label { white-space: normal; }
+@media (max-height: 520px) {
+  .phone-workspace .generation-main.is-empty .timeline { padding-right: calc(var(--pencil-size) + 16px); }
+  .phone-workspace .generation-main.is-empty .empty-session { margin-block: 8px; }
+  .phone-workspace .generation-main.is-empty.is-composing .empty-session { display: none; }
+  .phone-workspace .generation-main.is-empty.is-composing > #generateComposer { background: var(--surface); }
+}
+@container composer (max-width: 316px) or (min-width: 502px) {
+  .composer-collapse span { display: none; }
+}

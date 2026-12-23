@@ -10,6 +10,7 @@ import { mountDateRangePicker } from '../../../packages/ui/date-range-picker.js'
 import { IMAGE_RATIOS, IMAGE_RESOLUTIONS, IMAGE_COUNTS, IMAGE_QUALITIES, IMAGE_FORMATS,
   newGenerationDraft, newGenerationId, draftFromTask, normalizedSettings, estimatedPoints } from './generation-parameters.js';
 import { mountGenerationPicker } from './generation-picker.js';
+import { mountMobileWorkspace } from './mobile-workspace.js';
 import { pastedImages } from './reference-image.js';
 import { createReferenceUpload, referenceUploadHint } from './reference-upload.js';
 
@@ -494,7 +495,10 @@ const demoArtworks = [
         chip.type = 'button';
         chip.textContent = value;
         chip.title = value;
-        chip.addEventListener('click', () => commitInspirationSearch(value));
+        chip.addEventListener('click', () => {
+          commitInspirationSearch(value);
+          if (workspace.compact) document.getElementById('inspirationSearch').blur();
+        });
         list.appendChild(chip);
       });
     }
@@ -522,6 +526,7 @@ const demoArtworks = [
         if (location.hash === '#login') history.replaceState(history.state, '', '#profile');
         return route('profile', options);
       }
+      const transferringDraft = state.page === 'detail' && previousDraft && page === 'generate';
       if (state.page === 'detail' && page !== 'detail') {
         // Navigation must not silently turn a failed or pending reference into a text-only draft.
         if (page === 'generate' && previousDraft && (upload.busy || referenceImportRequest || upload.pending || state.draft.importFailed)) {
@@ -581,6 +586,7 @@ const demoArtworks = [
         // The persisted conversations remain in the sidebar and can be opened explicitly.
         renderNewConversationState();
         applyDraft();
+        if (transferringDraft || options.editDraft) workspace.open(false);
         loadGenerationOptions();
         void ensureHistory();
       }
@@ -930,6 +936,7 @@ const demoArtworks = [
     let referenceImportRequest = null;
     let draftContextVersion = 0;
     let submitting = false;
+    const workspace = mountMobileWorkspace(lifecycle.signal);
     observeComposerSpace(document.getElementById('timeline'), document.getElementById('generateComposer'), lifecycle.signal);
     const picker = mountGenerationPicker(document.getElementById('parameterBar'), (key, value) => {
       if (!choices[key].includes(value) || submitting) return;
@@ -1192,9 +1199,9 @@ const demoArtworks = [
     }
 
     function collapseGenerationSearch() {
+      // Phone search is always visible and can be combined with both filters.
+      if (workspace.compact) return;
       document.getElementById('generationSearchControl').classList.remove('expanded');
-      document.getElementById('generationSearchPanel').classList.add('hidden');
-      document.getElementById('generationSearch').classList.remove('hidden');
       document.getElementById('generationSearchInput').value = '';
       state.generationFilters.query = '';
       applyGenerationFilters();
@@ -1412,14 +1419,13 @@ const demoArtworks = [
 
     function renderNewConversationState() {
       changeDraftContext();
+      workspace.close();
       const english = document.documentElement.lang === 'en';
       state.currentSessionId = null;
       state.generationFilters = { query: '', time: 'all', timeFrom: '', timeTo: '', mode: 'all', operation: 'all' };
       generationTimePicker.setRange({ from: '', to: '' });
       document.getElementById('generationSearchInput').value = '';
       document.getElementById('generationSearchControl').classList.remove('expanded');
-      document.getElementById('generationSearchPanel').classList.add('hidden');
-      document.getElementById('generationSearch').classList.remove('hidden');
       closeGenerationMenu();
       updateGenerationFilterLabels();
       document.querySelectorAll('.session-row').forEach(row => row.classList.remove('active'));
@@ -1748,6 +1754,7 @@ const demoArtworks = [
       const pricingToken = state.authToken;
       const context = draftContextVersion;
       const draft = retryTask ? draftFromTask(retryTask) : { ...state.draft };
+      const finishEditing = retryTask ? null : workspace.onAccepted();
       submitting = true;
       renderParameterOptions();
       let pricingReady;
@@ -1859,6 +1866,8 @@ const demoArtworks = [
         if (accountSection(state.page)) void refreshBalance();
         persistCurrentSession();
         showToast(() => t("generation.taskQueued"));
+        if (state.page === 'generate' && state.currentSessionId === generationSessionId &&
+            draft.prompt === state.draft.prompt && draft.reference === state.draft.reference) finishEditing?.();
         await pollGenerationTask(result.id, generationSessionId);
       } catch (error) {
         if (token !== state.authToken || !sessionTimelines.has(generationSessionId)) return;
@@ -1896,12 +1905,17 @@ const demoArtworks = [
       renderSearchHistory();
       document.getElementById('searchHistoryPanel').classList.remove('hidden');
     });
-    document.getElementById('inspirationSearch').addEventListener('keydown', event => {
-      if (event.key === 'Enter') {
+    document.querySelector('.search-wrap').addEventListener('keydown', event => {
+      if (event.isComposing) return;
+      const enter = event.key === 'Enter' && event.target.id === 'inspirationSearch';
+      if (enter) {
         event.preventDefault();
-        commitInspirationSearch(event.currentTarget.value);
+        commitInspirationSearch(event.target.value);
       }
-      if (event.key === 'Escape') document.getElementById('searchHistoryPanel').classList.add('hidden');
+      if (event.key === 'Escape' || (workspace.compact && enter)) {
+        document.getElementById('searchHistoryPanel').classList.add('hidden');
+        if (workspace.compact) event.target.blur();
+      }
     });
     document.getElementById('searchHistoryPanel').addEventListener('click', event => event.stopPropagation());
     document.getElementById('searchHistoryClear').addEventListener('click', () => {
@@ -1909,7 +1923,14 @@ const demoArtworks = [
       saveSearchHistory();
       renderSearchHistory();
     });
-    document.getElementById('searchClear').addEventListener('click', () => { state.query = ''; document.getElementById('inspirationSearch').value = ''; document.getElementById('searchClear').classList.add('hidden'); renderMasonry(); });
+    document.getElementById('searchClear').addEventListener('click', event => {
+      state.query = '';
+      const input = document.getElementById('inspirationSearch');
+      input.value = '';
+      if (workspace.compact) input.focus();
+      event.currentTarget.classList.add('hidden');
+      renderMasonry();
+    });
     document.getElementById('resetSearch').addEventListener('click', () => { state.query = ''; document.getElementById('inspirationSearch').value = ''; renderMasonry(); });
     document.getElementById('detailClose').addEventListener('click', closePublicDetail);
     document.getElementById('detailPromptToggle').addEventListener('click', () => {
@@ -1994,9 +2015,6 @@ const demoArtworks = [
     });
     document.getElementById('generationSearch').addEventListener('click', () => {
       document.getElementById('generationSearchControl').classList.add('expanded');
-      const panel = document.getElementById('generationSearchPanel');
-      panel.classList.remove('hidden');
-      document.getElementById('generationSearch').classList.add('hidden');
       document.getElementById('generationSearchInput').focus();
     });
     document.getElementById('generationSearchInput').addEventListener('input', event => {
@@ -2004,6 +2022,12 @@ const demoArtworks = [
       applyGenerationFilters();
     });
     document.getElementById('generationSearchInput').addEventListener('keydown', event => {
+      if (event.isComposing) return;
+      if (workspace.compact && (event.key === 'Enter' || event.key === 'Escape')) {
+        event.preventDefault();
+        event.currentTarget.blur();
+        return;
+      }
       if (event.key === 'Escape') {
         collapseGenerationSearch();
         document.getElementById('generationSearch').focus();
@@ -2340,7 +2364,7 @@ const demoArtworks = [
       const intent = state.pendingIntent;
       state.pendingIntent = null;
       if (intent?.type === 'transfer') {
-        route('generate', { skipAuth: true });
+        route('generate', { skipAuth: true, editDraft: true });
         if (intent.withReference && intent.referenceUrl) void importPublicReference(intent.referenceUrl);
         if (intent.usedDefaults) showToast(() => t('generation.useDefaults'));
         else if (!intent.withReference) showToast(() => t("auth.draftRestored"));
@@ -2363,7 +2387,7 @@ const demoArtworks = [
         const prompt = t(item.key);
         state.draft.prompt = prompt;
         applyDraft();
-        document.getElementById('generatePrompt').focus();
+        workspace.open();
         return;
       }
       const downloadButton = event.target.closest('.result-download');
@@ -2381,7 +2405,7 @@ const demoArtworks = [
       const prompt = task?.querySelector('.task-prompt')?.textContent?.split(/通用模型|写实模型|动漫模型/)[0]?.trim() || '';
       state.draft.prompt = prompt;
       applyDraft();
-      document.getElementById('generatePrompt').focus();
+      workspace.open();
       showToast(() => t("generation.promptRestored"));
     });
     document.getElementById('imagePreviewDownload').addEventListener('click', event => downloadGeneratedImage(event.currentTarget.dataset.source));
@@ -2490,7 +2514,7 @@ const demoArtworks = [
         changeDraftContext();
         state.draft = draftFromTask(task);
         applyDraft();
-        document.getElementById('generatePrompt').focus();
+        workspace.open();
         return;
       }
       if (button.dataset.taskAction === 'retry') {
