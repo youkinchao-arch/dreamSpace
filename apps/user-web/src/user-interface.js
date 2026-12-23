@@ -1143,6 +1143,23 @@ const demoArtworks = [
         applyGenerationFilters();
       }
     });
+    // Keep the shared calendar logic. Size its shadow controls for this toolbar.
+    const calendarStyle = document.createElement('style');
+    calendarStyle.textContent = `
+      .trigger, .apply, .input, .preset { min-height: 44px; }
+      @media (max-width: 767px) {
+        .input { font-size: 16px; }
+        .popover { max-height: calc(100dvh - 96px); }
+      }
+      @media (max-height: 450px) and (min-width: 768px) and (max-width: 870px) {
+        .trigger { justify-content: center; padding-inline: 5px; font-size: 13px; }
+        .trigger .icon { display: none; }
+      }
+      @media (max-width: 560px) {
+        .popover { bottom: calc(70px + env(safe-area-inset-bottom)); }
+      }
+    `;
+    document.getElementById('generationTimeFilter').shadowRoot.append(calendarStyle);
     onLocaleChange(() => updatePromptLengthHint(), lifecycle.signal);
     onLocaleChange(locale => generationTimePicker.setLocale(locale.startsWith('en') ? 'en' : 'zh'), lifecycle.signal);
 
@@ -1177,7 +1194,10 @@ const demoArtworks = [
     function closeGenerationMenu() {
       openGenerationMenu?.remove();
       openGenerationMenu = null;
-      document.querySelectorAll('.generation-filter').forEach(button => button.classList.remove('active'));
+      document.querySelectorAll('.generation-filter').forEach(button => {
+        button.classList.remove('active');
+        button.setAttribute('aria-expanded', 'false');
+      });
     }
 
     function collapseGenerationSearch() {
@@ -1195,7 +1215,11 @@ const demoArtworks = [
       const menu = document.createElement('div');
       menu.className = 'generation-filter-menu';
       const rect = button.getBoundingClientRect();
-      menu.style.top = `${rect.bottom + 8}px`;
+      menu.setAttribute('aria-label', t('generation.status'));
+      menu.setAttribute('role', 'menu');
+      menu.style.top = `${rect.bottom + 6}px`;
+      menu.style.maxHeight = `calc(100dvh - ${rect.bottom + (window.innerWidth <= 767 ? 80 : 16)}px)`;
+      menu.style.overflowY = 'auto';
       menu.style.left = `${Math.max(8, rect.right - 160)}px`;
       menu.innerHTML = generationFilterOptions[key].map(option => `<button type="button" data-value="${option.value}" class="${state.generationFilters[key] === option.value ? 'active' : ''}">${generationOptionLabel(option)}</button>`).join('');
       menu.addEventListener('click', event => {
@@ -1205,10 +1229,32 @@ const demoArtworks = [
         button.querySelector('.filter-label').textContent = generationOptionLabel(generationFilterOptions[key].find(item => item.value === option.dataset.value));
         closeGenerationMenu();
         applyGenerationFilters();
+        button.focus({ preventScroll: true });
+      });
+      const choices = [...menu.querySelectorAll('button')];
+      for (const choice of choices) {
+        choice.setAttribute('role', 'menuitemradio');
+        choice.setAttribute('aria-checked', String(choice.classList.contains('active')));
+      }
+      menu.addEventListener('keydown', event => {
+        if (event.key === 'Escape' || event.key === 'Tab') {
+          closeGenerationMenu();
+          button.focus({ preventScroll: true });
+          event.stopPropagation();
+          return;
+        }
+        const index = choices.indexOf(document.activeElement);
+        const next = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: choices.length - 1 }[event.key];
+        if (Number.isInteger(next)) {
+          event.preventDefault();
+          choices[(next + choices.length) % choices.length].focus();
+        }
       });
       document.body.appendChild(menu);
       openGenerationMenu = menu;
       button.classList.add('active');
+      button.setAttribute('aria-expanded', 'true');
+      menu.querySelector('.active')?.focus();
     }
 
     const starterPrompts = [
@@ -1949,7 +1995,10 @@ const demoArtworks = [
       applyGenerationFilters();
     });
     document.getElementById('generationSearchInput').addEventListener('keydown', event => {
-      if (event.key === 'Escape') collapseGenerationSearch();
+      if (event.key === 'Escape') {
+        collapseGenerationSearch();
+        document.getElementById('generationSearch').focus();
+      }
     });
     document.getElementById('generationSearchClear').addEventListener('click', () => {
       state.generationFilters.query = '';
@@ -1968,46 +2017,6 @@ const demoArtworks = [
 
       if (!event.target.closest('.search-wrap')) document.getElementById('searchHistoryPanel').classList.add('hidden');
     });
-    const themeStorageKey = 'dream-space-theme';
-    const systemThemeQuery = window.matchMedia('(prefers-color-scheme: dark)');
-    let themePreference = (() => {
-      try { return ({'跟随系统':'system','浅色':'light','深色':'dark'})[localStorage.getItem(themeStorageKey)] || localStorage.getItem(themeStorageKey) || 'system'; } catch (error) { return 'system'; }
-    })();
-    function applyThemePreference(preference = themePreference) {
-      themePreference = preference;
-      const dark = preference === 'dark' || (preference === 'system' && systemThemeQuery.matches);
-      document.body.classList.toggle('theme-dark', dark);
-      document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
-      document.querySelectorAll('[data-dark-mode]').forEach(input => { input.checked = dark; });
-      document.getElementById('systemTheme').disabled = preference === 'system';
-      try { localStorage.setItem(themeStorageKey, preference); } catch (error) { /* File previews may disable storage. */ }
-    }
-    document.querySelectorAll('[data-dark-mode]').forEach(input => input.addEventListener('change', () => {
-      applyThemePreference(input.checked ? 'dark' : 'light');
-    }));
-    document.getElementById('systemTheme').addEventListener('click', () => applyThemePreference('system'));
-    systemThemeQuery.addEventListener?.('change', () => { if (themePreference === 'system') applyThemePreference('system'); }, { signal: lifecycle.signal });
-    applyThemePreference(themePreference);
-    const focusMessages = ['explore.thoughtDefault','explore.thoughtCraft','explore.thoughtAttempt','explore.thoughtBegin','explore.thoughtExpress','explore.thoughtCurious','explore.thoughtStep','explore.thoughtBeauty'];
-    let focusIndex = -1;
-    const setMotivation = (language, randomize = false) => {
-      const messages = focusMessages;
-      if (randomize || focusIndex < 0 || focusIndex >= messages.length) {
-        let nextIndex = Math.floor(Math.random() * messages.length);
-        if (messages.length > 1 && nextIndex === focusIndex) nextIndex = (nextIndex + 1) % messages.length;
-        focusIndex = nextIndex;
-      }
-      const button = document.getElementById('dailyFocus');
-      const windowElement = button.querySelector('.motivation-window');
-      const textElement = document.getElementById('focusText');
-      button.classList.remove('is-scrolling');
-      bindText(textElement, () => t(messages[focusIndex]));
-      requestAnimationFrame(() => {
-        const overflow = Math.max(0, textElement.scrollWidth - windowElement.clientWidth);
-        button.style.setProperty('--motivation-overflow', `${overflow}px`);
-        button.classList.toggle('is-scrolling', overflow > 2);
-      });
-    };
     function updateGenerationFilterLabels() {
       const baseLabels = { time: t("common.time"), mode: t("generation.mode"), operation: t("generation.status") };
       document.querySelectorAll('.generation-filter').forEach(button => {
@@ -2017,9 +2026,6 @@ const demoArtworks = [
         button.querySelector('.filter-label').textContent = value === 'all' ? baseLabels[key] : generationOptionLabel(option);
       });
     }
-    document.getElementById('dailyFocus').addEventListener('click', () => setMotivation(getLocale(), true));
-    setMotivation(getLocale(), true);
-    bindText(document.getElementById('studioDate'), () => formatDate(new Date(), { month:'short',day:'numeric',weekday:'short' }));
     const legalBackdrop = document.getElementById('legalBackdrop');
     let legalTrigger;
     const openLegal = titleKey => {
@@ -2238,7 +2244,7 @@ const demoArtworks = [
       bindText(document.getElementById('loginSubtitle'), () => registering ? t("auth.registerCopy") : t("auth.loginCopy"));
       bindText(document.getElementById('usernameLabel'), () => registering ? t("auth.email") : t("auth.emailOrAccount"));
       bindText(document.getElementById('passwordLabel'), () => registering ? t("auth.setPassword") : t("auth.password"));
-      bindText(document.getElementById('loginSubmit'), () => registering ? t("auth.register") : t("auth.loginContinue"));
+      bindText(document.getElementById('loginSubmit'), () => registering ? t("auth.register") : t("auth.signIn"));
       document.getElementById('usernameInput').value = '';
       document.getElementById('passwordInput').value = '';
       document.getElementById('loginError').textContent = '';
@@ -2625,10 +2631,9 @@ const demoArtworks = [
       }
     }, { signal: lifecycle.signal });
     onLocaleChange(() => {
-      applyThemePreference(themePreference); personalHome.syncNavigation(); updateQuota(); updateGenerationFilterLabels(); renderParameterOptions();
-      renderMasonry(); renderSearchHistory(); setMotivation(getLocale()); addDateHeadings(document.getElementById('timeline'));
+      personalHome.syncNavigation(); updateQuota(); updateGenerationFilterLabels(); renderParameterOptions();
+      renderMasonry(); renderSearchHistory(); addDateHeadings(document.getElementById('timeline'));
       bindText(document.getElementById('costLabel'), () => guestQuickDraft() ? t('generation.signInToEstimate') : estimatedCostLabel());
-      bindText(document.getElementById('studioDate'),()=>formatDate(new Date(),{month:'short',day:'numeric',weekday:'short'}));
       for(const node of document.querySelectorAll('#timeline [data-task-id]')) { const task=serverTasks.get(node.dataset.taskId); if(task)updateTaskStatus(task,node); }
       if(window.lucide)lucide.createIcons();
     }, lifecycle.signal);

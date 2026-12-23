@@ -994,6 +994,25 @@ paths:
       operationId: userAnnouncements
       responses:
         '200': { description: Active published announcements, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/UserAnnouncement' } } } } }
+  /api/user/weather/{cityId}:
+    get:
+      operationId: cityWeather
+      security: []
+      description: Public hourly forecast for a bundled GeoNames city ID. No account or device coordinates required.
+      parameters:
+        - in: path
+          name: cityId
+          required: true
+          schema: { type: integer, minimum: 1, maximum: 999999999 }
+      responses:
+        '200':
+          description: Current hour at the city centre. Attribute adapted forecasts to MET Norway under CC BY 4.0.
+          headers: { Cache-Control: { schema: { type: string, const: no-store } } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/CityWeather' } } }
+        '404': { description: Unknown or invalid city ID }
+        '503':
+          description: No forecast available for this hour. Other application features remain independent.
+          headers: { Retry-After: { schema: { type: string, const: '60' } } }
   /api/user/inspirations:
     get:
       operationId: userInspirations
@@ -1151,6 +1170,15 @@ components:
   securitySchemes:
     bearerAuth: { type: http, scheme: bearer }
   schemas:
+    CityWeather:
+      type: object
+      required: [temperature, symbol, forecastAt, updatedAt, stale]
+      properties:
+        temperature: { type: number, minimum: -100, maximum: 70, description: Degrees Celsius at the forecast time }
+        symbol: { type: string, description: MET Norway symbol code for the following hour }
+        forecastAt: { type: string, format: date-time, description: Start of the applicable hour }
+        updatedAt: { type: string, format: date-time, description: Model update timestamp from the forecast provider }
+        stale: { type: boolean, description: Cached current-hour forecast served after its refresh deadline }
     UserIdentityRequest:
       type: object
       required: [nickname, biography]

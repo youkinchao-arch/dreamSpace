@@ -191,7 +191,7 @@ export function mountAccountCenter({ state, signal, refreshBalance }) {
     }
     const panels = {
       homeTimeFilter: page === 'profile', creditHistoryDateFilter: page === 'billing',
-      paymentOrdersLink: section === 'recharge', ordersRefresh: page === 'orders',
+      ordersRefresh: page === 'orders',
       activityPanel: page === 'profile', walletPanel: section === 'recharge',
       rechargePage: page === 'recharge', redeemPage: page === 'redeem',
       billingPage: section === 'billing', creditHistoryContent: page === 'billing',
