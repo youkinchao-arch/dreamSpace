@@ -1,6 +1,7 @@
 import { draftFromWork, workSettings, fileDescription, imageMime, imageExtension, downloadWork } from './work-image.js';
 import { numberParam, dateHtml, numberHtml, errorText, errorHtml, ledgerDescription, t, h, attrMessage, bindText, bindAttr, getLocale, setLocale, onLocaleChange, refreshMessages, formatDate, formatNumber, displayValue, apiError, apiMessage, UiError } from './i18n.js';
 import { createPaymentUi, paymentReturnOrder, paypalReturnContext } from './payment-ui.js';
+import { mountRechargeRedeem } from './recharge-redeem.js';
 import { mountPersonalHome } from './personal-home.js';
 import { mountPublicAuthor, publicInspiration, authorRouteId, isOwnAuthor, escapePublicText, pixelDimensions } from './public-author.js';
 import { creditHistoryDateRange, creditHistorySize } from './credit-history.js';
@@ -506,6 +507,7 @@ const demoArtworks = [
         }
         closeQuickComposer(page === 'generate' || state.pendingIntent?.type === 'transfer');
       }
+      rechargeRedeem.close(false);
       if(state.page==='recharge'&&page!=='recharge')paymentUi.stopPolling();
       if (state.page === 'profile' && page !== 'profile') personalHome?.leave();
       if (state.page === 'author' && page !== 'author') publicAuthor?.leave();
@@ -544,9 +546,10 @@ const demoArtworks = [
     function accountBack() { route(state.previousPage && !['recharge','redeem','billing','login'].includes(state.previousPage) ? state.previousPage : 'inspiration'); }
     const paymentUi=createPaymentUi({session:()=>state,refreshBalance:validateStoredSession,toast:showToast,route,escape:escapePublicText,signal:lifecycle.signal});
     async function loadRechargePage(){await paymentUi.page();}
-    async function openRechargeRedeem(){if(!state.loggedIn)return route('login',{skipAuth:true});const backdrop=document.getElementById('rechargeRedeemBackdrop');backdrop.classList.remove('hidden');document.getElementById('accountMenu').classList.add('hidden');document.getElementById('rechargeTab').click();document.getElementById('rechargeRedeemClose').focus();await paymentUi.loadModal();}
-    function closeRechargeRedeem(){document.getElementById('rechargeRedeemBackdrop').classList.add('hidden');document.getElementById('rechargeRedeemMenuButton').focus();}
-    function switchRechargeRedeem(mode){const recharge=mode==='recharge';document.getElementById('rechargeTab').classList.toggle('active',recharge);document.getElementById('rechargeTab').setAttribute('aria-selected',String(recharge));document.getElementById('redeemTab').classList.toggle('active',!recharge);document.getElementById('redeemTab').setAttribute('aria-selected',String(!recharge));document.getElementById('rechargePanel').classList.toggle('hidden',!recharge);document.getElementById('redeemPanel').classList.toggle('hidden',recharge);if(!recharge)document.getElementById('redeemModalCode').focus();}
+    const rechargeRedeem = mountRechargeRedeem({
+      session: () => state, login: () => route('login', { skipAuth: true }),
+      loadPlans: paymentUi.loadModal, refreshBalance: validateStoredSession, signal: lifecycle.signal
+    });
     function resetRedeemPage(){ const form=document.getElementById('redeemPageForm'); form.reset(); document.getElementById('redeemPageError').textContent=''; document.getElementById('redeemPageSuccess').classList.add('hidden'); }
     async function submitRedeemPage(event){ event.preventDefault(); const input=document.getElementById('redeemPageCode'),error=document.getElementById('redeemPageError'),button=document.getElementById('redeemPageSubmit'); const code=input.value.trim(); if(!code){bindText(error,()=>t("errors.codeRequired"));input.focus();return;} button.disabled=true; bindText(error, () => t("payment.redeeming")); try { const response=await fetch('/api/user/entitlements/redeem',{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${state.authToken}`},body:JSON.stringify({code})}); const result=await response.json().catch(()=>null); if(!response.ok)throw apiError(result, response.status===401?'errors.sessionExpiredPeriod':'errors.invalidRedemption'); await validateStoredSession(); error.textContent=''; bindText(document.getElementById('redeemPageSuccessCopy'), () => t("payment.redeemedPoints", {p0: Number(result?.points||0).toLocaleString(getLocale())})); document.getElementById('redeemPageSuccess').classList.remove('hidden'); } catch(e){bindText(error, () => e instanceof Error?errorText(e):t("errors.redemptionFailed"));} finally{button.disabled=false;} }
     async function loadBillingPage(){paymentUi.cancelBilling();document.querySelectorAll('[data-billing-tab]').forEach(button=>{const active=button.dataset.billingTab==='credits';button.classList.toggle('active',active);button.setAttribute('aria-selected',String(active));});await loadCreditBillingPage();}
@@ -1195,6 +1198,7 @@ const demoArtworks = [
       for (const id of ['profileEmail', 'profileStatus', 'profileCreatedAt', 'profileIdentityMessage']) document.getElementById(id).textContent = '';
       creditHistoryVersion += 1; creditHistoryLoading = false;
       creditHistoryBackdrop.classList.add('hidden'); creditHistoryContent.replaceChildren();
+      rechargeRedeem.close(false);
       redeemBackdrop.classList.add('hidden'); document.getElementById('redeemCode').value = '';
       taskPolls.forEach(id => clearTimeout(id));
       taskPolls.clear();
@@ -1831,12 +1835,6 @@ const demoArtworks = [
     document.getElementById('rechargeMenuButton').addEventListener('click', () => route('recharge'));
     document.getElementById('redeemMenuButton').addEventListener('click', () => route('redeem'));
     document.getElementById('billingMenuButton').addEventListener('click', () => route('billing'));
-    document.getElementById('rechargeRedeemMenuButton').addEventListener('click', openRechargeRedeem);
-    document.getElementById('rechargeRedeemClose').addEventListener('click', closeRechargeRedeem);
-    document.getElementById('rechargeRedeemBackdrop').addEventListener('click', event => { if(event.target===event.currentTarget) closeRechargeRedeem(); });
-    document.getElementById('rechargeTab').addEventListener('click',()=>switchRechargeRedeem('recharge'));
-    document.getElementById('redeemTab').addEventListener('click',()=>switchRechargeRedeem('redeem'));
-    document.getElementById('redeemPanel').addEventListener('submit', async event => { event.preventDefault(); const input=document.getElementById('redeemModalCode'),error=document.getElementById('redeemModalError'),button=document.getElementById('redeemModalSubmit'); const code=input.value.trim(); if(!code){bindText(error,()=>t("errors.codeRequired"));input.focus();return;} button.disabled=true; bindText(error, () => t("payment.redeeming")); try { const response=await fetch('/api/user/entitlements/redeem',{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${state.authToken}`},body:JSON.stringify({code})}); const result=await response.json().catch(()=>null); if(!response.ok)throw apiError(result, "errors.invalidRedemption"); await validateStoredSession(); bindText(error, () => t("payment.redeemedPoints", {p0: Number(result?.points||0).toLocaleString(getLocale())})); } catch(e){bindText(error, () => e instanceof Error?errorText(e):t("errors.redemptionFailed"));} finally{button.disabled=false;} });
     document.querySelectorAll('[data-account-back]').forEach(button => button.addEventListener('click', accountBack));
     document.getElementById('redeemPageForm').addEventListener('submit', submitRedeemPage);
     document.getElementById('rechargeContinue').addEventListener('click', () => route('generate'));
@@ -2529,7 +2527,7 @@ const demoArtworks = [
       if (event.key === 'Escape' && !creditHistoryBackdrop.classList.contains('hidden')) { closeCreditHistory(); return; }
       if (event.key === 'Escape' && !redeemBackdrop.classList.contains('hidden')) { closeRedeem(); return; }
       if (event.key === 'Escape' && !profileBackdrop.classList.contains('hidden')) { closeProfile(); return; }
-      if(event.key==='Escape'&&!document.getElementById('rechargeRedeemBackdrop').classList.contains('hidden')){closeRechargeRedeem();return;}
+      if (event.key === 'Escape' && !document.getElementById('rechargeRedeemBackdrop').classList.contains('hidden')) { rechargeRedeem.close(); return; }
       const accountDialog = [profileBackdrop, creditHistoryBackdrop, redeemBackdrop,document.getElementById('rechargeRedeemBackdrop')].find(dialog => !dialog.classList.contains('hidden'));
       if (event.key === 'Tab' && accountDialog) {
         const focusable = [...accountDialog.querySelectorAll('button:not(:disabled), input:not(:disabled), textarea:not(:disabled)')].filter(node => !node.closest('.hidden'));

@@ -92,7 +92,12 @@ onUnmounted(() => { dispose?.(); });
             <div class="home-name"><span class="home-eyebrow">{{ t('profile.myProfile') }}</span><h1 id="homeNickname" tabindex="-1" v-once><span data-message="profile.title">{{ t('profile.title') }}</span></h1><p class="home-joined" id="homeJoinedAt" v-once><span data-message="profile.loadingIdentity">{{ t('profile.loadingIdentity') }}</span></p></div>
           </div>
           <p class="home-biography" id="homeBiography" v-once></p>
-          <button class="action-btn home-edit" id="homeEditProfile" type="button" disabled><i data-lucide="square-pen" aria-hidden="true"></i>{{ t('profile.edit') }}</button>
+          <div class="home-profile-actions">
+            <button class="action-btn home-edit" id="homeEditProfile" type="button" disabled><i data-lucide="square-pen" aria-hidden="true"></i>{{ t('profile.edit') }}</button>
+            <button class="action-btn soft home-recharge" id="homeRechargeRedeemButton" type="button" aria-haspopup="dialog" aria-controls="rechargeRedeemBackdrop">
+              <i data-lucide="wallet-cards" aria-hidden="true"></i>{{ t('payment.topUpAndRedeem') }}
+            </button>
+          </div>
           <div class="home-profile-notice hidden" id="homeProfileNotice" role="status" v-once><p><span data-message="profile.unavailable">{{ t('profile.unavailable') }}</span></p><button class="action-btn" id="homeProfileRetry" type="button"><span data-message="profile.reload">{{ t('profile.reload') }}</span></button></div>
           <section class="home-account hidden" id="homeAccount" aria-labelledby="homeAccountTitle">
             <div class="home-account-title"><h2 id="homeAccountTitle">{{ t('credits.title') }}</h2><i data-lucide="sparkles" aria-hidden="true"></i></div>

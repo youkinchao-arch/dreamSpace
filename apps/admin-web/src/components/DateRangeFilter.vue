@@ -5,6 +5,7 @@ import { mountDateRangePicker } from '../../../../packages/ui/date-range-picker.
 const props = withDefaults(defineProps<{
   from?: string;
   to?: string;
+  preset?: string;
   mode?: 'date-range' | 'datetime-range' | 'single-date';
   presets?: string[];
   disabled?: boolean;
@@ -25,9 +26,10 @@ onMounted(() => {
     defaultToday: props.defaultToday,
     onApply: range => emit('apply', range)
   });
+  if (props.preset) picker.setRange({ from: props.from, to: props.to, preset: props.preset });
 });
-watch(() => [props.from, props.to, props.disabled, props.defaultToday], () => {
-  picker?.setRange({ from: props.from, to: props.to });
+watch(() => [props.from, props.to, props.preset, props.disabled, props.defaultToday], () => {
+  picker?.setRange({ from: props.from, to: props.to, preset: props.preset });
   picker?.setDisabled(props.disabled);
 });
 onUnmounted(() => picker?.destroy());
