@@ -364,6 +364,30 @@ class Configuration(unittest.TestCase):
                     build.provision("pnpm")
                 self.assertFalse(build.tool("pnpm").exists())
 
+    def test_planned_switch_resets_only_the_active_gateway_start_counter(self):
+        unit = system.unit_name("gateway")
+        for role, active in (("all", True), ("admin", True), ("user", True), ("all", False), ("worker", True)):
+            folder = self.folder / (role + str(active))
+            folder.mkdir()
+            with self.subTest(role=role, active=active), \
+                 patch.multiple(system, STATE=folder / "state", SWITCHING=folder / "switching",
+                                VERSIONS=folder, EDIT=folder / "settings.env"), \
+                 patch.object(system, "own_units"), patch.object(system, "checked"), \
+                 patch.object(system, "start_version", return_value=self.cfg), \
+                 patch.object(system, "systemctl") as ctl:
+                ctl.return_value.returncode = 0 if active else 3
+                keys = {"DS_ROLE": role}
+                system.activate(folder / "first", keys)
+                ctl.assert_not_called()
+                system.activate(folder / "second", keys)
+                calls = [call.args for call in ctl.call_args_list]
+                expected = []
+                if role != "worker":
+                    expected.append(("is-active", "--quiet", unit))
+                    if active:
+                        expected.append(("reset-failed", unit))
+                self.assertEqual(calls, [*expected, ("stop", *system.services(role))])
+
     def test_failed_switch_restores_previous(self):
         state = self.folder/"state"
         switching = self.folder/"switching"

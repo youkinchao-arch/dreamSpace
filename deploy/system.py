@@ -385,6 +385,11 @@ def activate(version, keys, *, bootstrap_admin=False):
     names = services(keys["DS_ROLE"])
     own_units(names)
     checked(version, keys)
+    # A clean Caddy stop leaves the previous start count intact. Repeated planned
+    # switches must not exhaust the gateway's crash-loop budget or block rollback.
+    web = unit_name("gateway")
+    if current and web in names and systemctl("is-active", "--quiet", web, check=False).returncode == 0:
+        systemctl("reset-failed", web)
     atomic(SWITCHING, json.dumps({"candidate": version.name}))
     try:
         if current:
