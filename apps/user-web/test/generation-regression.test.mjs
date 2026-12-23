@@ -233,6 +233,46 @@ test('uncertain results hide codes, failure progress and repeat actions, includi
   } finally { await localeRuntime.setLocale('zh-CN'); }
 });
 
+test('held tasks show a local deadline or manual review, then the exact release from the ledger', async () => {
+  const article = fakeElement({className:'task'});
+  const line = fakeElement({className:'status-line'});
+  article.append(fakeElement({className:'task-created-at'}), fakeElement({className:'task-prompt'}), line);
+  const update = handler('function updateTaskStatus(', 'async function renderTaskAssets(', {
+    serverTasks:new Map(), document:{createElement: tag => fakeElement({tagName:tag})}, window:{}, Date,
+    cssAspectRatio: () => '1 / 1', taskPromptMeta: () => '4K', updateTaskPromptLayout() {}, applyResultPreviewLayout() {}
+  });
+  const task = {id:'test', createdAt:new Date().toISOString(), prompt:'landscape', imageCount:2,
+    status:'reconciliation_required', reservedPoints:40, chargedPoints:0, releasedPoints:0};
+  try {
+    for (const locale of ['zh-CN','en']) {
+      await localeRuntime.setLocale(locale);
+      assert.equal(localeRuntime.t('generation.failed'), locale === 'en' ? 'Failed' : '失败');
+      for (const [when, expected] of [
+        [null, /需要平台核对|needs review/],
+        [new Date(Date.now()+900000).toISOString(), /预计.*\d{1,2}:\d{2}|until about.*\d{1,2}:\d{2}/],
+        [new Date(Date.now()-1000).toISOString(), /比预计更长|longer than expected/]
+      ]) {
+        assert.equal(update({...task,reconciliationDeadline:when},article),true);
+        assert.equal(article.dataset.operation,'待核对');
+        assert.match(line.innerHTML,/40/);
+        assert.match(line.innerHTML,expected);
+        assert.match(line.innerHTML,/data-task-action="check"/);
+        assert.equal(article.querySelector('.task-actions'),null);
+        assert.doesNotMatch(line.innerHTML,/failed|reconciliation_required|已恢复可用|已退回|available again|refund/i);
+      }
+      update({...task,status:'failed'},article);
+      assert.ok(line.innerHTML.includes(localeRuntime.t('generation.failedCheckHistory')));
+      update({...task,status:'failed',releasedPoints:40},article);
+      assert.equal(article.dataset.operation,'失败');
+      assert.ok(line.innerHTML.includes(localeRuntime.t('generation.failedAmount',{p0:40})));
+      assert.doesNotMatch(line.innerHTML,/data-task-action="check"/);
+      assert.match(article.querySelector('.task-actions').innerHTML,/data-task-action="delete"/);
+      update({...task,status:'partially_succeeded',chargedPoints:15,releasedPoints:25},article);
+      assert.ok(line.innerHTML.includes(localeRuntime.t('generation.partialAmounts',{p0:15,p1:25})));
+    }
+  } finally { await localeRuntime.setLocale('zh-CN'); }
+});
+
 for (const status of ['succeeded','partially_succeeded','failed','rejected','cancelled','running','queued','reviewing']) {
   test(`status ${status}: terminal actions replace progress, running retains animation`, () => {
     const article = fakeElement({ className: 'task' });

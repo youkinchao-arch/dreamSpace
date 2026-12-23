@@ -60,6 +60,21 @@ class GenerationReviewHttpTest {
     verifyNoInteractions(jdbc, storage);
   }
 
+  @Test void manualReleaseRequiresBothWritePermissionsAndServerIdentity() throws Exception {
+    String route="/api/admin/generation/tasks/"+TASK_ID+"/release";
+    for (String permission : List.of("generation.read","generation.write","entitlements.write")) {
+      when(auth.require("single-role")).thenReturn(new AdminAuthService.Session("E1",
+          java.time.Instant.now().plusSeconds(60),new String[]{permission}));
+      mvc.perform(post(route).header("Authorization","Bearer single-role").contentType("application/json").content("{}"))
+          .andExpect(status().isForbidden());
+    }
+    when(auth.require("both")).thenReturn(new AdminAuthService.Session("E2",
+        java.time.Instant.now().plusSeconds(60), new String[]{"generation.write","entitlements.write"}));
+    mvc.perform(post(route).header("Authorization","Bearer both").contentType("application/json").content("{}"))
+        .andExpect(status().isBadRequest());
+    verifyNoInteractions(jdbc, storage);
+  }
+
   @Test void adminCanPreviewPendingAssetWithoutMakingItDownloadable() throws Exception {
     byte[] image = new byte[]{1, 2, 3};
     when(jdbc.queryForMap(contains("review_status in ('pending','approved')"), eq(ASSET_ID))).thenReturn(Map.of("object_key","private/pending.png","content_type","image/png"));

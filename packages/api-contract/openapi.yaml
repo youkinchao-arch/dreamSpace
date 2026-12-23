@@ -662,6 +662,31 @@ paths:
         '200': { description: Recharge result or explicit not_found status }
         '400': { description: Invalid idempotency key }
         '403': { description: Requires users.read }
+  /api/admin/generation/tasks/{taskId}/release:
+    post:
+      operationId: adminReleaseGenerationReservation
+      description: Close an undelivered, expired or legacy task after checking storage and its original reservation. Never retries generation.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: path, name: taskId, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [userId, points, reason]
+              properties:
+                userId: { type: string, format: uuid }
+                points: { type: integer, format: int64, minimum: 1 }
+                reason: { type: string, minLength: 1, maxLength: 300 }
+      responses:
+        '200': { description: Reservation released once and task closed as failed }
+        '400': { description: Invalid decision }
+        '401': { description: Authentication required }
+        '403': { description: Requires both generation.write and entitlements.write }
+        '409': { description: State changed, not due, assets exist or ledger mismatch }
+        '503': { description: Storage could not be verified }
   /api/admin/generation/tasks/{taskId}:
     get:
       operationId: adminGetGenerationTask
@@ -1298,6 +1323,14 @@ components:
         image_count: { type: integer }
         actual_image_count: { type: integer }
         has_reference_image: { type: boolean }
+        reconciliation_deadline: { type: [string, 'null'], format: date-time }
+        reconciliation_due: { type: boolean }
+        reconciliation_issue: { type: [string, 'null'], enum: [storage, assets, ledger, null] }
+        reconciliation_resolution: { type: [string, 'null'], enum: [invalid_html, timeout, manual, recovered, null] }
+        reconciliation_resolved_at: { type: [string, 'null'], format: date-time }
+        reconciliation_operator: { type: [string, 'null'] }
+        reconciliation_reason: { type: [string, 'null'] }
+        released_points: { type: [integer, 'null'], format: int64 }
         quality: { type: [string, 'null'], enum: [auto, low, medium, high, null] }
         output_format: { type: [string, 'null'], enum: [png, jpeg, webp, null] }
     AdminTaskFile:
@@ -1664,6 +1697,8 @@ components:
         resolution: { type: string }
         imageCount: { type: integer }
         reservedPoints: { type: integer, format: int64 }
+        releasedPoints: { type: integer, format: int64, description: Actual credit release recorded for this task }
+        reconciliationDeadline: { type: [string, 'null'], format: date-time, description: Null for legacy tasks without automatic processing }
         chargedPoints: { type: integer, format: int64 }
         referenceObjectKey: { type: [string, 'null'] }
         hasImageParameters: { type: boolean, description: False for historical tasks with retry compatibility defaults only }

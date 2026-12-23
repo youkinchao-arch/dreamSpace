@@ -82,6 +82,11 @@ export interface AdminInspirationRow extends ImageSettingsRow, ImageFileInfo {
   publish_status: 'draft' | 'published' | 'off_shelf';
 }
 export interface AdminGenerationTaskRow extends ImageSettingsRow {
+  reconciliation_deadline?: string | null; reconciliation_due?: boolean;
+  reconciliation_issue?: 'storage' | 'assets' | 'ledger' | null;
+  reconciliation_resolution?: 'invalid_html' | 'timeout' | 'manual' | 'recovered' | null;
+  reconciliation_operator?: string | null; reconciliation_reason?: string | null;
+  reconciliation_resolved_at?: string | null; released_points?: number | null;
   has_reference_image?: boolean;
   is_private?: boolean; deleted_at?: string | null;
   id: string; user_id: string; prompt?: string; aspect_ratio: string; resolution: string;

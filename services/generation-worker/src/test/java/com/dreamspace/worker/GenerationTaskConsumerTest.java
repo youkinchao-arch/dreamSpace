@@ -427,6 +427,15 @@ class GenerationTaskConsumerTest {
     assertFalse(writes.stream().anyMatch(w -> w.getFirst().toString().contains("insert into generation_assets")));
   }
 
+  @Test void htmlSchedulesImmediateStorageCheckWithoutRepeatingGeneration() throws Exception {
+    when(provider.generate(any(),any())).thenThrow(new HttpImageProvider.ResultRetrievalException(200,"invalid_html"));
+    consumer.process(record);
+    verify(provider,times(1)).generate(any(),any());
+    verify(jdbc).update(startsWith("insert into generation_reconciliations"),eq(taskId),eq(true),eq(true));
+    verifyNoInteractions(settlement,storage);
+    verify(streams).ack(record.getId());
+  }
+
   @Test void successfulUpstreamResponseWithUnretrievableResultRequiresReconciliation() throws Exception {
     when(provider.generate(any(), any())).thenThrow(new HttpImageProvider.ResultRetrievalException());
     consumer.process(record);

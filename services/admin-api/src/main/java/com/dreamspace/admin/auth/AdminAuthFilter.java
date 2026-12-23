@@ -43,6 +43,8 @@ public class AdminAuthFilter extends OncePerRequestFilter {
       if (session != null) {
         req.setAttribute("dreamspace.admin.employeeNo", session.employeeNo());
         req.setAttribute("dreamspace.admin.generationRead", Set.of(session.permissions()).contains("generation.read"));
+        req.setAttribute("dreamspace.admin.canReleaseGeneration",
+            Set.of(session.permissions()).containsAll(Set.of("generation.write", "entitlements.write")));
         String required = requiredPermission(req);
         if (required != null && !Set.of(session.permissions()).contains(required)) {
           writeError(req, res, 403, ErrorCode.FORBIDDEN, "Insufficient permission");

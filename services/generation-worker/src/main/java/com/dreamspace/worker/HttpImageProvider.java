@@ -68,6 +68,15 @@ public class HttpImageProvider implements ImageProvider {
     if (resp.statusCode() / 100 != 2) {
       throw new ProviderException(resp.statusCode(), resp.body(), requestId(resp));
     }
+    // A gateway landing page is not a generation result. Never send a second paid
+    // request for a 2xx response. Leave ambiguous JSON/partial responses on the normal timer.
+    String mime = resp.headers().firstValue("content-type").orElse("").split(";", 2)[0].strip();
+    if ("text/html".equalsIgnoreCase(mime) && resp.body() != null) {
+      String start = resp.body().stripLeading();
+      if (start.regionMatches(true, 0, "<!doctype html", 0, 14)
+          || start.regionMatches(true, 0, "<html", 0, 5))
+        throw new ResultRetrievalException(resp.statusCode(), "invalid_html");
+    }
     JsonNode root = null;
     try {
       root = json.readTree(resp.body());

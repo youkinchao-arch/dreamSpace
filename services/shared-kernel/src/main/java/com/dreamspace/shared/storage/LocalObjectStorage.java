@@ -26,7 +26,14 @@ public class LocalObjectStorage implements ObjectStorage {
     catch (IOException e) { throw new IllegalStateException("Object write failed", e); }
   }
   public InputStream get(String key) { try { return Files.newInputStream(resolve(key)); } catch (IOException e) { throw new IllegalStateException("Object read failed", e); } }
-  public boolean exists(String key) { return Files.exists(resolve(key)); }
+  public boolean exists(String key) {
+    Path path = resolve(key);
+    if (!Files.isDirectory(root) || !Files.isReadable(root))
+      throw new IllegalStateException("Object root is unavailable");
+    if (Files.exists(path)) return true;
+    if (Files.notExists(path)) return false;
+    throw new IllegalStateException("Object status is unavailable");
+  }
   public void delete(String key) {
     try { Files.deleteIfExists(resolve(key)); }
     catch (IOException e) { throw new IllegalStateException("Object delete failed", e); }

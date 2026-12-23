@@ -138,7 +138,7 @@ if ! guest "($entry $options) && cd dreamSpace && test \"\$(git rev-parse HEAD)\
     done'
   exit 1
 fi
-test "$(psql -XAtc 'select count(*) from dreamspace_schema_history')" = 46
+test "$(psql -XAtc 'select count(*) from dreamspace_schema_history')" -eq "$(find database/migrations -type f -name 'V*__*.sql' | wc -l)"
 test "$(psql -XAtc 'select count(*) from generation_tasks')" = 0
 test "$(psql -XAtc 'select count(*) from credit_transactions')" = 0
 guest 'systemctl list-units "dreamspace-*.service" --no-pager --plain'

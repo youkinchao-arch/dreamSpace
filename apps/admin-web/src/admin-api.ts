@@ -205,6 +205,9 @@ export function createAdminApi(options: {
       return request<AdminGenerationTaskRow[]>(`/generation/tasks?${query.toString()}`);
     },
     reviewTask: (taskId: string) => request<AdminGenerationTaskRow>(`/generation/tasks/${encodeURIComponent(taskId)}`),
+    releaseGeneration: (taskId: string, decision: { userId: string; points: number; reason: string }) =>
+      request<{ taskId: string; releasedPoints: number; status: 'failed' }>(
+        `/generation/tasks/${encodeURIComponent(taskId)}/release`, 'POST', decision),
     reviewPolicy: () => request<{ reviewRequired: boolean }>('/generation/review-policy'),
     riskSummary: () => request<AdminRiskSummary>('/generation/risk-summary'),
     saveReviewPolicy: (reviewRequired: boolean) => request<{ reviewRequired: boolean }>('/generation/review-policy', 'PUT', { reviewRequired }),

@@ -293,6 +293,7 @@ const demoArtworks = [
     const serverTasks = new Map();
     let historyReady = false, historyRequest = null;
     const taskPolls = new Map();
+    const taskRequests = new Map();
     const assetUrls = new Map();
     const assetTypes = new Map();
     let inspirationFeed = [];
@@ -1025,7 +1026,8 @@ const demoArtworks = [
       const quality = t('generation.short.quality') + ' ' + spec.quality;
       const format = t('generation.short.outputFormat') + ' ' + spec.outputFormat;
       const parts = [spec.ratio, spec.resolution, spec.count, quality, format];
-      if (Number.isFinite(points)) parts.push(t('credits.estimate', { p0: points }));
+      if (Number.isFinite(points) && !['failed','rejected','cancelled','reconciliation_required'].includes(task.status))
+        parts.push(t('credits.estimate', { p0: points }));
       return parts.join(' · ');
     }
 
@@ -1126,7 +1128,7 @@ const demoArtworks = [
 
     const generationFilterOptions = {
       mode: [{ value: 'all', labelKey: "generation.allModes", en: 'All models' }, { value: '通用模型', labelKey: "generation.generalModel", en: 'General model' }, { value: '写实模型', labelKey: "generation.realisticModel", en: 'Realistic model' }, { value: '动漫模型', labelKey: "generation.animeModel", en: 'Anime model' }],
-      operation: [{ value: 'all', labelKey: "generation.allStatuses", en: 'All statuses' }, { value: '已完成', labelKey: "generation.completed", en: 'Completed' }, { value: '失败', labelKey: "generation.failed", en: 'Failed' }, { value: '生成中', labelKey: "generation.generating", en: 'Generating' }]
+      operation: [{ value: 'all', labelKey: "generation.allStatuses", en: 'All statuses' }, { value: '已完成', labelKey: "generation.completed", en: 'Completed' }, { value: '失败', labelKey: "generation.failed", en: 'Failed' }, { value: '待核对', labelKey: "generation.awaitingLabel", en: 'Checking results' }, { value: '生成中', labelKey: "generation.generating", en: 'Generating' }]
     };
     const generationFilterKeys = { '生成模式': 'mode', '操作类型': 'operation' };
     let openGenerationMenu = null;
@@ -1270,6 +1272,7 @@ const demoArtworks = [
       historyPanel.reset();
       paymentUi.reset();
       rechargeRedeem.close();
+      taskRequests.clear();
       taskPolls.forEach(id => clearTimeout(id));
       taskPolls.clear();
       closeImagePreview();
@@ -1311,6 +1314,7 @@ const demoArtworks = [
       const tasks = await response.json();
       if (token !== state.authToken || lifecycle.signal.aborted) return;
       const processingTaskIds = [];
+      taskRequests.clear();
       taskPolls.forEach(clearTimeout); taskPolls.clear(); serverTasks.clear(); sessionTimelines.clear();
       document.querySelectorAll('.session-row').forEach(row => row.remove());
       state.currentSessionId = null;
@@ -1445,15 +1449,19 @@ const demoArtworks = [
       if (!token) return;
       clearTimeout(taskPolls.get(taskId));
       taskPolls.delete(taskId);
+      const revision = Symbol();
+      taskRequests.set(taskId, revision);
+      const current = () => token === state.authToken && taskRequests.get(taskId) === revision
+        && !lifecycle.signal.aborted && sessionTimelines.has(generationSessionId);
       try {
         const response = await fetch(`/api/user/generation/tasks/${taskId}`, {
           headers: { Authorization: `Bearer ${state.authToken}` }
         });
-        if (token !== state.authToken || response.status === 404) return;
+        if (!current() || response.status === 404) return;
         if (response.status === 401) return expireAccount();
         if (!response.ok) throw new UiError("errors.taskStatus");
         const task = await response.json();
-        if (token !== state.authToken || !sessionTimelines.has(generationSessionId)) return;
+        if (!current()) return;
         const host = state.currentSessionId === generationSessionId ? document.getElementById('timeline') : document.createElement('div');
         if (state.currentSessionId !== generationSessionId) host.innerHTML = sessionTimelines.get(generationSessionId) || '';
         const article = host.querySelector(`[data-task-id="${taskId}"]`);
@@ -1471,16 +1479,23 @@ const demoArtworks = [
           sessionTimelines.set(generationSessionId, host.innerHTML);
           persistSessions();
         }
-        if (token !== state.authToken) return;
-        if (processing) taskPolls.set(taskId, setTimeout(() => pollGenerationTask(taskId, generationSessionId), 5000));
-        else if (priorStatus !== task.status) {
+        if (!current()) return;
+        if (processing) {
+          const remaining = Date.parse(task.reconciliationDeadline) - Date.now();
+          const delay = task.status !== 'reconciliation_required' ? 5000
+            : !Number.isFinite(remaining) ? 60000
+            : remaining > 0 ? Math.min(30000, remaining + 2000) : remaining > -30000 ? 4000 : 30000;
+          taskPolls.set(taskId, setTimeout(() => pollGenerationTask(taskId, generationSessionId), delay));
+        } else if (priorStatus !== task.status) {
           if (task.status === 'succeeded' || task.status === 'partially_succeeded') personalHome.refreshCreations();
           await refreshBalance();
         }
       } catch (error) {
-        if (token !== state.authToken || !sessionTimelines.has(generationSessionId)) return;
+        if (!current()) return;
         showToast(() => t("errors.taskStatusRetry"));
         taskPolls.set(taskId, setTimeout(() => pollGenerationTask(taskId, generationSessionId), 5000));
+      } finally {
+        if (taskRequests.get(taskId) === revision) taskRequests.delete(taskId);
       }
     }
 
@@ -1527,19 +1542,46 @@ const demoArtworks = [
         const failed = ['failed', 'rejected', 'cancelled'].includes(stateKey);
         const uncertain = !processing && !succeeded && !failed;
         const icon = processing ? 'loader-circle' : succeeded ? 'circle-check' : failed ? 'circle-x' : 'info';
-        const params = succeeded ? { p0: task.chargedPoints } : {};
-        status.innerHTML = `<i data-lucide="${icon}" aria-hidden="true"></i>${h(statusKeys[stateKey] || 'generation.statusUnknown', params)}`;
+        const checking = stateKey === 'reconciliation_required'
+          && Number.isSafeInteger(task.reservedPoints) && task.reservedPoints > 0;
+        let message = statusKeys[stateKey] || 'generation.statusUnknown';
+        let params = succeeded ? { p0: task.chargedPoints } : {};
+        if (checking) {
+          const until = Date.parse(task.reconciliationDeadline);
+          params = { p0: task.reservedPoints };
+          if (!Number.isFinite(until)) message = 'generation.checkManually';
+          else if (until <= Date.now()) message = 'generation.checkDelayed';
+          else {
+            message = 'generation.checkDue';
+            const today = new Date(until).toDateString() === new Date().toDateString();
+            params.p1 = new Date(until).toLocaleString(getLocale(), {
+              ...(!today ? { month:'short', day:'numeric' } : {}), hour:'2-digit', minute:'2-digit'
+            });
+          }
+        } else if (stateKey === 'failed' && Number.isSafeInteger(task.releasedPoints)) {
+          message = task.releasedPoints > 0 ? 'generation.failedAmount' : 'generation.failedCheckHistory';
+          params = { p0: task.releasedPoints };
+        } else if (stateKey === 'partially_succeeded' && Number.isSafeInteger(task.releasedPoints) && task.releasedPoints > 0) {
+          message = 'generation.partialAmounts';
+          params.p1 = task.releasedPoints;
+        }
+        const restoreFocus = article.contains?.(document.activeElement) && document.activeElement?.dataset?.taskAction === 'check';
+        status.innerHTML = `<i data-lucide="${icon}" aria-hidden="true"></i>${h(message, params)}`
+          + (checking ? `<button type="button" class="task-check" data-task-action="check">${h('common.refresh')}</button>` : '');
         status.classList.toggle('processing', processing);
         status.classList.toggle('error', failed);
         status.classList.toggle('uncertain', uncertain);
         article.dataset.status = stateKey;
-        article.dataset.operation = processing ? '生成中' : succeeded ? '已完成' : '失败';
+        article.dataset.operation = processing ? '生成中' : succeeded ? '已完成' : failed ? '失败' : '待核对';
         article.querySelector('.task-actions')?.remove();
         if (!processing) {
           article.querySelectorAll('.progress-bar,.progress-meta,.progress-percent,.generation-placeholders').forEach(node => node.remove());
         }
         // An unconfirmed result must not imply a refund, a completed task or a safe retry.
-        if (uncertain) return false;
+        if (uncertain) {
+          if (restoreFocus) status.querySelector('[data-task-action="check"]')?.focus({ preventScroll: true });
+          return checking;
+        }
         if (!processing) {
           const actions = document.createElement('div');
           actions.className = 'task-actions';
@@ -1556,6 +1598,7 @@ const demoArtworks = [
             actions.append(privacy);
           }
           article.append(actions);
+          if (restoreFocus) actions.querySelector('button')?.focus({ preventScroll: true });
           if (window.lucide) lucide.createIcons({ attrs: { width: 16, height: 16, 'stroke-width': 1.8 } });
         } else {
           // The provider does not report per-image progress. Cap the activity indicator while waiting.
@@ -2421,6 +2464,13 @@ const demoArtworks = [
       const article = button.closest('[data-task-id]');
       const task = serverTasks.get(article.dataset.taskId);
       if (!task) return;
+      if (button.dataset.taskAction === 'check') {
+        if (task.status !== 'reconciliation_required' || taskRequests.has(task.id)) return;
+        button.setAttribute('aria-busy','true');
+        try { await pollGenerationTask(task.id, task.sessionId); }
+        finally { button.removeAttribute('aria-busy'); }
+        return;
+      }
       if (button.dataset.taskAction === 'edit') {
         changeDraftContext();
         state.draft = draftFromTask(task);
@@ -2461,14 +2511,14 @@ const demoArtworks = [
         } catch(error) { showToast(() => errorText(error, 'errors.privacyUpdate')); button.disabled=false; }
         return;
       }
-      if (!confirm(t("common.confirmDelete"))) return;
+      if (button.dataset.taskAction !== 'delete' || !confirm(t("common.confirmDelete"))) return;
       button.disabled = true;
       const token = state.authToken;
       try {
         const response = await fetch(`/api/user/generation/tasks/${task.id}`, { method:'DELETE', headers:{Authorization:`Bearer ${token}`} });
         if (!response.ok && response.status !== 404) throw new UiError("errors.taskDelete");
         if (token !== state.authToken) return;
-        clearTimeout(taskPolls.get(task.id)); taskPolls.delete(task.id); serverTasks.delete(task.id);
+        taskRequests.delete(task.id); clearTimeout(taskPolls.get(task.id)); taskPolls.delete(task.id); serverTasks.delete(task.id);
         const host = state.currentSessionId === task.sessionId ? document.getElementById('timeline') : document.createElement('div');
         if (state.currentSessionId !== task.sessionId) host.innerHTML = sessionTimelines.get(task.sessionId) || '';
         host.querySelector(`[data-task-id="${task.id}"]`)?.remove();

@@ -1,6 +1,6 @@
 # PostgreSQL 字段和外键索引
 
-以下结构来自 PostgreSQL 17 空库执行 46 个活动迁移后的 public 模式。共 56 张业务与运维表、510 个字段、59 条外键。未采集行数据。非空指数据库 NOT NULL 标记，写入时还应核对默认值、索引和检查约束。
+以下结构来自 PostgreSQL 17 空库执行 47 个活动迁移后的 public 模式。共 57 张业务与运维表、521 个字段、60 条外键。未采集行数据。非空指数据库 NOT NULL 标记，写入时还应核对默认值、索引和检查约束。
 
 [业务含义](data-dictionary.md) · [索引和约束原文](../../database/migrations)
 
@@ -208,6 +208,26 @@
 
 - `FOREIGN KEY (task_id) REFERENCES generation_tasks(id)`
 - `FOREIGN KEY (user_id) REFERENCES users(id)`
+
+</details>
+
+<details><summary>generation_reconciliations · 11 个字段</summary>
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `task_id` | uuid | 是 |
+| `started_at` | timestamp with time zone | 是 |
+| `deadline_at` | timestamp with time zone | 否 |
+| `invalid_html` | boolean | 是 |
+| `next_check_at` | timestamp with time zone | 否 |
+| `issue` | character varying(32) | 否 |
+| `resolution` | character varying(32) | 否 |
+| `resolved_at` | timestamp with time zone | 否 |
+| `operator_no` | character varying(128) | 否 |
+| `reason` | character varying(300) | 否 |
+| `released_points` | bigint | 否 |
+
+- `FOREIGN KEY (task_id) REFERENCES generation_tasks(id)`
 
 </details>
 

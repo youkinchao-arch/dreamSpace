@@ -1,6 +1,7 @@
 package com.dreamspace.admin.generation;
 
 import com.dreamspace.shared.credits.GenerationSettlementService;
+import com.dreamspace.shared.credits.GenerationReconciliationService;
 import com.dreamspace.shared.storage.ObjectStorage;
 import java.io.InputStream;
 import java.util.*;
@@ -140,12 +141,17 @@ public class GenerationReviewController {
           (t.reference_object_key is not null) as has_reference_image,
           t.reserved_points,t.charged_points,t.created_at,t.updated_at,t.failure_reason,
           extract(epoch from (t.updated_at-t.created_at))*1000 duration_ms,
+          r.deadline_at reconciliation_deadline,r.issue reconciliation_issue,r.resolution reconciliation_resolution,
+          r.operator_no reconciliation_operator,r.reason reconciliation_reason,r.resolved_at reconciliation_resolved_at,
+          (r.deadline_at is null or r.deadline_at<=now()) reconciliation_due,
+          (select sum(c.points) from credit_transactions c where c.task_id=t.id and c.type='release') released_points,
           coalesce(a.asset_count,0) actual_image_count,coalesce(a.publishable_asset_count,0) publishable_image_count,
           (select ta.provider_model_id from task_attempts ta where ta.task_id=t.id order by ta.attempt_no desc limit 1) actual_model_id,
           (select ta.provider_code from task_attempts ta where ta.task_id=t.id order by ta.attempt_no desc limit 1) actual_provider_code,
           (select ta.node_role from task_attempts ta where ta.task_id=t.id order by ta.attempt_no desc limit 1) actual_node_role,
           (select count(*) from task_attempts ta where ta.task_id=t.id) attempt_count
         from generation_tasks t left join users u on u.id=t.user_id
+        left join generation_reconciliations r on r.task_id=t.id
         left join (select ga.task_id,count(*) asset_count,count(*) filter (where ga.review_status='approved' and ga.storage_deleted_at is null and not exists(select 1 from inspiration_items i where i.asset_id=ga.id)) publishable_asset_count from generation_assets ga group by ga.task_id) a on a.task_id=t.id
         where (t.deleted_at is null or t.status in ('reviewing','reconciliation_required'))
         """);
@@ -167,17 +173,49 @@ public class GenerationReviewController {
           (t.reference_object_key is not null) as has_reference_image,
           t.reserved_points,t.charged_points,t.created_at,t.updated_at,t.failure_reason,
           extract(epoch from (t.updated_at-t.created_at))*1000 duration_ms,
+          r.deadline_at reconciliation_deadline,r.issue reconciliation_issue,r.resolution reconciliation_resolution,
+          r.operator_no reconciliation_operator,r.reason reconciliation_reason,r.resolved_at reconciliation_resolved_at,
+          (r.deadline_at is null or r.deadline_at<=now()) reconciliation_due,
+          (select sum(c.points) from credit_transactions c where c.task_id=t.id and c.type='release') released_points,
           coalesce(a.asset_count,0) actual_image_count,coalesce(a.publishable_asset_count,0) publishable_image_count,
           (select ta.provider_model_id from task_attempts ta where ta.task_id=t.id order by ta.attempt_no desc limit 1) actual_model_id,
           (select ta.provider_code from task_attempts ta where ta.task_id=t.id order by ta.attempt_no desc limit 1) actual_provider_code,
           (select ta.node_role from task_attempts ta where ta.task_id=t.id order by ta.attempt_no desc limit 1) actual_node_role,
           (select count(*) from task_attempts ta where ta.task_id=t.id) attempt_count
         from generation_tasks t left join users u on u.id=t.user_id
+        left join generation_reconciliations r on r.task_id=t.id
         left join (select ga.task_id,count(*) asset_count,count(*) filter (where ga.review_status='approved' and ga.storage_deleted_at is null and not exists(select 1 from inspiration_items i where i.asset_id=ga.id)) publishable_asset_count from generation_assets ga group by ga.task_id) a on a.task_id=t.id
         where t.id=?
         """, taskId);
     } catch (org.springframework.dao.EmptyResultDataAccessException missing) {
       throw new ResponseStatusException(HttpStatus.NOT_FOUND, "任务不存在");
+    }
+  }
+
+  public record ReleaseRequest(UUID userId, long points, String reason) {}
+
+  @PostMapping("/tasks/{taskId}/release")
+  public Object release(@PathVariable UUID taskId, @RequestBody ReleaseRequest body,
+      @RequestAttribute(value="dreamspace.admin.canReleaseGeneration",required=false) Boolean permitted,
+      @RequestAttribute(value="dreamspace.admin.employeeNo",required=false) String operator) {
+    if (!Boolean.TRUE.equals(permitted) || operator == null || operator.isBlank())
+      throw new ResponseStatusException(HttpStatus.FORBIDDEN, "需要生成管理与额度管理写权限");
+    if (body == null || body.reason() == null || body.reason().isBlank() || body.reason().length() > 300
+        || body.points() < 1 || body.userId() == null)
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请确认账号、点数并填写核对原因");
+    try {
+      var decision = new GenerationReconciliationService.Decision(body.userId(), body.points(), operator, body.reason());
+      var outcome = new GenerationReconciliationService(jdbc, storage).manual(taskId, decision);
+      if (outcome != GenerationReconciliationService.Outcome.RELEASED)
+        throw new ResponseStatusException(HttpStatus.CONFLICT, "任务状态已变化，请刷新核对");
+      return Map.of("taskId",taskId,"releasedPoints",body.points(),"status","failed");
+    } catch (GenerationReconciliationService.Blocked blocked) {
+      throw switch (blocked.kind()) {
+        case "storage" -> new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "存储暂不可用，未释放预占");
+        case "assets" -> new ResponseStatusException(HttpStatus.CONFLICT, "任务存在图片或待核对资产，已停止释放");
+        case "ledger" -> new ResponseStatusException(HttpStatus.CONFLICT, "预占账目不一致，已停止释放");
+        default -> new ResponseStatusException(HttpStatus.CONFLICT, "任务信息变化或尚未到期，请刷新核对");
+      };
     }
   }
 

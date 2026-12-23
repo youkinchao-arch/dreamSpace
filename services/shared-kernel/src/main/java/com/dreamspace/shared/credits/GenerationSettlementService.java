@@ -49,6 +49,15 @@ public class GenerationSettlementService {
     });
   }
 
+  /** Called only from a fenced reconciliation transaction, after checking stored objects. */
+  void releaseUnconfirmed(UUID taskId) {
+    Task task = lock(taskId);
+    if (!"reconciliation_required".equals(task.status())
+        || jdbc.queryForObject("select count(*) from generation_assets where task_id=?", Long.class, taskId) != 0)
+      throw new IllegalStateException("Cannot release a task with results or a different state");
+    settle(taskId, task, 0, "failed");
+  }
+
   private Task lock(UUID id) {
     return jdbc.queryForObject("""
         select user_id,status,image_count,reserved_points,image_cost_points from generation_tasks where id=? for update
