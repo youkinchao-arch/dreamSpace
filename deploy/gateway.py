@@ -5,6 +5,23 @@ from urllib.parse import urlsplit
 from settings import PORTS, ROLES
 
 
+def origin_settings(public):
+    # Never infer the origin from a client-supplied Forwarded or X-Forwarded-* header.
+    # Keep Origin intact so Spring can reject requests from other sites.
+    if public:
+        # The TLS proxy may replace Host. Keep direct same-origin HTTP usable on the private listener.
+        return f"""vars external_host {urlsplit(public).netloc}
+      vars external_scheme https
+      @direct_http expression `{{http.request.header.Origin}} == "http://" + {{http.request.hostport}}`
+      vars @direct_http external_host {{http.request.hostport}}
+      vars @direct_http external_scheme http"""
+    # Compare the full authority, including a non-standard port, before restoring HTTPS.
+    return """vars external_host {http.request.hostport}
+      vars external_scheme http
+      @same_https expression `{http.request.header.Origin} == "https://" + {http.request.hostport}`
+      vars @same_https external_scheme https"""
+
+
 def gateway(config, role, release: Path, ports=None):
     ports = ports or PORTS
     sites = []
@@ -19,12 +36,6 @@ def gateway(config, role, release: Path, ports=None):
             bind = "tcp4/0.0.0.0"
         document_root = release / "apps" / (side + "-web") / "dist"
         public = config[side.upper() + "_PUBLIC_URL"]
-        external = ""
-        if public:
-            # The operator supplied this exact origin, never accept the client's forwarded scheme.
-            external = f"""
-      header_up X-Forwarded-Host {urlsplit(public).netloc}
-      header_up X-Forwarded-Proto https"""
         sites.append(f"""
 http://:{port} {{
   bind {bind}
@@ -50,11 +61,17 @@ http://:{port} {{
     request_body {{
       max_size 52428800
     }}
-    reverse_proxy 127.0.0.1:{ports[service]} {{
-      header_up -Forwarded
-      header_up -X-Forwarded-Port
-      header_up -X-Forwarded-Prefix
-      header_up -X-Real-IP{external}
+    route {{
+      {origin_settings(public)}
+      reverse_proxy 127.0.0.1:{ports[service]} {{
+        header_up -Forwarded
+        header_up -X-Forwarded-Port
+        header_up -X-Forwarded-Prefix
+        header_up -X-Forwarded-Ssl
+        header_up -X-Real-IP
+        header_up X-Forwarded-Host {{http.vars.external_host}}
+        header_up X-Forwarded-Proto {{http.vars.external_scheme}}
+      }}
     }}
   }}
   @private path /api /api/* /actuator /actuator/* /.*

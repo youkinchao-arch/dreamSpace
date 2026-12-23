@@ -1,6 +1,24 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createAdminApi, AdminApiError } from '../.test-dist/admin-api.js';
+import { formFor, supportsReferenceImage, requestFor } from '../.test-dist/model-configuration.js';
+
+test('model list and editor agree on the configured reference capability after switching', () => {
+  for (const [capabilities, expected] of [['{"referenceImage":true}', true], ['{"referenceImage":false}', false],
+    ['{"referenceImage":"false"}', false], ['{}', false], ['null', false], ['invalid', false]]) {
+    const model = { model_code: 'test', provider_code: 'openai', display_name: 'Test', model_status: 'active',
+      provider_model_id: 'gpt-image-2', capabilities };
+    const endpoint = { credential_configured: true, base_url: 'https://model.example.test', protocol: 'openai_images' };
+    const group = { model, primary: endpoint, backup: endpoint };
+    const form = formFor(group);
+    assert.equal(supportsReferenceImage(model), expected);
+    assert.equal(form.referenceImage, expected);
+    const saved = requestFor(form, group);
+    assert.equal(saved.referenceImage, expected);
+    assert.equal(saved.primary.apiKey, undefined);
+    assert.equal(saved.backup.apiKey, undefined);
+  }
+});
 
 for (const status of [200, 204]) {
   for (const enabled of [true, false]) {

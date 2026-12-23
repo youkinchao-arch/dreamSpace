@@ -1,7 +1,15 @@
 import { t, apiError, errorText } from './i18n.js';
 
+export function referenceUploadHint({ loaded, failed, generation, reference, submitting, busy }) {
+  if (submitting) return 'generation.submitting';
+  if (busy) return 'generation.referenceUploadInProgress';
+  if (!loaded) return failed ? 'generation.referenceLoadFailed' : 'generation.referenceLoading';
+  if (!generation) return 'generation.noModelRoute';
+  return reference ? 'generation.addReference' : 'generation.referenceOff';
+}
+
 // A local preview is never a task key. Only the server-issued key can enter a draft.
-export function createReferenceUpload({ session, canUpload, refresh, accept, notify }) {
+export function createReferenceUpload({ session, canUpload, unavailableHint, refresh, accept, notify }) {
   const status = document.getElementById('referenceUploadStatus');
   const message = document.getElementById('referenceUploadMessage');
   const progress = document.getElementById('referenceUploadProgress');
@@ -24,7 +32,7 @@ export function createReferenceUpload({ session, canUpload, refresh, accept, not
   function upload(selected) {
     const token = session();
     if (!selected || !token || request) return;
-    if (!canUpload()) return notify(() => t('generation.referenceOff'));
+    if (!canUpload()) return notify(() => t(unavailableHint?.() || 'generation.referenceOff'));
     if (!selected.size || !['image/png', 'image/jpeg', 'image/webp'].includes(selected.type)) {
       return notify(() => t('generation.refUploadType'));
     }
