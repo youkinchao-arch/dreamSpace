@@ -8,8 +8,9 @@ import { mountCreditHistory } from './credit-history.js';
 import { accountSection, accountRoute, mountAccountCenter, mountAccountPicker } from './account-center.js';
 import { mountDateRangePicker } from '../../../packages/ui/date-range-picker.js';
 import { IMAGE_RATIOS, IMAGE_RESOLUTIONS, IMAGE_COUNTS, IMAGE_QUALITIES, IMAGE_FORMATS,
-  newGenerationDraft, draftFromTask, normalizedSettings, estimatedPoints } from './generation-parameters.js';
+  newGenerationDraft, newGenerationId, draftFromTask, normalizedSettings, estimatedPoints } from './generation-parameters.js';
 import { mountGenerationPicker } from './generation-picker.js';
+import { pastedImages } from './reference-image.js';
 import { createReferenceUpload, referenceUploadHint } from './reference-upload.js';
 
 const MAX_PROMPT_LENGTH = 8000;
@@ -523,7 +524,7 @@ const demoArtworks = [
       }
       if (state.page === 'detail' && page !== 'detail') {
         // Navigation must not silently turn a failed or pending reference into a text-only draft.
-        if (page === 'generate' && previousDraft && (upload.busy || referenceImportRequest || upload.preview || state.draft.importFailed)) {
+        if (page === 'generate' && previousDraft && (upload.busy || referenceImportRequest || upload.pending || state.draft.importFailed)) {
           showToast(() => t(upload.busy || referenceImportRequest ? 'generation.referenceUploadInProgress' : 'generation.refUploadFailed'));
           return;
         }
@@ -722,7 +723,7 @@ const demoArtworks = [
     function transferToGenerate(withReference) {
       const item = detailArtworks[state.selected];
       if (!item || submitting) return;
-      if (upload.busy || referenceImportRequest || upload.preview) {
+      if (upload.busy || referenceImportRequest || upload.pending) {
         showToast(() => t(upload.busy || referenceImportRequest ? 'generation.referenceUploadInProgress' : 'generation.refUploadFailed'));
         return;
       }
@@ -748,7 +749,7 @@ const demoArtworks = [
     }
 
     function submitDetailGeneration() {
-      if (upload.busy || referenceImportRequest || upload.preview || state.draft.importFailed) return;
+      if (upload.busy || referenceImportRequest || upload.pending || state.draft.importFailed) return;
       persistCurrentSession();
       if (!state.loggedIn) {
         state.pendingIntent = { type: 'transfer', withReference: false };
@@ -824,23 +825,30 @@ const demoArtworks = [
       const item = document.createElement('div'); item.className = 'ref-item';
       const image = document.createElement('img');
       image.className = 'ref-thumb';
-      image.alt = t('generation.addedReference');
+      bindAttr(image, 'alt', () => t('generation.addedReference'));
       const remove = document.createElement('button');
       remove.className = 'ref-remove';
       remove.type = 'button';
       remove.dataset.removeReference = '';
-      remove.setAttribute('aria-label', t('generation.removeReference'));
+      bindAttr(remove, 'aria-label', () => t('generation.removeReference'));
       remove.textContent = '×';
       item.append(image, remove);
       strip.append(item);
       function unavailable() {
+        if (!image.isConnected) return;
+        document.getElementById('referenceReady').classList.add('hidden');
         const warning = document.createElement('span');
         warning.className = 'ref-preview-error';
         warning.textContent = '!';
-        warning.title = t('generation.refPreviewUnavailable');
-        warning.setAttribute('aria-label', warning.title);
+        bindAttr(warning, 'title', () => t('generation.refPreviewUnavailable'));
+        bindAttr(warning, 'aria-label', () => t('generation.refPreviewUnavailable'));
         image.replaceWith(warning);
       }
+      image.onload = () => {
+        if (image.isConnected && !upload.pending && state.draft.reference === reference) {
+          document.getElementById('referenceReady').classList.remove('hidden');
+        }
+      };
       image.onerror = unavailable;
       const cached = referencePreviewUrls.get(reference);
       if (cached || reference.startsWith('blob:')) { image.src = cached || reference; return; }
@@ -870,7 +878,7 @@ const demoArtworks = [
     }
 
     function removeReferenceImage() {
-      if (upload.preview) {
+      if (upload.pending) {
         upload.reset();
       } else {
         const removed = state.draft.reference;
@@ -890,9 +898,10 @@ const demoArtworks = [
     }
 
     function refreshReferences() {
-      const reference = upload.preview || state.draft.reference;
+      const reference = upload.pending ? upload.preview : state.draft.reference;
       renderReferenceStrip(document.getElementById('generateRefStrip'), reference);
-      updateComposerState();
+      document.getElementById('referenceReady').classList.toggle('hidden',
+        upload.pending || !referencePreviewUrls.has(reference));
       renderParameterOptions();
     }
 
@@ -947,7 +956,7 @@ const demoArtworks = [
       draftContextVersion++;
       picker.close();
       referenceImportRequest = null;
-      if (upload.preview) {
+      if (upload.pending) {
         upload.reset();
         refreshReferences();
       }
@@ -1060,7 +1069,7 @@ const demoArtworks = [
     }
 
     function updateSubmitState() {
-      document.getElementById('generateSubmit').disabled = submitting || Boolean(upload.preview || referenceImportRequest || state.draft.importFailed)
+      document.getElementById('generateSubmit').disabled = submitting || Boolean(upload.pending || referenceImportRequest || state.draft.importFailed)
         || (!generationOptionsLoaded && !guestQuickDraft()) || (!state.draft.prompt.trim() && !state.draft.reference);
     }
 
@@ -1080,7 +1089,7 @@ const demoArtworks = [
       const submitLabel = t(state.page === 'detail' ? 'generation.toStudio' : 'generation.submit');
       submit.title = submitLabel;
       submit.setAttribute('aria-label', submitLabel);
-      document.getElementById('referenceImportError').classList.toggle('hidden', !state.draft.importFailed);
+      document.getElementById('referenceImportError').classList.toggle('hidden', !state.draft.importFailed || upload.pending);
       document.getElementById('pricingRetry').classList.toggle('hidden', !pricingFailed);
       const button = document.getElementById('referenceUploadButton');
       const hint = guestQuickDraft() ? 'auth.signIn' : referenceHint();
@@ -1092,17 +1101,8 @@ const demoArtworks = [
       updateSubmitState();
     }
 
-    function autoResizeTextarea() {
-      const textarea = document.getElementById('generatePrompt');
-      textarea.style.height = 'auto';
-      textarea.style.height = `${Math.min(textarea.scrollHeight, 130)}px`;
-    }
-
-    // Reflow the detail draft after rotation: the same prompt may now wrap to more lines.
     window.addEventListener('resize', () => {
-      if (state.page !== 'detail') return;
-      syncDetailPromptToggle();
-      if (previousDraft) autoResizeTextarea();
+      if (state.page === 'detail') syncDetailPromptToggle();
     }, { signal: lifecycle.signal });
 
     function updatePromptLengthHint() {
@@ -1115,15 +1115,6 @@ const demoArtworks = [
       hint.textContent = length > MAX_PROMPT_LENGTH
         ? t('generation.promptTooLong', { p0: MAX_PROMPT_LENGTH })
         : t('generation.promptLength', { p0: length, p1: MAX_PROMPT_LENGTH });
-    }
-
-    function updateComposerState(forceExpanded = false) {
-      const composer = document.getElementById('generateComposer');
-      const textarea = document.getElementById('generatePrompt');
-      const expanded = forceExpanded || document.activeElement === textarea || Boolean(textarea.value.trim())
-        || Boolean(state.draft.reference || upload.preview);
-      composer.classList.toggle('is-expanded', expanded);
-      autoResizeTextarea();
     }
 
     const generationFilterOptions = {
@@ -1459,7 +1450,7 @@ const demoArtworks = [
       return row;
     }
 
-    function createSessionFromPrompt(prompt, sessionId = crypto.randomUUID()) {
+    function createSessionFromPrompt(prompt, sessionId) {
       changeDraftContext();
       document.querySelectorAll('.session-row').forEach(item => item.classList.remove('active'));
       createSessionRow(prompt, sessionId).classList.add('active');
@@ -1716,7 +1707,7 @@ const demoArtworks = [
     }
 
     async function importPublicReference(source) {
-      if (referenceImportRequest) return;
+      if (referenceImportRequest || upload.pending) return;
       const context = draftContextVersion;
       const draft = state.draft;
       delete draft.importFailed;
@@ -1731,7 +1722,7 @@ const demoArtworks = [
         const type = await imageMime(blob);
         if (!current()) return;
         upload.upload(new File([blob], 'inspiration-reference.' + imageExtension(type), { type }));
-        if (!upload.preview && !draft.reference) throw new Error('Image not imported');
+        if (!upload.pending && !draft.reference) throw new Error('Image not imported');
       })();
       referenceImportRequest = pending;
       renderParameterOptions();
@@ -1751,7 +1742,7 @@ const demoArtworks = [
     async function submitGeneration(retryTask = null) {
       if (submitting) return;
       if (upload.busy || referenceImportRequest) { showToast(()=>t('generation.referenceUploadInProgress')); return; }
-      if (upload.preview || state.draft.importFailed) { showToast(() => t('generation.refUploadFailed')); return; }
+      if (upload.pending || state.draft.importFailed) { showToast(() => t('generation.refUploadFailed')); return; }
       if (!historyReady) { showToast(() => t("errors.historyNotReady")); return; }
       const displayedPricingVersion = pricingVersion;
       const pricingToken = state.authToken;
@@ -1782,7 +1773,14 @@ const demoArtworks = [
         return;
       }
       const prompt = enteredPrompt || (t("generation.referencePrompt"));
-      const generationSessionId = retryTask?.sessionId || state.currentSessionId || createSessionFromPrompt(prompt);
+      const existingSession = retryTask?.sessionId || state.currentSessionId;
+      const generationSessionId = existingSession || newGenerationId();
+      const idempotencyKey = newGenerationId();
+      if (!generationSessionId || !idempotencyKey) {
+        showToast(() => t('generation.browserUnavailable'));
+        return;
+      }
+      if (!existingSession) createSessionFromPrompt(prompt, generationSessionId);
       if (state.currentSessionId !== generationSessionId) loadSession(generationSessionId);
       const taskCount = draft.count;
       const generationRatio = draft.ratio;
@@ -1816,7 +1814,7 @@ const demoArtworks = [
           headers: {
             Authorization: `Bearer ${token}`,
             'Content-Type': 'application/json',
-            'Idempotency-Key': crypto.randomUUID()
+            'Idempotency-Key': idempotencyKey
           },
           body: JSON.stringify({
             prompt,
@@ -1942,12 +1940,21 @@ const demoArtworks = [
     document.getElementById('useReference').addEventListener('click', () => transferToGenerate(true));
     document.getElementById('copyPrompt').addEventListener('click', () => { navigator.clipboard?.writeText(detailArtworks[state.selected].prompt); showToast(() => t("generation.promptCopied")); });
     document.getElementById('downloadArtwork').addEventListener('click', () => state.loggedIn ? downloadCurrentArtwork() : (state.pendingIntent = { type: 'download' }, route('login', { skipAuth: true })));
-    document.getElementById('generatePrompt').addEventListener('input', event => { state.draft.prompt = event.target.value; updateSubmitState(); updatePromptLengthHint(); updateComposerState(true); });
-    document.getElementById('generatePrompt').addEventListener('focus', () => updateComposerState(true));
-    document.getElementById('generatePrompt').addEventListener('blur', () => setTimeout(() => updateComposerState(), 80));
+    const promptField = document.getElementById('generatePrompt');
+    promptField.addEventListener('input', () => {
+      state.draft.prompt = promptField.value;
+      updateSubmitState();
+      updatePromptLengthHint();
+    });
+    promptField.addEventListener('paste', event => {
+      const images = pastedImages(event.clipboardData);
+      if (!images.length) return; // Preserve native text editing, selection and undo.
+      event.preventDefault();
+      if (images.length > 1) return showToast(() => t('generation.refOneAtATime'));
+      if (canSelectReference()) void upload.upload(images[0]);
+    });
     document.getElementById('generateComposer').addEventListener('click', event => {
-      if (event.target.closest('[data-remove-reference]')) { removeReferenceImage(); return; }
-      if (!event.target.closest('button')) updateComposerState(true);
+      if (event.target.closest('[data-remove-reference]')) removeReferenceImage();
     });
     document.getElementById('generateSubmit').addEventListener('click', () =>
       state.page === 'detail' ? submitDetailGeneration() : submitGeneration());
@@ -1960,22 +1967,24 @@ const demoArtworks = [
       document.getElementById('generatePrompt').focus();
     });
     document.getElementById('pricingRetry').addEventListener('click', () => loadGenerationOptions());
-    document.getElementById('referenceUploadButton').addEventListener('click', event => {
+    function canSelectReference() {
       if (guestQuickDraft()) {
         state.pendingIntent = { type: 'transfer', withReference: false };
         route('login', { skipAuth: true });
-        return;
+        return false;
       }
-      if (event.currentTarget.getAttribute('aria-disabled') === 'true') {
-        showToast(event.currentTarget.title);
-        return;
-      }
-      document.getElementById('referenceFileInput').click();
+      const hint = referenceHint();
+      if (hint === 'generation.addReference') return true;
+      showToast(() => t(hint));
+      return false;
+    }
+    document.getElementById('referenceUploadButton').addEventListener('click', () => {
+      if (canSelectReference()) document.getElementById('referenceFileInput').click();
     });
     document.getElementById('referenceFileInput').addEventListener('change', event => {
       const file = event.target.files?.[0];
       event.target.value = '';
-      if (file) upload.upload(file);
+      if (file && canSelectReference()) void upload.upload(file);
     });
     document.getElementById('newSession').addEventListener('click', () => {
       persistCurrentSession();
@@ -2482,7 +2491,6 @@ const demoArtworks = [
         state.draft = draftFromTask(task);
         applyDraft();
         document.getElementById('generatePrompt').focus();
-        updateComposerState(true);
         return;
       }
       if (button.dataset.taskAction === 'retry') {
@@ -2631,13 +2639,12 @@ const demoArtworks = [
       }
     }, { signal: lifecycle.signal });
     onLocaleChange(() => {
-      personalHome.syncNavigation(); updateQuota(); updateGenerationFilterLabels(); renderParameterOptions();
+      personalHome.syncNavigation(); updateQuota(); updateGenerationFilterLabels(); updatePromptLengthHint(); renderParameterOptions();
       renderMasonry(); renderSearchHistory(); addDateHeadings(document.getElementById('timeline'));
       bindText(document.getElementById('costLabel'), () => guestQuickDraft() ? t('generation.signInToEstimate') : estimatedCostLabel());
       for(const node of document.querySelectorAll('#timeline [data-task-id]')) { const task=serverTasks.get(node.dataset.taskId); if(task)updateTaskStatus(task,node); }
       if(window.lucide)lucide.createIcons();
     }, lifecycle.signal);
-    updateComposerState();
     if (window.lucide) lucide.createIcons({ attrs: { width: 18, height: 18, 'stroke-width': 1.8 } });
 
   return () => {

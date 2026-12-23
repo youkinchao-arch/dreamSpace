@@ -288,10 +288,17 @@
     }
     .prompt-row { display: flex; align-items: flex-start; gap: 10px; }
     .upload-btn { flex: 0 0 42px; height: 58px; border: 1px dashed var(--border); border-radius: 6px; background: var(--bg); cursor: pointer; display: grid; place-items: center; color: var(--muted); }
-    .composer textarea { flex: 1; min-width: 0; min-height: 58px; max-height: 130px; resize: none; border: 0; outline: 0; line-height: 1.6; color: var(--text); background: transparent; overflow-y: auto; scrollbar-width: none; }
+    .composer textarea {
+      flex: 1; min-width: 0; height: var(--prompt-height); padding: 2px 0;
+      resize: none; border: 0; line-height: 1.6; color: var(--text); background: transparent;
+      overflow-y: auto; overflow-wrap: anywhere; scrollbar-width: none;
+    }
     .composer textarea::-webkit-scrollbar { display: none; }
-    .prompt-length-hint { display: none; margin: 4px 2px 0 52px; color: var(--muted); font-size: 11px; line-height: 1.4; }
-    .prompt-length-hint.visible { display: block; }
+    .prompt-meta { display: flex; align-items: center; gap: 6px; min-height: 16px; margin-top: 4px; font-size: 11px; line-height: 16px; }
+    .reference-ready { display: inline-flex; align-items: center; gap: 4px; color: var(--account-accent); }
+    .reference-ready svg { width: 14px; height: 14px; }
+    .prompt-length-hint { margin-left: auto; color: var(--account-subtle); font-variant-numeric: tabular-nums; visibility: hidden; }
+    .prompt-length-hint.visible { visibility: visible; }
     .prompt-length-hint.over-limit { color: var(--danger, #c0392b); font-weight: 500; }
     .composer-footer { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
     .field-btn { border-color: var(--border); background: var(--surface); padding: 0 10px; }
@@ -428,7 +435,6 @@
     .generation-main.is-empty .timeline { grid-row: 1; display: flex; align-items: safe flex-end; margin-top: var(--studio-header); padding: 0 0 24px; }
     .generation-main.is-empty > .composer { grid-row: 2; width: min(820px, calc(100% - 48px)); }
     .generation-main.is-empty > .composer .composer-footer { display: flex; }
-    .generation-main.is-empty > .composer textarea { height: auto; min-height: 70px; padding-top: 7px; }
     .generation-main > .composer {
       z-index: 20;
       width: min(680px, calc(100% - 48px));
@@ -438,16 +444,6 @@
       position: absolute;
       inset: auto 0 var(--composer-inset);
     }
-    .generation-main > .composer.is-expanded { min-height: 176px; }
-    .generation-main > .composer textarea { min-height: 42px; }
-    .generation-main > .composer.is-expanded textarea { min-height: 96px; }
-    .generation-main > .composer:not(.is-expanded) {
-      min-height: 72px;
-      padding: 10px 12px;
-    }
-    .generation-main > .composer:not(.is-expanded) .prompt-row { align-items: center; }
-    .generation-main > .composer:not(.is-expanded) .upload-btn { width: 40px; height: 40px; flex-basis: 40px; }
-    .generation-main > .composer:not(.is-expanded) textarea { height: 40px; min-height: 40px; padding: 9px 0; overflow: hidden; }
     .composer-shell { position: relative; }
     .date-heading { display: none; }
     .task { width: min(1120px, 100%); margin: 0 auto 20px; }
@@ -684,9 +680,7 @@
       .starter-prompts { grid-template-columns: 1fr; }
       .starter-prompt:nth-child(n+2) { display: none; }
       .composer.detail-composer { left: 12px; right: 12px; bottom: 76px; transform: none; width: auto; }
-      .generation-main > .composer,
-      .generation-main > .composer.is-expanded { width: calc(100% - 24px); min-height: 88px; }
-      .generation-main > .composer.is-expanded { min-height: 148px; }
+      .generation-main > .composer { width: calc(100% - 24px); }
       .detail-layout.has-detail-composer .detail-panel { padding-bottom: calc(var(--quick-height, 244px) + 90px); }
       .detail-layout.has-detail-composer .detail-stage { padding-bottom: 76px; }
       .detail-layout.has-detail-composer .pager { top: auto; }
@@ -740,8 +734,9 @@ body.theme-dark .date-range-picker-host { --date-picker-error:#fca5a5; }
 .payment-qr-frame canvas { display:block; width:min(220px,100%); height:auto; image-rendering:pixelated; }
 .payment-qr-presentation .payment-order-id { max-width:100%; overflow-wrap:anywhere; }
 
-/* Composer only: the prompt keeps its existing sizing, placeholder and expansion behaviour. */
+/* The viewport sets the writing area. Focus, typing and the character count leave it in place. */
 #generateComposer {
+  --prompt-height: 96px;
   container: composer / inline-size;
   border-radius: 16px;
   box-shadow: 0 4px 18px rgba(25, 35, 45, .055), 0 1px 3px rgba(25, 35, 45, .035);
@@ -762,18 +757,21 @@ body.theme-dark .date-range-picker-host { --date-picker-error:#fca5a5; }
 }
 #generateComposer .upload-btn[aria-disabled="true"] { color: var(--muted); cursor: not-allowed; }
 #generateComposer .ref-strip { margin: 0 3px 0 0; flex: none; }
-#generateComposer:has(.ref-item) .prompt-length-hint { margin-left: 119px; }
 #generateComposer:has(.ref-item) .upload-btn { margin-top: 8px; }
 #generateComposer .ref-item, #generateComposer .ref-thumb { width: 56px; height: 56px; border-radius: 10px; }
 #generateComposer .ref-item { background: var(--surface-strong); }
 #generateComposer .ref-remove { width: 22px; height: 22px; font: 16px/1 system-ui; }
 .ref-preview-error { display: grid; place-items: center; height: 100%; font-size: 13px; color: var(--danger); }
 .reference-upload-status { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; color: var(--muted); font-size: 12px; }
-.reference-upload-status progress { width: min(120px, 30vw); height: 5px; accent-color: var(--primary); }
+.reference-upload-status.failed { color: #b33737; }
+.theme-dark .reference-upload-status.failed { color: #ff9d9d; }
+.reference-upload-status.failed .action-btn { color: var(--text); }
+.reference-upload-status > span { min-width: 0; flex: 1 1 160px; overflow-wrap: anywhere; }
+.reference-upload-status progress { width: min(120px, 23vw); height: 5px; accent-color: var(--primary); }
 .reference-upload-status .action-btn { min-height: 30px; padding: 0 9px; font-size: 12px; }
 #generateComposer .composer-footer {
   display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
-  margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border);
+  margin-top: 8px; padding-top: 12px; border-top: 1px solid var(--border);
 }
 .parameter-bar, .composer-actions { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .composer-actions { margin-left: auto; gap: 12px; }
@@ -849,13 +847,16 @@ body.theme-dark .date-range-picker-host { --date-picker-error:#fca5a5; }
 }
 @container composer (max-width: 332px) {
   .generation-type svg { display: none; }
+  .reference-upload-status > span { flex-basis: 120px; }
+  .reference-upload-status.failed > span { flex-basis: 100%; }
 }
 @container composer (max-width: 304px) {
   .parameter-trigger span { display: none; }
-  #generateComposer:lang(en):not(.is-expanded) textarea { min-height: 58px; padding-block: 4px; }
 }
 @media (max-width: 767px) {
-  #generateComposer { margin-inline: auto; padding: 12px; }
+  #generateComposer { --prompt-height: 76px; margin-inline: auto; padding: 12px; }
+  #generateComposer textarea { font-size: 16px; line-height: 1.5; }
+  .reference-upload-status .action-btn { min-height: 36px; }
   .parameter-choices button { min-height: 42px; }
 }
 @media (min-width: 768px) and (max-width: 920px) {
@@ -876,7 +877,25 @@ body.theme-dark .date-range-picker-host { --date-picker-error:#fca5a5; }
 @media (max-height: 600px) {
   .generation-main.is-empty .empty-session-copy { display: none; }
   .generation-main.is-empty .starter-prompts { margin-top: 8px; }
-  #generateComposer.is-expanded textarea { min-height: 60px; max-height: 84px; }
+  #generateComposer { --prompt-height: 76px; }
+}
+/* On short phones an upload notice may need another row. Let the page scroll
+   without cropping the starter card or pushing an action behind the bottom nav. */
+@media (max-width: 767px) and (max-height: 690px) {
+  .generation-main.is-empty {
+    display: flex; flex-direction: column; height: auto;
+    min-height: calc(100dvh - var(--bottom-nav)); padding-bottom: var(--composer-inset);
+  }
+  .generation-main.is-empty .timeline { flex: 1 0 auto; overflow: visible; padding-block: 8px 12px; }
+  .generation-main.is-empty > .composer { flex: none; }
+}
+@media (max-width: 360px) and (max-height: 600px) {
+  .generation-main.is-empty .empty-session h1 { font-size: 18px; }
+  .generation-main.is-empty .starter-prompt { min-height: 54px; padding: 6px; }
+  .generation-main.is-empty .starter-prompt img { width: 40px; height: 40px; flex-basis: 40px; }
+}
+@media (max-height: 520px) {
+  #generateComposer { --prompt-height: 52px; }
 }
 @media (max-height: 450px) {
   .generation-main.is-empty {
@@ -887,8 +906,8 @@ body.theme-dark .date-range-picker-host { --date-picker-error:#fca5a5; }
   .generation-main.is-empty .empty-session h1 { font-size: 20px; }
   .generation-main.is-empty .starter-prompt { min-height: 54px; padding: 6px; }
   .generation-main.is-empty .starter-prompt img { width: 40px; height: 40px; flex-basis: 40px; }
-  .generation-main:not(.is-empty) #generateComposer { min-height: 0; padding-block: 8px; }
-  .generation-main:not(.is-empty) #generateComposer .composer-footer { padding-top: 4px; margin-top: 4px; gap: 6px; }
+  .generation-main #generateComposer { min-height: 0; padding-block: 8px; }
+  .generation-main #generateComposer .composer-footer { padding-top: 4px; margin-top: 4px; gap: 6px; }
   @container composer (min-width: 400px) and (max-width: 555px) {
     .generation-main:not(.is-empty) .parameter-bar { display: flex; justify-content: space-between; gap: 3px; }
     .generation-main:not(.is-empty) .parameter-trigger { flex: 1 0 auto; min-height: 34px; }
@@ -901,20 +920,27 @@ body.theme-dark .date-range-picker-host { --date-picker-error:#fca5a5; }
   }
 }
 @media (max-height: 360px) and (max-width: 767px) {
-  .generation-main:not(.is-empty) #generateComposer.is-expanded textarea { min-height: 44px; max-height: 44px; }
   .generation-main:not(.is-empty) .task { margin-bottom: 12px; }
+}
+/* Leave both the upload and submit controls in reach above a phone keyboard. */
+@media (max-height: 310px) and (max-width: 567px) {
+  .generation-main { --composer-inset: max(6px, env(safe-area-inset-bottom)); }
+  .generation-main #generateComposer { padding-block: 6px; }
+  .generation-main #generateComposer .composer-footer { padding-top: 3px; margin-top: 3px; gap: 4px; }
+  #generateComposer .parameter-trigger { min-height: 30px; height: 30px; }
+  #generateComposer .parameter-bar { gap: 4px; }
+  #generateComposer .prompt-meta { margin-top: 2px; }
+  #generateComposer .ref-item, #generateComposer .ref-thumb { width: 44px; height: 44px; }
+  #generateComposer:has(.ref-item) .upload-btn { margin-top: 2px; }
 }
 
 /* The detail card shares the studio controls, not the studio's bottom navigation. */
-#generateComposer.detail-composer { max-height: calc(100dvh - 48px); }
+#generateComposer.detail-composer { max-height: calc(100dvh - 48px); overflow-y: auto; }
 #generateComposer.detail-composer .composer-footer { margin-top: 10px; padding-top: 10px; }
-#generateComposer.detail-composer textarea { max-height: min(112px, 16dvh); }
-#generateComposer.detail-composer .prompt-length-hint { margin-top: 4px; }
 @container composer (max-width: 380px) {
   #generateComposer.detail-composer .prompt-row { gap: 7px; }
   #generateComposer.detail-composer .ref-item, #generateComposer.detail-composer .ref-thumb { width: 44px; height: 44px; }
   #generateComposer.detail-composer:has(.ref-item) .upload-btn { margin-top: 2px; }
-  #generateComposer.detail-composer:has(.ref-item) .prompt-length-hint { margin-left: 101px; }
 }
 @media (max-width: 340px) {
   .detail-actions .action-btn { padding-inline: 5px; gap: 4px; }
@@ -925,10 +951,9 @@ body.theme-dark .date-range-picker-host { --date-picker-error:#fca5a5; }
 #referenceImportError { color: var(--danger); }
 @media (max-height: 520px) {
   #generateComposer.detail-composer { padding: 9px; bottom: 12px; }
-  #generateComposer.detail-composer textarea { min-height: 40px; max-height: 48px; }
   #generateComposer.detail-composer .composer-footer { padding-top: 5px; margin-top: 5px; }
   #generateComposer.detail-composer .parameter-trigger { min-height: 30px; height: 30px; }
-  #generateComposer.detail-composer .prompt-length-hint:not(.over-limit) { display: none; }
+  #generateComposer.detail-composer .prompt-meta:has(.reference-ready.hidden):not(:has(.over-limit)) { display: none; }
 }
 @media (max-width: 767px) {
   #generateComposer.detail-composer { bottom: 76px; max-height: calc(100dvh - 88px); }

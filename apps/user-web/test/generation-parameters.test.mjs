@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { newGenerationDraft, draftFromTask, normalizedSettings, requestedSize, priceTier, estimatedPoints, isTransparentCombinationAllowed } from '../src/generation-parameters.js';
+import { newGenerationDraft, newGenerationId, draftFromTask, normalizedSettings, requestedSize, priceTier, estimatedPoints, isTransparentCombinationAllowed } from '../src/generation-parameters.js';
+
+test('generation IDs use the native UUID when present and remain v4 on LAN HTTP', () => {
+  assert.equal(newGenerationId({randomUUID: () => 'native'}), 'native');
+  assert.equal(newGenerationId({getRandomValues: bytes => bytes.fill(255)}), 'ffffffff-ffff-4fff-bfff-ffffffffffff');
+  assert.equal(newGenerationId({getRandomValues: bytes => bytes.fill(0)}), '00000000-0000-4000-8000-000000000000');
+  assert.equal(newGenerationId({}), null);
+});
 
 test('new drafts reset all five fields, with no reference or inherited prompt', () => {
   const first = newGenerationDraft();

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createReferenceUpload, referenceUploadHint } from '../src/reference-upload.js';
-import { setLocale } from '../src/i18n.js';
+import { UiError, setLocale, t as translate } from '../src/i18n.js';
 await setLocale('zh-CN');
 
 test('the reference button distinguishes loading, retry, text-only, no route and ready', () => {
@@ -17,13 +17,13 @@ test('the reference button distinguishes loading, retry, text-only, no route and
   ]) assert.equal(referenceUploadHint(state), 'generation.' + key);
 });
 
-function fixture(test, enabled = true) {
+function fixture(test, enabled = true, prepare = async file => file) {
   const nodes = new Map(), accepted = [], requests = [], messages = [];
   const saved = { document: globalThis.document, XMLHttpRequest: globalThis.XMLHttpRequest };
   globalThis.document = {getElementById(id) {
     if (!nodes.has(id)) nodes.set(id, { classList: new Set() });
     const node = nodes.get(id);
-    node.classList.remove = node.classList.delete.bind(node.classList);
+    node.classList.remove = (...names) => names.forEach(name => node.classList.delete(name));
     return node;
   }};
   globalThis.XMLHttpRequest = class {
@@ -35,7 +35,7 @@ function fixture(test, enabled = true) {
     respond(code, result) { this.status = code; this.responseText = JSON.stringify(result); this.onload(); }
   };
   const flow = createReferenceUpload({
-    session: () => 'fixture', canUpload: () => enabled, notify: text => messages.push(text()),
+    prepare, session: () => 'fixture', canUpload: () => enabled, notify: text => messages.push(text()),
     refresh() {}, accept: (key, url) => accepted.push({key,url}),
   });
   test.after(() => {
@@ -63,9 +63,9 @@ test('invalid files do not replace the draft or create an upload', t => {
   assert.equal(f.flow.preview, null);
   assert.equal(f.requests.length, 0);
 });
-test('preview survives failure and retry, but only a valid server key becomes a reference', t => {
+test('preview survives failure and retry, but only a valid server key becomes a reference', async t => {
   const {flow, requests, nodes, accepted} = fixture(t);
-  flow.upload(file);
+  await flow.upload(file);
   const preview = flow.preview;
   assert.match(preview,/^blob:/);
   assert.equal(flow.busy,true);
@@ -87,15 +87,15 @@ test('preview survives failure and retry, but only a valid server key becomes a 
   assert.equal(flow.preview,null);
   assert.equal(nodes.get('referenceUploadStatus').classList.has('hidden'),true);
 });
-test('cancel or change of draft clears pending preview, ignores a late result, allows the same file again', t => {
+test('cancel or change of draft clears pending preview, ignores a late result, allows the same file again', async t => {
   const {flow, requests, nodes, accepted} = fixture(t);
-  flow.upload(file);
+  await flow.upload(file);
   const previous = flow.preview;
   nodes.get('referenceUploadCancel').onclick();
   assert.equal(requests[0].aborted,true);
   assert.equal(flow.preview,null);
   assert.equal(flow.busy,false);
-  flow.upload(file);
+  await flow.upload(file);
   assert.notEqual(flow.preview,previous);
   requests[0].respond(201,response);
   assert.deepEqual(accepted,[]);
@@ -104,4 +104,92 @@ test('cancel or change of draft clears pending preview, ignores a late result, a
   flow.reset();
   assert.equal(flow.preview,null);
   assert.equal(nodes.get('referenceUploadStatus').classList.has('hidden'),true);
+});
+
+test('preparation locks the draft and a late conversion cannot replace the next selection', async t => {
+  const resolvers = [];
+  const {flow, requests, nodes} = fixture(t, true, () => new Promise(resolve => resolvers.push(resolve)));
+  const first = flow.upload(file);
+  assert.equal(flow.pending, true);
+  assert.equal(flow.busy, true);
+  assert.equal(flow.preview, null);
+  assert.equal(nodes.get('referenceUploadMessage').textContent, translate('generation.refPreparing'));
+  await flow.upload(file);
+  assert.equal(resolvers.length, 1);
+  flow.reset();
+  const second = flow.upload(file);
+  resolvers[0](file);
+  await first;
+  assert.equal(requests.length, 0);
+  const resized = new File(['resized'], 'reference.jpg', {type: 'image/jpeg'});
+  resolvers[1](resized);
+  await second;
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].body.get('file').name, 'reference.jpg');
+  requests[0].onerror();
+  await nodes.get('referenceUploadRetry').onclick();
+  assert.equal(resolvers.length, 2);
+  assert.equal(await requests[1].body.get('file').text(), 'resized');
+});
+
+test('100% sent is still processing and never accepted before a valid key', async t => {
+  const {flow, requests, nodes, accepted} = fixture(t);
+  await flow.upload(file);
+  const xhr = requests[0];
+  const message = nodes.get('referenceUploadMessage');
+  xhr.upload.onprogress({lengthComputable:true,loaded:999,total:1000});
+  assert.equal(message.textContent, translate('generation.refUploadProgress', {p0:99}));
+  xhr.upload.onprogress({lengthComputable:true,loaded:1000,total:1000});
+  assert.equal(message.textContent, translate('generation.refProcessing'));
+  xhr.upload.onload();
+  assert.ok(nodes.get('referenceUploadProgress').classList.has('hidden'));
+  assert.ok(flow.busy && flow.pending);
+  assert.deepEqual(accepted, []);
+  xhr.respond(201, {referenceObjectKey:'reference/'+'-'.repeat(36)});
+  assert.equal(flow.busy, false);
+  assert.ok(flow.pending);
+  assert.deepEqual(accepted, []);
+  await nodes.get('referenceUploadRetry').onclick();
+  requests[1].respond(201, {referenceObjectKey: [response.referenceObjectKey]});
+  assert.equal(flow.pending, true);
+  assert.deepEqual(accepted, []);
+  await nodes.get('referenceUploadRetry').onclick();
+  requests[2].respond(201, response);
+  assert.equal(flow.pending, false);
+  assert.equal(accepted.length, 1);
+});
+
+test('incompatible photo offers a new selection and a cancel instead of a futile retry', async t => {
+  const {flow, requests, nodes} = fixture(t, true, async () => {throw new UiError('generation.refHeicUnavailable');});
+  await flow.upload(file);
+  assert.equal(requests.length, 0);
+  assert.equal(nodes.get('referenceUploadMessage').textContent, translate('generation.refHeicUnavailable'));
+  assert.ok(nodes.get('referenceUploadRetry').classList.has('hidden'));
+  assert.ok(!nodes.get('referenceUploadChoose').classList.has('hidden'));
+  assert.equal(flow.pending, true);
+  nodes.get('referenceUploadCancel').onclick();
+  assert.equal(flow.pending, false);
+});
+
+test('network, validation, session and gateway errors are localized and only transient errors can retry', async t => {
+  const {flow, requests, nodes} = fixture(t);
+  for (const [code,key,action] of [
+    [400,'errors.referenceDimensions','choose'], [401,'errors.sessionExpired'], [403,'generation.refUploadDenied'],
+    [413,'generation.refTransferTooLarge','choose'], [415,'errors.referenceUnreadable','choose'],
+    [429,'errors.rateLimited','retry'], [503,'generation.refSaveFailed','retry'],
+    [504,'generation.refUploadTimeout','retry'], [200,'generation.refSaveFailed','retry'],
+    ['network','generation.refNetworkFailed','retry'], ['timeout','generation.refUploadTimeout','retry']
+  ]) {
+    await flow.upload(file);
+    const xhr = requests.at(-1);
+    if (code === 400) xhr.respond(code, {messageKey:key, code:'INVALID_REQUEST', message:'private'});
+    else if (code === 'network') xhr.onerror();
+    else if (code === 'timeout') xhr.ontimeout();
+    else { xhr.status = code; xhr.responseText = '<html>gateway diagnostics</html>'; xhr.onload(); }
+    assert.equal(nodes.get('referenceUploadMessage').textContent, translate(key));
+    assert.equal(nodes.get('referenceUploadRetry').classList.has('hidden'), action !== 'retry');
+    assert.equal(nodes.get('referenceUploadChoose').classList.has('hidden'), action !== 'choose');
+    assert.equal(flow.busy, false);
+    assert.equal(flow.pending, true);
+  }
 });
