@@ -16,6 +16,7 @@ import './personal-home.css';
 import './public-author.css';
 import './account-center.css';
 import './workspace.css';
+import './mobile-workspace.css';
 // The existing templates and dynamically inserted controls use the same browser API.
 const icons = {
   ArrowLeft, ArrowUpRight, BadgeCheck, Bell, Bookmark, CalendarDays, Camera, ChevronDown,

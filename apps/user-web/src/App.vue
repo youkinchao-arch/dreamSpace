@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import AccountCenter from './AccountCenter.vue';
 import WorkspaceToolbar from './WorkspaceToolbar.vue';
-import { provideWorkspace } from './workspace';
+import { provideWorkspace, ToolIcon } from './workspace';
+import { ChevronDown, SquarePen } from 'lucide';
 import { useI18n } from 'vue-i18n';
 import { onMounted, onUnmounted } from 'vue';
 import { mountUserInterface } from './user-interface.js';
@@ -46,9 +47,9 @@ onUnmounted(() => { dispose?.(); });
     <main class="page" id="inspirationPage">
       <header class="toolbar">
         <div class="search-wrap">
-          <span class="hidden">{{ t('explore.searchLabel') }}</span>
           <i data-lucide="search" aria-hidden="true"></i>
-          <input class="search-input" id="inspirationSearch" :placeholder="t('explore.searchPlaceholder')">
+          <input class="search-input" id="inspirationSearch" enterkeyhint="search" :aria-label="t('explore.searchLabel')" :placeholder="t('explore.searchPlaceholder')">
+          <span class="search-hint" aria-hidden="true"><span>{{ t('explore.searchPlaceholder') }}</span></span>
           <button class="icon-btn search-clear hidden" id="searchClear" type="button" :aria-label="t('explore.clearSearch')"><i data-lucide="x" aria-hidden="true"></i></button>
           <section class="search-history-panel hidden" id="searchHistoryPanel" :aria-label="t('explore.searchHistory')">
             <div class="search-history-header"><strong id="searchHistoryTitle">{{ t('explore.searchHistory') }}</strong><button class="action-btn search-history-clear" id="searchHistoryClear" type="button"><i data-lucide="trash-2" aria-hidden="true"></i><span id="searchHistoryClearLabel">{{ t('common.clear') }}</span></button></div>
@@ -139,14 +140,28 @@ onUnmounted(() => { dispose?.(); });
       <section class="generation-main">
         <header class="generation-top">
           <div class="generation-filters">
-            <div class="generation-search-control" id="generationSearchControl"><div class="generation-search-panel hidden" id="generationSearchPanel"><i data-lucide="search" aria-hidden="true"></i><input id="generationSearchInput" type="search" :aria-label="t('generation.searchConversation')" :placeholder="t('generation.searchConversation')" autocomplete="off"><button class="icon-btn generation-search-clear" id="generationSearchClear" type="button" :aria-label="t('explore.clearSearch')"><i data-lucide="x" aria-hidden="true"></i></button></div><button class="field-btn" id="generationSearch" type="button" :aria-label="t('common.search')"><i data-lucide="search" aria-hidden="true"></i><span>{{ t('common.search') }}</span></button></div>
-            <div id="generationTimeFilter" class="generation-time-filter" :aria-label="t('common.time')"></div>
-            <!-- 模型由后台自动路由，用户端不提供模型筛选。 -->
-            <button class="field-btn generation-filter" type="button" aria-haspopup="menu" aria-expanded="false" data-filter-name="操作类型"><span class="filter-label">{{ t('generation.status') }}</span><i data-lucide="chevron-down" aria-hidden="true"></i></button>
+            <div class="generation-search-control" id="generationSearchControl">
+              <div class="generation-search-panel" id="generationSearchPanel">
+                <i data-lucide="search" aria-hidden="true"></i>
+                <input id="generationSearchInput" type="search" :aria-label="t('generation.searchConversation')" :placeholder="t('generation.searchConversation')" autocomplete="off">
+                <span class="search-hint" aria-hidden="true"><span>{{ t('generation.searchConversation') }}</span></span>
+                <button class="icon-btn generation-search-clear" id="generationSearchClear" type="button" :aria-label="t('explore.clearSearch')"><i data-lucide="x" aria-hidden="true"></i></button>
+              </div>
+              <button class="field-btn" id="generationSearch" type="button" :aria-label="t('common.search')"><i data-lucide="search" aria-hidden="true"></i><span>{{ t('common.search') }}</span></button>
+            </div>
+            <div class="generation-refine">
+              <div id="generationTimeFilter" class="generation-time-filter" :aria-label="t('common.time')"></div>
+              <!-- 模型由后台自动路由，用户端不提供模型筛选。 -->
+              <button class="field-btn generation-filter" type="button" aria-haspopup="menu" aria-expanded="false" data-filter-name="操作类型"><span class="filter-label">{{ t('generation.status') }}</span><i data-lucide="chevron-down" aria-hidden="true"></i></button>
+            </div>
           </div>
           <WorkspaceToolbar />
         </header>
         <div class="timeline" id="timeline"></div>
+        <button class="composer-open" id="composerOpen" type="button" aria-controls="generateComposer"
+                aria-expanded="false" :aria-label="t('generation.openComposer')" :title="t('generation.openComposer')">
+          <ToolIcon :icon="SquarePen" />
+        </button>
         <section class="composer composer-shell" id="generateComposer" :aria-label="t('generation.generator')">
           <p id="draftPrivacyHint" class="draft-privacy-hint hidden" role="status"></p>
           <input id="referenceFileInput" hidden type="file" accept="image/png,image/jpeg,image/webp,image/heic,image/heif,.png,.jpg,.jpeg,.webp,.heic,.heif">
@@ -176,6 +191,10 @@ onUnmounted(() => { dispose?.(); });
           <div class="composer-footer">
             <div class="parameter-bar" id="parameterBar" role="group" :aria-label="t('generation.parameters')"></div>
             <div class="composer-actions">
+              <button class="composer-collapse" id="composerCollapse" type="button" aria-controls="generateComposer"
+                      :aria-label="t('generation.collapseComposer')" :title="t('generation.collapseComposer')">
+                <ToolIcon :icon="ChevronDown" /><span>{{ t('generation.collapse') }}</span>
+              </button>
               <span class="cost-label" id="costLabel" aria-live="polite" v-once>{{ t('generation.pricingLoading') }}</span>
               <button id="pricingRetry" class="hidden" type="button">{{ t('common.retry') }}</button>
               <button class="submit-btn" id="generateSubmit" type="button" v-once :aria-label="t('generation.submit')" disabled>

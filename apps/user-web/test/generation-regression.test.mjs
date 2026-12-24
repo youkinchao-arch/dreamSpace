@@ -330,17 +330,19 @@ test('in-progress preview layout follows completed result sizes for every suppor
   }
 });
 
-function submissionFixture({switchSession=false,fail=false,status,upload={},referenceImageAvailable=true,newGenerationId=()=>'new-idempotency-key'}={}) {
+function submissionFixture({switchSession=false,fail=false,status,upload={},referenceImageAvailable=true,newGenerationId=()=>'new-idempotency-key',onRequest}={}) {
   const makeArticle=()=>fakeElement({tagName:'article',className:'task'});
   let article;
   const timeline=fakeElement({tagName:'div'});
   timeline.appendChild = value => { article=value; timeline.append(value); };
   const background=fakeElement({tagName:'div'});
-  const state={authToken:'isolated-token',currentSessionId:'original-session',draft:{prompt:'different draft',model:'auto'},creditsRemaining:100};
+  const state={page:'generate',authToken:'isolated-token',currentSessionId:'original-session',draft:{prompt:'different draft',model:'auto'},creditsRemaining:100};
+  const editor={accepted:0};
   const requests=[];
   const sessions=new Map([['original-session',''],['other-session','']]);
   const taskPromptMeta=handler('function taskPromptMeta(', 'function cssAspectRatio(', {workSettings});
   const context={state,generationAvailable:true,referenceImageAvailable,upload,referenceImportRequest:null,
+    workspace:{onAccepted:()=>()=>{ editor.accepted++; }},
     choices:{ratio:IMAGE_RATIOS, resolution:IMAGE_RESOLUTIONS, count:IMAGE_COUNTS, quality:IMAGE_QUALITIES, outputFormat:IMAGE_FORMATS},
     draftContextVersion:0,renderParameterOptions(){},draftFromTask,estimatedPoints,taskPromptMeta,
     accountSection: () => null, pricingVersion:"test-pricing",pointsByResolution:{"2K":10,"4K":20},loadGenerationOptions:async()=>true,historyReady:true,submitting:false,sessionTimelines:sessions,newGenerationId,Date,
@@ -350,11 +352,26 @@ function submissionFixture({switchSession=false,fail=false,status,upload={},refe
     updateTaskStatus(task,target){target.dataset.taskId=task.id;},updateTaskPromptLayout(){},pollGenerationTask:async()=>{},
     fetch:async(url,options)=>{
       requests.push({url,...JSON.parse(options.body)});
+      onRequest?.(state);
       if(switchSession) state.currentSessionId='other-session';
       return {ok:!fail,status,json:async()=> fail?{message:'isolated rejection'}:{id:'new-task',createdAt:new Date().toISOString(),reservedPoints:4}};
     }};
-  return {run:handler('async function submitGeneration(', "document.querySelectorAll('[data-route]')",context),requests,state,getArticle:()=>article};
+  return {run:handler('async function submitGeneration(', "document.querySelectorAll('[data-route]')",context),requests,state,editor,getArticle:()=>article};
 }
+test('only an accepted submission of the current, unchanged draft can fold the phone editor', async () => {
+  for (const config of [
+    { accepted: 1 }, { fail: true, status: 409 }, { fail: true, status: 504 }, { switchSession: true },
+    { onRequest: state => { state.page = 'profile'; } },
+    { onRequest: state => { state.draft.prompt = '新的内容'; } },
+    { onRequest: state => { state.draft.reference = 'reference/new'; } }
+  ]) {
+    const f = submissionFixture(config);
+    f.state.draft = { ...newGenerationDraft(), prompt: '原稿' };
+    await f.run();
+    assert.equal(f.requests.length, 1);
+    assert.equal(f.editor.accepted, config.accepted ?? 0);
+  }
+});
 test('an unsupported browser creates neither a pending task nor a request', async () => {
   const f = submissionFixture({newGenerationId: () => null});
   f.state.draft = {...newGenerationDraft(), prompt:'retained'};
@@ -417,6 +434,7 @@ test('retry copies original full parameters and reference into same session with
   assert.deepEqual(f.requests,[{url:'/api/user/generation/tasks',prompt:'original prompt',aspectRatio:'9:16',resolution:'4K',imageCount:4,referenceObjectKey:'references/test.png',sessionId:'original-session',pricingVersion:'test-pricing',privateContent:true,sourceTaskId:'old-task',quality:'auto',outputFormat:'png',outputCompression:null,background:'opaque'}]);
   assert.equal(f.state.creditsRemaining,96);
   assert.equal(f.getArticle().dataset.taskId,'new-task');
+  assert.equal(f.editor.accepted,0);
 });
 test('a timed-out submission shows an advisory without retrying or reporting a refund',async()=>{
   const f=submissionFixture({fail:true,status:504});
