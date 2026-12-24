@@ -11,6 +11,7 @@ import { IMAGE_RATIOS, IMAGE_RESOLUTIONS, IMAGE_COUNTS, IMAGE_QUALITIES, IMAGE_F
   newGenerationDraft, newGenerationId, draftFromTask, normalizedSettings, estimatedPoints } from './generation-parameters.js';
 import { mountGenerationPicker } from './generation-picker.js';
 import { mountMobileWorkspace } from './mobile-workspace.js';
+import { legacyGroups, tasksByConversation } from './conversation-history.js';
 import { pastedImages } from './reference-image.js';
 import { createReferenceUpload, referenceUploadHint } from './reference-upload.js';
 
@@ -57,7 +58,7 @@ function observeComposerSpace(timeline, composer, signal) {
 // Interaction controller migrated from the frozen Demo and the existing API integration.
 // Vue owns the compiled page shell; this controller preserves its DOM interactions.
 // Keep markup/classes aligned with prototype/demo-user/index.html.
-export function mountUserInterface() {
+export function mountUserInterface(conversations) {
   const lifecycle = new AbortController();
   const timers = new Set();
   const setTimeout = (callback, delay) => {
@@ -533,6 +534,11 @@ const demoArtworks = [
           showToast(() => t(upload.busy || referenceImportRequest ? 'generation.referenceUploadInProgress' : 'generation.refUploadFailed'));
           return;
         }
+        if (transferringDraft && workspace.compact) {
+          if (!canStartConversation(previousDraft)) return;
+          if (state.currentSessionId && hasDraft(previousDraft)) phoneDrafts.set(state.currentSessionId, previousDraft);
+          phoneDrafts.delete(null);
+        }
         closeQuickComposer(page === 'generate' || state.pendingIntent?.type === 'transfer');
       }
       const previous = state.page;
@@ -557,6 +563,7 @@ const demoArtworks = [
         if (!state.loggedIn) state.pendingIntent = null;
       }
       if (page !== previous) state.previousPage = previous;
+      if (previous === 'generate' && page !== previous) conversations.close(false);
       state.page = page;
       picker.close();
       Object.entries(pages).forEach(([name, element]) => element.classList.toggle('hidden', name !== (section ? 'profile' : page)));
@@ -582,10 +589,15 @@ const demoArtworks = [
         void loadInspirationFeed();
       }
       if (page === 'generate' && state.loggedIn) {
-        // Entering the image-generation module always starts on a clean composer.
-        // The persisted conversations remain in the sidebar and can be opened explicitly.
-        renderNewConversationState();
-        applyDraft();
+        // On a phone, returning from the account or gallery must not move a
+        // draft (or an upload in progress) into a different conversation.
+        if (!workspace.compact || transferringDraft || options.editDraft) {
+          renderNewConversationState();
+          applyDraft();
+        } else if (previous !== 'generate') {
+          workspace.close();
+          applyGenerationFilters();
+        }
         if (transferringDraft || options.editDraft) workspace.open(false);
         loadGenerationOptions();
         void ensureHistory();
@@ -1161,6 +1173,15 @@ const demoArtworks = [
     onLocaleChange(() => updatePromptLengthHint(), lifecycle.signal);
     onLocaleChange(locale => generationTimePicker.setLocale(locale.startsWith('en') ? 'en' : 'zh'), lifecycle.signal);
 
+    function syncConversationLayout() {
+      generationTimePicker.setDisabled(workspace.compact);
+      closeGenerationMenu();
+      if (!workspace.compact) conversations.close(false);
+      if (state.page === 'generate') applyGenerationFilters();
+    }
+    workspace.onLayoutChange(syncConversationLayout);
+    syncConversationLayout();
+
     function applyGenerationFilters() {
       const filters = state.generationFilters;
       const tasks = [...document.querySelectorAll('#timeline .task')];
@@ -1171,22 +1192,23 @@ const demoArtworks = [
         const from = filters.timeFrom ? new Date(`${filters.timeFrom}T00:00:00`).getTime() : -Infinity;
         const to = filters.timeTo ? new Date(`${filters.timeTo}T23:59:59.999`).getTime() : Infinity;
         const matchesTime = filters.time === 'all' || (Number.isFinite(taskTime) && taskTime >= from && taskTime <= to);
-        const matches = (!filters.query || prompt.includes(filters.query.toLowerCase()))
+        const matches = workspace.compact || ((!filters.query || prompt.includes(filters.query.toLowerCase()))
           && matchesTime
           && (filters.mode === 'all' || task.dataset.mode === filters.mode)
-          && (filters.operation === 'all' || task.dataset.operation === filters.operation);
+          && (filters.operation === 'all' || task.dataset.operation === filters.operation));
         task.hidden = !matches;
         if (matches) visibleCount += 1;
       });
       document.querySelector('.generation-main')?.classList.toggle('has-single-task', tasks.length === 1);
       let empty = document.querySelector('#timeline .generation-empty');
-      if (!tasks.length || visibleCount) { empty?.remove(); return; }
+      const emptySession = workspace.compact && state.currentSessionId && !tasks.length;
+      if ((!tasks.length && !emptySession) || visibleCount) { empty?.remove(); return; }
       if (!empty) {
         empty = document.createElement('div');
         empty.className = 'generation-empty';
-        bindText(empty, () => t("generation.noMatchingTasks"));
         document.getElementById('timeline').appendChild(empty);
       }
+      bindText(empty, () => t(emptySession ? 'generation.noConversationTasks' : 'generation.noMatchingTasks'));
     }
 
     function closeGenerationMenu() {
@@ -1199,7 +1221,7 @@ const demoArtworks = [
     }
 
     function collapseGenerationSearch() {
-      // Phone search is always visible and can be combined with both filters.
+      // Hidden desktop controls must not filter the phone's timeline.
       if (workspace.compact) return;
       document.getElementById('generationSearchControl').classList.remove('expanded');
       document.getElementById('generationSearchInput').value = '';
@@ -1261,6 +1283,72 @@ const demoArtworks = [
       { image: 'assets/inspiration/design-04.webp', key: 'generation.starter3' }
     ];
 
+    // Only parked drafts are kept here. A null key is the unsent new conversation.
+    // The active draft and uploaded reference always belong to a single editor.
+    const phoneDrafts = new Map();
+    const phoneTaskChanges = new Set();
+    function hasDraft(draft) {
+      const blank = newGenerationDraft();
+      return Object.keys(draft).some(key => draft[key] !== blank[key]);
+    }
+
+    function canStartConversation(draft) {
+      const unsent = state.currentSessionId === null ? hasDraft(draft) : phoneDrafts.has(null);
+      return !unsent || confirm(t('generation.discardDraft'));
+    }
+
+    function canSwitchConversation() {
+      if (!workspace.compact || state.page !== 'generate' || !state.loggedIn) return false;
+      if (submitting || upload.busy || referenceImportRequest) {
+        showToast(() => t('generation.waitToSwitch'));
+        return false;
+      }
+      if (upload.pending || state.draft.importFailed) {
+        showToast(() => t('generation.refUploadFailed'));
+        return false;
+      }
+      return true;
+    }
+
+    async function conversationSnapshot() {
+      const token = state.authToken;
+      picker.close();
+      if (toast.textContent === t('generation.reopenConversations')) toast.classList.remove('show');
+      await ensureHistory();
+      if (!historyReady || state.authToken !== token || state.page !== 'generate') return null;
+      const entries = [...document.querySelectorAll('.session-sidebar .session-row')].map(row => ({
+        id: row.dataset.sessionId,
+        title: row.dataset.title,
+        updated: row.dataset.latestAt
+      }));
+      return { current: state.currentSessionId, entries, hasDraft: phoneDrafts.has(null) };
+    }
+
+    function selectConversation(id, fresh = false) {
+      const previous = state.currentSessionId;
+      if (id !== null && !sessionTimelines.has(id)) {
+        showToast(() => t('errors.conversationUnavailable'));
+        return;
+      }
+      if (id === previous && !fresh) return;
+      if (fresh && !canStartConversation(state.draft)) return;
+      if (id !== previous && hasDraft(state.draft)) phoneDrafts.set(previous, state.draft);
+      const saved = !fresh && phoneDrafts.get(id);
+      phoneDrafts.delete(id);
+      workspace.close();
+      if (id === null) {
+        persistCurrentSession();
+        renderNewConversationState();
+      } else {
+        loadSession(id);
+        document.getElementById('timeline').scrollTop = 0;
+      }
+      state.draft = saved || newGenerationDraft();
+      applyDraft();
+      if (id === null && saved) workspace.open(false);
+    }
+    conversations.connect({ available: canSwitchConversation, load: conversationSnapshot, select: selectConversation });
+
     function persistCurrentSession() {
       if (!state.currentSessionId) return;
       const clone = document.getElementById('timeline').cloneNode(true);
@@ -1288,8 +1376,10 @@ const demoArtworks = [
     // Public pages and the wallet never need the private studio history.
     // A task link and the studio route can ask for it in the same turn.
     function ensureHistory(taskId) {
-      if (!state.loggedIn || (historyReady && (!taskId || serverTasks.has(taskId)))) return;
+      if (!state.loggedIn) return;
       if (historyRequest) return historyRequest;
+      if (historyReady && (!taskId || serverTasks.has(taskId))) return;
+      historyReady = false;
       const request = restoreServerHistory().finally(() => {
         if (request === historyRequest) historyRequest = null;
       });
@@ -1298,6 +1388,9 @@ const demoArtworks = [
     }
 
     function clearGenerationHistory() {
+      conversations.close(false);
+      phoneDrafts.clear();
+      phoneTaskChanges.clear();
       // A detail draft can only restore the previous composer within the same signed-in session.
       closeQuickComposer(true);
       upload.reset();
@@ -1332,18 +1425,26 @@ const demoArtworks = [
       renderNewConversationState();
     }
 
+    async function readHistoryTasks(token) {
+      const response = await fetch('/api/user/generation/tasks', { headers: { Authorization: `Bearer ${token}` } });
+      if (token !== state.authToken || lifecycle.signal.aborted) return [];
+      if (response.status === 401) { expireAccount(); return []; }
+      if (!response.ok) throw new Error('History unavailable');
+      return response.json();
+    }
+
     async function restoreServerHistory() {
       const token = state.authToken;
       try {
       let saved;
       try { saved = JSON.parse(localStorage.getItem(sessionsStorageKey) || '[]'); } catch { saved = []; }
-      if (Array.isArray(saved) && saved.length && !localStorage.getItem(`${sessionsStorageKey}:before-server-migration`)) {
-        localStorage.setItem(`${sessionsStorageKey}:before-server-migration`, JSON.stringify(saved));
-      }
-      const legacy = (Array.isArray(saved) ? saved : []).filter(item => typeof item.html === 'string').map(item => ({
-        name: item.name,
-        taskIds: [...new Set([...item.html.matchAll(/data-task-id="([0-9a-f-]{36})"/g)].map(match => match[1]))]
-      }));
+      try {
+        if (Array.isArray(saved) && saved.length && !localStorage.getItem(`${sessionsStorageKey}:before-server-migration`)) {
+          localStorage.setItem(`${sessionsStorageKey}:before-server-migration`, JSON.stringify(saved));
+        }
+      } catch { /* A full or disabled cache must not block reading server history. */ }
+      const legacy = await legacyGroups(saved, () => readHistoryTasks(token));
+      if (token !== state.authToken || lifecycle.signal.aborted) return;
       const sessionResponse = await fetch('/api/user/generation/sessions/restore', {
         method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(legacy)
       });
@@ -1351,30 +1452,21 @@ const demoArtworks = [
       if (sessionResponse.status === 401) return expireAccount();
       if (!sessionResponse.ok) throw new Error('Session history unavailable');
       const sessions = await sessionResponse.json();
-      const response = await fetch('/api/user/generation/tasks', { headers: { Authorization: `Bearer ${token}` } });
       if (token !== state.authToken || lifecycle.signal.aborted) return;
-      if (response.status === 401) return expireAccount();
-      if (!response.ok) throw new Error('History unavailable');
-      const tasks = await response.json();
+      const tasks = tasksByConversation(await readHistoryTasks(token));
       if (token !== state.authToken || lifecycle.signal.aborted) return;
       const processingTaskIds = [];
       taskRequests.clear();
       taskPolls.forEach(clearTimeout); taskPolls.clear(); serverTasks.clear(); sessionTimelines.clear();
       document.querySelectorAll('.session-row').forEach(row => row.remove());
-      state.currentSessionId = null;
+      const active = state.currentSessionId;
       for (const session of [...sessions].reverse()) {
         const row = createSessionRow(session.title, session.id);
         row.dataset.latestAt = session.latest_at;
         row.querySelector('.session-item').textContent = session.title;
         // A late history response must not reset a draft, upload or reference import.
         const timeline = document.createElement('div');
-        // The API does not guarantee a stable order. Always render the
-        // conversation timeline oldest-first so refresh/login produces the
-        // same history order every time.
-        const sessionTasks = tasks
-          .filter(task => task.sessionId === session.id)
-          .sort((a, b) => (Date.parse(a.createdAt) || 0) - (Date.parse(b.createdAt) || 0) || String(a.id).localeCompare(String(b.id)));
-        for (const task of sessionTasks) {
+        for (const task of tasks.get(session.id) || []) {
           const article = document.createElement('article'); article.className = 'task'; article.dataset.taskId = task.id;
           article.innerHTML = '<time class="task-created-at"></time><div class="task-prompt"></div><div class="status-line"></div><div class="progress-bar"><span></span></div>';
           const processing = updateTaskStatus(task, article); timeline.append(article);
@@ -1386,6 +1478,13 @@ const demoArtworks = [
       historyReady = true;
       sortSessionRows();
       persistSessions();
+      // A link from the profile can refresh an already open conversation.
+      // Never save the previous DOM over the fresh timeline or mix its tasks
+      // with a new conversation if the requested link is no longer available.
+      if (active) {
+        if (sessionTimelines.has(active)) displaySession(active);
+        else renderNewConversationState();
+      }
       window.lucide?.createIcons();
       // Refresh tasks that were still active when the page was reloaded.
       // Without this, the restored HTML kept the old “processing” label
@@ -1394,7 +1493,8 @@ const demoArtworks = [
         void pollGenerationTask(taskId, sessionId);
       }
       } catch (error) {
-        if (token === state.authToken) showToast(() => t("errors.historyLoad"));
+        if (token !== state.authToken || lifecycle.signal.aborted || document.getElementById('conversationDialog').open) return;
+        showToast(() => t(workspace.compact ? 'generation.reopenConversations' : 'errors.historyLoad'));
       }
     }
 
@@ -1420,8 +1520,8 @@ const demoArtworks = [
     function renderNewConversationState() {
       changeDraftContext();
       workspace.close();
-      const english = document.documentElement.lang === 'en';
       state.currentSessionId = null;
+      conversations.setTitle('');
       state.generationFilters = { query: '', time: 'all', timeFrom: '', timeTo: '', mode: 'all', operation: 'all' };
       generationTimePicker.setRange({ from: '', to: '' });
       document.getElementById('generationSearchInput').value = '';
@@ -1447,6 +1547,7 @@ const demoArtworks = [
       const row = document.createElement('div');
       row.className = 'session-row';
       row.dataset.sessionId = sessionId;
+      row.dataset.title = prompt;
       row.dataset.latestAt = new Date().toISOString();
       row.innerHTML = `<span class="session-thumb hidden"><img alt=""></span><button class="session-item" type="button"></button><button class="icon-btn session-rename" type="button"><i data-lucide="pencil" aria-hidden="true"></i></button><button class="icon-btn session-delete" type="button"><i data-lucide="trash-2" aria-hidden="true"></i></button>`;
       row.querySelector('.session-item').textContent = name;
@@ -1459,7 +1560,10 @@ const demoArtworks = [
     function createSessionFromPrompt(prompt, sessionId) {
       changeDraftContext();
       document.querySelectorAll('.session-row').forEach(item => item.classList.remove('active'));
-      createSessionRow(prompt, sessionId).classList.add('active');
+      const row = createSessionRow(prompt, sessionId);
+      row.classList.add('active');
+      row.dataset.title = [...prompt.trim()].slice(0, 40).join('');
+      conversations.setTitle(row.dataset.title);
       state.currentSessionId = sessionId;
       sessionTimelines.set(sessionId, '');
       persistSessions();
@@ -1473,13 +1577,21 @@ const demoArtworks = [
       if (!sessionTimelines.has(sessionId)) return;
       if(state.currentSessionId!==sessionId) changeDraftContext();
       persistCurrentSession();
+      displaySession(sessionId);
+    }
+
+    function displaySession(sessionId) {
       state.currentSessionId = sessionId;
       document.querySelectorAll('.session-row').forEach(row => row.classList.toggle('active', row.dataset.sessionId === sessionId));
+      conversations.setTitle(document.querySelector('.session-row.active')?.dataset.title || '');
       document.querySelector('.generation-main').classList.remove('is-empty');
       document.getElementById('timeline').innerHTML = sessionTimelines.get(sessionId);
       refreshMessages(document.getElementById('timeline'));
       addDateHeadings(document.getElementById('timeline'));
-      for(const node of document.querySelectorAll('#timeline [data-task-id]')){const task=serverTasks.get(node.dataset.taskId);if(task)updateTaskStatus(task,node);}
+      for (const node of document.querySelectorAll('#timeline [data-task-id]')) {
+        const task = serverTasks.get(node.dataset.taskId);
+        if (task) updateTaskStatus(task, node);
+      }
       if (window.lucide) lucide.createIcons();
       applyGenerationFilters();
       document.querySelectorAll('#timeline [data-task-id]').forEach(node => {
@@ -1642,7 +1754,6 @@ const demoArtworks = [
           }
           article.append(actions);
           if (restoreFocus) actions.querySelector('button')?.focus({ preventScroll: true });
-          if (window.lucide) lucide.createIcons({ attrs: { width: 16, height: 16, 'stroke-width': 1.8 } });
         } else {
           // The provider does not report per-image progress. Cap the activity indicator while waiting.
           const percent = Math.min(75, Math.max(8, Math.floor((Date.now() - new Date(task.createdAt).getTime()) / 12000)));
@@ -1749,11 +1860,21 @@ const demoArtworks = [
       if (submitting) return;
       if (upload.busy || referenceImportRequest) { showToast(()=>t('generation.referenceUploadInProgress')); return; }
       if (upload.pending || state.draft.importFailed) { showToast(() => t('generation.refUploadFailed')); return; }
-      if (!historyReady) { showToast(() => t("errors.historyNotReady")); return; }
+      if (!historyReady) {
+        const hint = workspace.compact
+          ? (historyRequest ? 'common.loading' : 'generation.reopenConversations')
+          : 'errors.historyNotReady';
+        showToast(() => t(hint));
+        return;
+      }
       const displayedPricingVersion = pricingVersion;
       const pricingToken = state.authToken;
       const context = draftContextVersion;
       const draft = retryTask ? draftFromTask(retryTask) : { ...state.draft };
+      if (workspace.compact && draft.sourceTaskId) {
+        if (phoneTaskChanges.has(draft.sourceTaskId)) return showToast(() => t('generation.updatingTask'));
+        if (!serverTasks.has(draft.sourceTaskId)) return showToast(() => t('generation.sourceDeleted'));
+      }
       const finishEditing = retryTask ? null : workspace.onAccepted();
       submitting = true;
       renderParameterOptions();
@@ -1853,6 +1974,7 @@ const demoArtworks = [
         const target = host.querySelector(`[data-task-id="${localTaskId}"]`) || article;
         target.dataset.taskId = result.id;
         updateTaskStatus(result, target);
+        if (target.isConnected) window.lucide?.createIcons();
         addDateHeadings(host);
         sessionTimelines.set(generationSessionId, host.innerHTML);
         const row = document.querySelector(`[data-session-id="${generationSessionId}"]`);
@@ -2023,11 +2145,6 @@ const demoArtworks = [
     });
     document.getElementById('generationSearchInput').addEventListener('keydown', event => {
       if (event.isComposing) return;
-      if (workspace.compact && (event.key === 'Enter' || event.key === 'Escape')) {
-        event.preventDefault();
-        event.currentTarget.blur();
-        return;
-      }
       if (event.key === 'Escape') {
         collapseGenerationSearch();
         document.getElementById('generationSearch').focus();
@@ -2161,11 +2278,16 @@ const demoArtworks = [
       onOpenTask: async item => {
         const token = state.authToken;
         route('generate');
+        if (workspace.compact && !canSwitchConversation()) return;
+        const context = draftContextVersion;
         await ensureHistory(item.taskId);
-        if (state.page !== 'generate' || token !== state.authToken) return;
+        if (state.page !== 'generate' || token !== state.authToken || context !== draftContextVersion) return;
         const task = serverTasks.get(item.taskId);
         if (!task?.sessionId || !sessionTimelines.has(task.sessionId)) { showToast(() => t("errors.taskUnavailable")); return; }
-        loadSession(task.sessionId);
+        if (workspace.compact) {
+          if (!canSwitchConversation()) return;
+          selectConversation(task.sessionId);
+        } else loadSession(task.sessionId);
         document.querySelector(`#timeline [data-task-id="${item.taskId}"]`)?.scrollIntoView({ block: 'center' });
       }
     });
@@ -2438,7 +2560,8 @@ const demoArtworks = [
         nextButton.type = 'button';
         nextButton.textContent = nextName;
         input.replaceWith(nextButton);
-        const english = document.documentElement.lang === 'en';
+        if (nextName !== originalName) row.dataset.title = nextName;
+        if (row.dataset.sessionId === state.currentSessionId && row.isConnected) conversations.setTitle(row.dataset.title);
         bindAttr(row.querySelector('.session-rename'), 'aria-label', () => `${t("common.rename")} ${nextName}`);
         bindAttr(row.querySelector('.session-delete'), 'aria-label', () => `${t("common.delete")} ${nextName}`);
         persistSessions();
@@ -2478,6 +2601,7 @@ const demoArtworks = [
         }
         taskIds.forEach(id => { clearTimeout(taskPolls.get(id)); taskPolls.delete(id); });
         sessionTimelines.delete(deletedSessionId);
+        phoneDrafts.delete(deletedSessionId);
         row.remove();
         persistSessions();
         if (wasActive) {
@@ -2497,12 +2621,26 @@ const demoArtworks = [
       if (!button) return;
       if (row.dataset.sessionId !== state.currentSessionId) loadSession(row.dataset.sessionId);
     });
+    // Only discard the exact edit the user agreed to remove. The user may
+    // have switched conversations or kept typing while the delete was in flight.
+    function discardDeletedEdit(task, draft, original) {
+      if (!draft || Object.keys(draft).some(key => draft[key] !== original[key])) return;
+      if (phoneDrafts.get(task.sessionId) === draft) phoneDrafts.delete(task.sessionId);
+      if (previousDraft === draft) previousDraft = newGenerationDraft();
+      if (state.draft === draft && !upload.pending && !referenceImportRequest) {
+        changeDraftContext();
+        state.draft = newGenerationDraft();
+        applyDraft();
+      }
+    }
+
     document.getElementById('timeline').addEventListener('click', async event => {
       const button = event.target.closest('[data-task-action]');
       if (!button || button.disabled) return;
       const article = button.closest('[data-task-id]');
       const task = serverTasks.get(article.dataset.taskId);
       if (!task) return;
+      if (phoneTaskChanges.has(task.id)) return showToast(() => t('generation.updatingTask'));
       if (button.dataset.taskAction === 'check') {
         if (task.status !== 'reconciliation_required' || taskRequests.has(task.id)) return;
         button.setAttribute('aria-busy','true');
@@ -2511,6 +2649,7 @@ const demoArtworks = [
         return;
       }
       if (button.dataset.taskAction === 'edit') {
+        if (workspace.compact && !canSwitchConversation()) return;
         changeDraftContext();
         state.draft = draftFromTask(task);
         applyDraft();
@@ -2529,6 +2668,7 @@ const demoArtworks = [
           : t("generation.confirmUnprivate"))) return;
         button.disabled = true;
         const token = state.authToken;
+        if (workspace.compact) phoneTaskChanges.add(task.id);
         try {
           const response = await fetch(`/api/user/generation/tasks/${task.id}/privacy`, {
             method:'PATCH', headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},
@@ -2541,28 +2681,50 @@ const demoArtworks = [
           const host = state.currentSessionId === task.sessionId ? document.getElementById('timeline') : document.createElement('div');
           if (state.currentSessionId !== task.sessionId) host.innerHTML = sessionTimelines.get(task.sessionId) || '';
           const current = host.querySelector(`[data-task-id="${task.id}"]`);
-          if (current) updateTaskStatus(result,current);
+          if (current) {
+            updateTaskStatus(result, current);
+            if (current.isConnected) window.lucide?.createIcons();
+          }
           sessionTimelines.set(task.sessionId,host.innerHTML); persistSessions();
+          const parked = phoneDrafts.get(task.sessionId);
+          if (makePrivate && parked?.sourceTaskId === task.id) parked.privateContent = true;
           if (state.draft.sourceTaskId === task.id && makePrivate) { state.draft.privateContent = true; applyDraft(); }
           if (state.currentSessionId === task.sessionId) current?.querySelector('[data-task-action="privacy"]')?.focus();
           showToast(() => makePrivate ? t("generation.madePrivate") : t("generation.removedPrivacy"));
-        } catch(error) { showToast(() => errorText(error, 'errors.privacyUpdate')); button.disabled=false; }
+        } catch(error) {
+          if (token === state.authToken) showToast(() => errorText(error, 'errors.privacyUpdate'));
+          button.disabled = false;
+        } finally {
+          if (token === state.authToken) phoneTaskChanges.delete(task.id);
+        }
         return;
       }
-      if (button.dataset.taskAction !== 'delete' || !confirm(t("common.confirmDelete"))) return;
+      if (button.dataset.taskAction !== 'delete') return;
+      const edit = workspace.compact && state.draft.sourceTaskId === task.id ? state.draft : null;
+      if (edit && !canSwitchConversation()) return;
+      if (!confirm(t(edit ? 'generation.deleteEditedTask' : 'common.confirmDelete'))) return;
+      const original = edit && { ...edit };
       button.disabled = true;
       const token = state.authToken;
+      if (workspace.compact) phoneTaskChanges.add(task.id);
       try {
         const response = await fetch(`/api/user/generation/tasks/${task.id}`, { method:'DELETE', headers:{Authorization:`Bearer ${token}`} });
         if (!response.ok && response.status !== 404) throw new UiError("errors.taskDelete");
         if (token !== state.authToken) return;
         taskRequests.delete(task.id); clearTimeout(taskPolls.get(task.id)); taskPolls.delete(task.id); serverTasks.delete(task.id);
+        discardDeletedEdit(task, edit, original);
         const host = state.currentSessionId === task.sessionId ? document.getElementById('timeline') : document.createElement('div');
         if (state.currentSessionId !== task.sessionId) host.innerHTML = sessionTimelines.get(task.sessionId) || '';
         host.querySelector(`[data-task-id="${task.id}"]`)?.remove();
         addDateHeadings(host);
         sessionTimelines.set(task.sessionId,host.innerHTML); persistSessions();
-      } catch (error) { showToast(() => errorText(error, 'errors.delete')); button.disabled = false; }
+        if (workspace.compact && state.currentSessionId === task.sessionId) applyGenerationFilters();
+      } catch (error) {
+        if (token === state.authToken) showToast(() => errorText(error, 'errors.delete'));
+        button.disabled = false;
+      } finally {
+        if (token === state.authToken) phoneTaskChanges.delete(task.id);
+      }
     });
     listenDocument('keydown', event => {
       if (event.key === 'Escape' && !document.getElementById('imagePreviewBackdrop').classList.contains('hidden')) { closeImagePreview(); return; }
