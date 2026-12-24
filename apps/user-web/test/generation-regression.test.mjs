@@ -98,11 +98,35 @@ function layoutFixture() {
     get() { return 800 + parseInt(this.style['--composer-height']); }
   });
   timeline.style.setProperty('--composer-height', '142px');
-  const composer = { offsetHeight: 245, parentElement: fakeElement() };
-  const observe = handler('function observeComposerSpace(', '// Interaction controller', { ResizeObserver });
+  const composer = fakeElement({ offsetHeight: 245, parentElement: fakeElement() });
+  const detail = fakeElement({ className: 'detail-layout' });
+  const document = fakeElement();
+  document.append(detail);
+  const observe = handler('function observeComposerSpace(', '// Interaction controller', { ResizeObserver, document });
   observe(timeline, composer, controller.signal);
-  return { timeline, composer, resize: () => resize(), events, controller };
+  return { timeline, composer, detail, resize: () => resize(), events, controller };
 }
+
+test('the compact composer releases space after an upload notice and sizes the detail view independently', () => {
+  const { timeline, composer, detail, resize } = layoutFixture();
+  resize();
+  composer.offsetHeight = 165;
+  resize();
+  assert.equal(timeline.style['--composer-height'], '165px');
+  assert.equal(timeline.scrollTop, timeline.scrollHeight - timeline.clientHeight);
+
+  composer.classList.add('detail-composer');
+  composer.offsetHeight = 251;
+  resize();
+  assert.equal(detail.style['--quick-height'], '251px');
+  assert.equal(timeline.style['--composer-height'], '165px');
+  composer.classList.remove('detail-composer');
+  composer.offsetHeight = 287;
+  resize();
+  assert.equal(timeline.style['--composer-height'], '287px');
+  assert.equal(timeline.scrollTop, timeline.scrollHeight - timeline.clientHeight);
+  assert.equal(detail.style['--quick-height'], '251px');
+});
 
 test('a growing composer keeps the last actions above it, even on fractional scroll positions', () => {
   const { timeline, composer, resize, events } = layoutFixture();
