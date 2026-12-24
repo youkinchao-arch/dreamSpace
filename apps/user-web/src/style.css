@@ -289,8 +289,8 @@
     .prompt-row { display: flex; align-items: flex-start; gap: 10px; }
     .upload-btn { flex: 0 0 42px; height: 58px; border: 1px dashed var(--border); border-radius: 6px; background: var(--bg); cursor: pointer; display: grid; place-items: center; color: var(--muted); }
     .composer textarea {
-      flex: 1; min-width: 0; height: var(--prompt-height); padding: 2px 0;
-      resize: none; border: 0; line-height: 1.6; color: var(--text); background: transparent;
+      flex: 1; min-width: 0; height: var(--prompt-height); padding: 0;
+      resize: none; border: 0; line-height: calc(var(--prompt-height) / 2); color: var(--text); background: transparent;
       overflow-y: auto; overflow-wrap: anywhere; scrollbar-width: none;
     }
     .composer textarea::-webkit-scrollbar { display: none; }
@@ -738,13 +738,13 @@ body.theme-dark .date-range-picker-host { --date-picker-error:#fca5a5; }
 .payment-qr-frame canvas { display:block; width:min(220px,100%); height:auto; image-rendering:pixelated; }
 .payment-qr-presentation .payment-order-id { max-width:100%; overflow-wrap:anywhere; }
 
-/* The viewport sets the writing area. Focus, typing and the character count leave it in place. */
+/* Two lines match the reference thumbnail. Longer prompts scroll within the same space. */
 #generateComposer {
-  --prompt-height: 96px;
+  --prompt-height: 56px;
   container: composer / inline-size;
   border-radius: 16px;
   box-shadow: 0 4px 18px rgba(25, 35, 45, .055), 0 1px 3px rgba(25, 35, 45, .035);
-  padding: 16px;
+  padding: 14px 16px;
 }
 #generateComposer:focus-within {
   border-color: color-mix(in srgb, var(--primary) 42%, var(--border));
@@ -775,7 +775,7 @@ body.theme-dark .date-range-picker-host { --date-picker-error:#fca5a5; }
 .reference-upload-status .action-btn { min-height: 30px; padding: 0 9px; font-size: 12px; }
 #generateComposer .composer-footer {
   display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
-  margin-top: 8px; padding-top: 12px; border-top: 1px solid var(--border);
+  margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--border);
 }
 .parameter-bar, .composer-actions { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .composer-actions { margin-left: auto; gap: 12px; }
@@ -860,8 +860,8 @@ body.theme-dark .date-range-picker-host { --date-picker-error:#fca5a5; }
   .parameter-trigger span { display: none; }
 }
 @media (max-width: 767px) {
-  #generateComposer { --prompt-height: 76px; margin-inline: auto; padding: 12px; }
-  #generateComposer textarea { font-size: 16px; line-height: 1.5; }
+  #generateComposer { margin-inline: auto; padding: 12px; }
+  #generateComposer textarea { font-size: 16px; }
   .reference-upload-status .action-btn { min-height: 36px; }
   .parameter-choices button { min-height: 42px; }
 }
@@ -883,7 +883,6 @@ body.theme-dark .date-range-picker-host { --date-picker-error:#fca5a5; }
 @media (max-height: 600px) {
   .generation-main.is-empty .empty-session-copy { display: none; }
   .generation-main.is-empty .starter-prompts { margin-top: 8px; }
-  #generateComposer { --prompt-height: 76px; }
 }
 /* On short phones an upload notice may need another row. Let the page scroll
    without cropping the starter card or pushing an action behind the bottom nav. */
@@ -942,7 +941,6 @@ body.theme-dark .date-range-picker-host { --date-picker-error:#fca5a5; }
 
 /* The detail card shares the studio controls, not the studio's bottom navigation. */
 #generateComposer.detail-composer { max-height: calc(100dvh - 48px); overflow-y: auto; }
-#generateComposer.detail-composer .composer-footer { margin-top: 10px; padding-top: 10px; }
 @container composer (max-width: 380px) {
   #generateComposer.detail-composer .prompt-row { gap: 7px; }
   #generateComposer.detail-composer .ref-item, #generateComposer.detail-composer .ref-thumb { width: 44px; height: 44px; }
