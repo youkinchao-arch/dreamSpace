@@ -1,5 +1,5 @@
 import { draftFromWork, workSettings, fileDescription, imageMime, imageExtension, downloadWork } from './work-image.js';
-import { dateHtml, errorText, errorHtml, t, h, bindText, bindAttr, getLocale, onLocaleChange, refreshMessages, formatDate, displayValue, apiError, UiError } from './i18n.js';
+import { dateHtml, errorText, t, h, bindText, bindAttr, getLocale, onLocaleChange, refreshMessages, formatDate, displayValue, apiError, UiError } from './i18n.js';
 import { createPaymentUi, paymentReturnOrder, paypalReturnContext } from './payment-ui.js';
 import { mountRechargeRedeem } from './recharge-redeem.js';
 import { mountPersonalHome } from './personal-home.js';
@@ -12,6 +12,7 @@ import { IMAGE_RATIOS, IMAGE_RESOLUTIONS, IMAGE_COUNTS, IMAGE_QUALITIES, IMAGE_F
 import { mountGenerationPicker } from './generation-picker.js';
 import { mountMobileWorkspace } from './mobile-workspace.js';
 import { legacyGroups, tasksByConversation } from './conversation-history.js';
+import * as submissionCard from './submission-card.js';
 import { pastedImages } from './reference-image.js';
 import { createReferenceUpload, referenceUploadHint } from './reference-upload.js';
 
@@ -1518,9 +1519,11 @@ const demoArtworks = [
       });
     }
 
-    function renderNewConversationState() {
-      changeDraftContext();
-      workspace.close();
+    function renderNewConversationState({ keepEditor = false } = {}) {
+      if (!keepEditor) {
+        changeDraftContext();
+        workspace.close();
+      }
       state.currentSessionId = null;
       conversations.setTitle('');
       state.generationFilters = { query: '', time: 'all', timeFrom: '', timeTo: '', mode: 'all', operation: 'all' };
@@ -1563,6 +1566,7 @@ const demoArtworks = [
       document.querySelectorAll('.session-row').forEach(item => item.classList.remove('active'));
       const row = createSessionRow(prompt, sessionId);
       row.classList.add('active');
+      row.dataset.localOnly = 'true';
       row.dataset.title = [...prompt.trim()].slice(0, 40).join('');
       conversations.setTitle(row.dataset.title);
       state.currentSessionId = sessionId;
@@ -1592,6 +1596,7 @@ const demoArtworks = [
       for (const node of document.querySelectorAll('#timeline [data-task-id]')) {
         const task = serverTasks.get(node.dataset.taskId);
         if (task) updateTaskStatus(task, node);
+        else if (node.dataset.submission) submissionCard.bindSettings(node, taskPromptMeta);
       }
       if (window.lucide) lucide.createIcons();
       applyGenerationFilters();
@@ -1939,6 +1944,19 @@ const demoArtworks = [
       article.scrollIntoView({ behavior: 'smooth', block: 'center' });
       submitting = true;
       renderParameterOptions();
+      let acceptedId;
+      function reportIssue(reason) {
+        if (token !== state.authToken || !sessionTimelines.has(generationSessionId)) return;
+        // A switch can detach the original card and leave its copy in another timeline.
+        const active = state.currentSessionId === generationSessionId;
+        const host = active ? document.getElementById('timeline') : document.createElement('div');
+        if (!active) host.innerHTML = sessionTimelines.get(generationSessionId) || '';
+        const target = host.querySelector(`[data-task-id="${localTaskId}"]`) || article;
+        submissionCard.showIssue(target, draft, reason, taskPromptMeta);
+        if (!active) sessionTimelines.set(generationSessionId, host.innerHTML);
+        showToast(() => t(reason ? 'generation.noReservation' : 'errors.submissionUncertain'));
+        if (active) window.lucide?.createIcons();
+      }
       try {
         const response = await fetch('/api/user/generation/tasks', {
           method: 'POST',
@@ -1964,13 +1982,12 @@ const demoArtworks = [
         });
         const result = await response.json();
         if (token !== state.authToken || !sessionTimelines.has(generationSessionId)) return;
-        if (!response.ok) {
+        if (!response.ok || typeof result?.id !== 'string' || !result.id.trim()) {
           if (result?.code === 'PRICING_CHANGED') await loadGenerationOptions();
-          throw apiError(result, 'errors.taskCreate', {
-            status: response.status, uncertain: 'errors.submissionUncertain'
-          });
+          reportIssue(submissionCard.rejection(response.status, result));
+          return;
         }
-        article.dataset.taskId = result.id;
+        acceptedId = result.id;
         // The user may switch conversations while the POST is in flight.
         const host = state.currentSessionId === generationSessionId ? document.getElementById('timeline') : document.createElement('div');
         if (state.currentSessionId !== generationSessionId) host.innerHTML = sessionTimelines.get(generationSessionId) || '';
@@ -1981,7 +1998,10 @@ const demoArtworks = [
         addDateHeadings(host);
         sessionTimelines.set(generationSessionId, host.innerHTML);
         const row = document.querySelector(`[data-session-id="${generationSessionId}"]`);
-        if (row) row.dataset.latestAt = result.createdAt;
+        if (row) {
+          delete row.dataset.localOnly;
+          row.dataset.latestAt = result.createdAt;
+        }
         sortSessionRows();
         const reserved = result.reservedPoints;
         state.creditsRemaining = Number.isSafeInteger(state.creditsRemaining) && Number.isSafeInteger(reserved)
@@ -1994,27 +2014,21 @@ const demoArtworks = [
         if (state.page === 'generate' && state.currentSessionId === generationSessionId &&
             draft.prompt === state.draft.prompt && draft.reference === state.draft.reference) finishEditing?.();
         await pollGenerationTask(result.id, generationSessionId);
-      } catch (error) {
+      } catch {
         if (token !== state.authToken || !sessionTimelines.has(generationSessionId)) return;
-        const host = state.currentSessionId === generationSessionId ? document.getElementById('timeline') : document.createElement('div');
-        if (state.currentSessionId !== generationSessionId) host.innerHTML = sessionTimelines.get(generationSessionId) || '';
-        const target = host.querySelector(`[data-task-id="${localTaskId}"]`) || article;
-        target.dataset.operation = '失败';
-        const line = target.querySelector('.status-line');
-        const uncertain = !(error instanceof UiError) || error.messageKey === 'errors.submissionUncertain';
-        line.className = uncertain ? 'status-line uncertain' : 'status-line error';
-        line.innerHTML = `<i data-lucide="${uncertain ? 'info' : 'circle-x'}" aria-hidden="true"></i>${errorHtml(error, 'errors.submissionUncertain')}`;
-        target.querySelector('.progress-bar')?.remove();
-        sessionTimelines.set(generationSessionId, host.innerHTML);
-        persistSessions();
-        showToast(() => errorText(error, 'errors.submissionUncertain'));
-        if (window.lucide) lucide.createIcons();
+        // A local rendering error after acceptance cannot turn a real task into a refusal.
+        if (acceptedId) {
+          showToast(() => t('generation.statusUnknown'));
+          void pollGenerationTask(acceptedId, generationSessionId);
+        } else reportIssue(null);
       } finally {
         submitting = false;
         renderParameterOptions();
-        if (token === state.authToken) persistCurrentSession();
+        if (token === state.authToken) {
+          persistCurrentSession();
+          applyGenerationFilters();
+        }
       }
-      applyGenerationFilters();
     }
 
     document.querySelectorAll('[data-route]').forEach(button => button.addEventListener('click', () => {
@@ -2637,10 +2651,43 @@ const demoArtworks = [
       }
     }
 
+    function removeSubmissionCard(article) {
+      const timeline = document.getElementById('timeline');
+      const visible = [...timeline.querySelectorAll('.task:not([hidden])')];
+      const index = visible.indexOf(article);
+      const neighbor = visible[index + 1] || visible[index - 1];
+      article.remove();
+      const row = document.querySelector('.session-row.active');
+      // Never discard a server session or overwrite a separate parked phone draft.
+      if (!timeline.querySelector('.task') && row?.dataset.localOnly === 'true' && !phoneDrafts.has(null)) {
+        sessionTimelines.delete(state.currentSessionId);
+        row.remove();
+        renderNewConversationState({ keepEditor: true });
+        persistSessions();
+      } else {
+        addDateHeadings(timeline);
+        persistCurrentSession();
+      }
+      applyGenerationFilters();
+      const folded = workspace.compact && document.getElementById('composerOpen').getAttribute('aria-expanded') !== 'true';
+      const focus = neighbor?.querySelector('.task-actions button:enabled') || document.getElementById(folded ? 'composerOpen' : 'generatePrompt');
+      focus.focus({ preventScroll: true });
+    }
+
     document.getElementById('timeline').addEventListener('click', async event => {
-      const button = event.target.closest('[data-task-action]');
+      const button = event.target.closest('[data-task-action], [data-submission-action]');
       if (!button || button.disabled) return;
       const article = button.closest('[data-task-id]');
+      if (button.dataset.submissionAction) {
+        if (article?.dataset.submission !== 'declined' || !article.dataset.taskId.startsWith('pending-')) return;
+        if (button.dataset.submissionAction === 'copy') {
+          const key = await submissionCard.copyPrompt(article.querySelector('.task-prompt-text'));
+          if (article.isConnected) showToast(() => t(key));
+        } else if (button.dataset.submissionAction === 'remove') {
+          removeSubmissionCard(article);
+        }
+        return;
+      }
       const task = serverTasks.get(article.dataset.taskId);
       if (!task) return;
       if (phoneTaskChanges.has(task.id)) return showToast(() => t('generation.updatingTask'));

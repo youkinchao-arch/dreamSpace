@@ -449,6 +449,10 @@
     .task { width: min(1120px, 100%); margin: 0 auto 20px; }
     .task-prompt { width: min(1120px, 100%); min-width: 0; line-height: 1.55; overflow-wrap: anywhere; }
     .task-prompt-text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .task-prompt-text.manual-copy { display: block; max-height: 8em; overflow-y: auto; white-space: pre-wrap; user-select: text; }
+    .task[data-submission] .status-line { align-items: flex-start; overflow-wrap: anywhere; text-wrap: balance; }
+    .task[data-submission] .status-line.error > span { display: flex; flex-wrap: wrap; column-gap: .35em; }
+    .task[data-submission] .status-line.error svg { width: 16px; height: 16px; margin-top: .2em; }
     .task-params { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; line-height: 1.6; text-wrap: pretty; }
     .status-line { color: var(--muted); margin: 6px 0 4px; display: flex; align-items: center; gap: 8px; }
     .status-line.error { color: #b33737; line-height: 1.5; }
