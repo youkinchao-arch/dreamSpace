@@ -1700,7 +1700,13 @@ components:
       required: [prompt, aspectRatio, resolution, imageCount]
       properties:
         prompt: { type: string, minLength: 1, maxLength: 8000 }
-        aspectRatio: { type: string, enum: [智能, '21:9', '16:9', '3:2', '4:3', '1:1', '3:4', '2:3', '9:16'] }
+        aspectRatio:
+          type: string
+          description: >-
+            Preferred panel ratio. See GenerationOptions.aspectRatios for presets, including 4:5.
+            Unrecognized selections use 智能 (auto). One explicit supported ratio in the prompt
+            takes priority. Unsupported or conflicting hints keep the panel setting and never
+            prevent submission. The original prompt is forwarded without replacing its ratios.
         resolution: { type: string, enum: [2K, 4K] }
         imageCount: { type: integer, minimum: 1, maximum: 8 }
         referenceObjectKey: { type: [string, 'null'], maxLength: 1024 }
@@ -1721,7 +1727,7 @@ components:
         id: { type: string, format: uuid }
         status: { type: string, enum: [queued, running, reviewing, reconciliation_required, succeeded, partially_succeeded, failed, rejected, cancelled] }
         prompt: { type: string }
-        aspectRatio: { type: string }
+        aspectRatio: { type: string, description: Effective requested ratio after interpreting the prompt. 智能 leaves the image size to the provider. }
         resolution: { type: string }
         imageCount: { type: integer }
         reservedPoints: { type: integer, format: int64 }

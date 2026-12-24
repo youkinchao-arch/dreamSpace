@@ -181,7 +181,8 @@ class HttpImageProviderTest {
   @ParameterizedTest
   @CsvSource({"1:1,2K,2048x2048", "16:9,4K,3840x2160", "9:16,4K,2160x3840",
       "3:2,2K,2048x1360", "2:3,2K,1360x2048", "4:3,4K,3312x2480",
-      "3:4,4K,2480x3312", "21:9,2K,2048x880"})
+      "3:4,4K,2480x3312", "21:9,2K,2048x880",
+      "4:5,2K,1600x2000", "4:5,4K,2560x3200", "智能,4K,auto"})
   void requestedRatioResolutionAndCountReachSerializedHttpBody(String ratio, String resolution, String size) throws Exception {
     provider.generate(endpoint("openai_images", "test-secret"), new ImageProvider.Request("test prompt", ratio, resolution, 4));
     var body = new ObjectMapper().readTree(sentBody());

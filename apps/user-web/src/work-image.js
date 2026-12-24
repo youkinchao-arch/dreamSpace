@@ -11,7 +11,7 @@ export function draftFromWork(item, choices) {
   for (const [key, value] of Object.entries(selected)) {
     if (choices[key].includes(value)) draft[key] = value;
     else {
-      missing.push(key);
+      if (key !== 'ratio') missing.push(key);
       draft[key] = choices[key].includes(DEFAULT_PARAMETERS[key]) ? DEFAULT_PARAMETERS[key] : choices[key][0];
     }
   }

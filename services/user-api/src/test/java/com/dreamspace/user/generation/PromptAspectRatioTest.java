@@ -11,6 +11,36 @@ class PromptAspectRatioTest {
   void explicitPromptWins(String prompt) { assertEquals("9:16",PromptAspectRatio.resolve(prompt,"16:9")); }
   @Test void noExplicitRatioUsesSelection() { assertEquals("16:9",PromptAspectRatio.resolve("09:16拍照，数字1:2并非画面参数","16:9")); }
   @Test void repeatedSameRatioAllowed() { assertEquals("9:16",PromptAspectRatio.resolve("比例9:16；9:16竖版","1:1")); }
-  @Test void conflictsRejected() { assertThrows(GenerationTaskService.InvalidTaskException.class,() -> PromptAspectRatio.resolve("比例9:16，画幅16:9","1:1")); }
-  @Test void unsupportedRejected() { assertThrows(GenerationTaskService.InvalidTaskException.class,() -> PromptAspectRatio.resolve("画面比例 5:7","1:1")); }
+  @ParameterizedTest
+  @ValueSource(strings={"约4:5竖版\n采用约4:5竖版", "画幅 4：5，比例 8:10", "aspect ratio: 4:5 portrait", "--ar 4:5",
+      "画面比例：4:5", "宽高比：1600：2000", "aspect ratio:4:5", "比例4:5或8:10"})
+  void recognizesFourByFive(String prompt) {
+    assertEquals("4:5", PromptAspectRatio.resolve(prompt,"智能"));
+    assertEquals("4:5", PromptAspectRatio.resolve(prompt,"16:9"));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings={"比例9:16，画幅16:9", "画面比例 5:7", "比例 4:5，比例 5:7", "5:7图片，比例4:5",
+      "aspect ratio: 1044:1507", "--ar 1:999999999", "比例 0:5", "比例 1.2:1", "比例 999999999999999:1", "12:30:45，拍摄 3 个场景",
+      "画幅4:5或16:9", "5:7 / 4:5竖版", "aspect ratio 4:5 or 3:4", "比例 4:5.6", "12:04:05照片", "12:4:5图片"})
+  void ambiguousOrUnrecognizedRatiosKeepThePanelSetting(String prompt) {
+    assertEquals("智能", PromptAspectRatio.resolve(prompt, "智能"));
+    assertEquals("1:1", PromptAspectRatio.resolve(prompt, "1:1"));
+    assertEquals("4:5", PromptAspectRatio.resolve(prompt, "4:5"));
+  }
+
+  @Test void anUnknownPanelValueNeverPreventsSubmission() {
+    for (String ratio : new String[]{null, "", " ", "5:4", "1:999", "unrecognized", "9".repeat(8_000)}) {
+      assertEquals("智能", PromptAspectRatio.resolve("夜景", ratio));
+      assertEquals("智能", PromptAspectRatio.resolve("画面比例 5:7", ratio));
+      assertEquals("9:16", PromptAspectRatio.resolve("画面比例 9:16", ratio));
+    }
+  }
+
+  @Test void extremeInputCannotOverflowOrOverrideThePanel() {
+    String digits = "9".repeat(3_990);
+    assertEquals("16:9", PromptAspectRatio.resolve("画幅 " + digits + ":" + digits, "16:9"));
+    assertEquals("智能", PromptAspectRatio.resolve("比例 1600:2000 或 123456789:1", null));
+    assertEquals("4:5", PromptAspectRatio.resolve("雪山", " 1600：2000 "));
+  }
 }

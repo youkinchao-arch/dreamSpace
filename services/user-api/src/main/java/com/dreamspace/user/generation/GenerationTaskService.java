@@ -216,7 +216,6 @@ public class GenerationTaskService {
   private void validate(String key, CreateTask request) {
     if (key == null || key.isBlank() || key.length() > 128 || request == null
         || request.prompt() == null || request.prompt().isBlank()
-        || !GptImage2Parameters.ASPECT_RATIOS.contains(request.aspectRatio())
         || !GptImage2Parameters.RESOLUTIONS.contains(request.resolution())
         || request.imageCount() < 1 || request.imageCount() > 8
         || (request.pricingVersion()!=null && request.pricingVersion().length()>100)

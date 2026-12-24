@@ -56,7 +56,7 @@ class PricingBillingPostgresTest {
     UUID other = UUID.randomUUID();
     assertThrows(GenerationReferenceImageService.ReferenceImageNotFoundException.class, () -> references.get(other, id));
     var version = pricing.current().version();
-    var edit = new GenerationTaskService.CreateTask("雪山夜景", "智能", "2K", 1, key, null, version, false, null, "medium", "jpeg", 100, "opaque");
+    var edit = new GenerationTaskService.CreateTask("雪山夜景，约4:5竖版", "智能", "2K", 1, key, null, version, false, null, "medium", "jpeg", 100, "opaque");
     options.enabled = false;
     assertThrows(GenerationOptionsService.ReferenceImageUnavailableException.class, () -> tx.execute(s -> service.create(user,"disabled",edit)));
     options.enabled = true;
@@ -64,6 +64,9 @@ class PricingBillingPostgresTest {
     assertThrows(GenerationTaskService.ReferenceImageOwnershipException.class, () -> tx.execute(s -> service.create(user,"foreign",invalid)));
     assertEquals(0, jdbc.queryForObject("select count(*) from credit_transactions", Integer.class));
     var task = tx.execute(s -> service.create(user, "edit", edit));
+    assertEquals("4:5", task.aspectRatio());
+    assertEquals("1600x2000", task.imageParameters().size());
+    assertEquals(edit.prompt(), task.prompt());
     assertEquals(key, task.referenceObjectKey());
     assertEquals(task.id(), tx.execute(s -> service.create(user, "edit", edit)).id());
     assertEquals(10L, jdbc.queryForObject("select frozen_points from credit_accounts where user_id=?",Long.class,user));
@@ -73,6 +76,31 @@ class PricingBillingPostgresTest {
     UUID unusedId = UUID.fromString(unbound.substring("reference/".length()));
     references.discard(user, unusedId);
     assertThrows(GenerationReferenceImageService.ReferenceImageNotFoundException.class, () -> references.get(user, unusedId));
+  }
+
+  @Test void anyRatioCanQueueWithoutChangingTextOrDoubleReserving() {
+    var quote = new GenerationOptionsService(pricing).getAvailableOptions();
+    String prefix = "约4:5竖版\n采用约4:5竖版\n";
+    var cases = List.of(
+        List.of(prefix + "雪".repeat(8000 - prefix.length()), "智能", "4:5", "2560x3200"),
+        List.of("画幅 5:7，星空", "智能", "智能", "auto"),
+        List.of("画幅 5:7，星空", "16:9", "16:9", "3840x2160"),
+        List.of("夕阳", "123456789:987654321", "智能", "auto"),
+        List.of("画幅 4:5，比例 5:7", "5:4", "智能", "auto"));
+    for (var example : cases) {
+      String key = UUID.randomUUID().toString();
+      var req = new GenerationTaskService.CreateTask(example.get(0), example.get(1), "4K", 1, null, null, quote.pricingVersion());
+      var task = tx.execute(s -> tasks.create(user, key, req));
+      assertEquals("queued", task.status());
+      assertEquals(example.get(0), task.prompt());
+      assertEquals(example.get(2), task.aspectRatio());
+      assertEquals(example.get(3), task.imageParameters().size());
+      assertEquals(20, task.reservedPoints());
+      assertEquals(task.id(), tx.execute(s -> tasks.create(user, key, req)).id());
+    }
+    assertEquals(5, jdbc.queryForObject("select count(*) from credit_transactions where type='reserve'", Integer.class));
+    assertEquals(5, jdbc.queryForObject("select count(*) from outbox_events where event_type='generation.task.queued'", Integer.class));
+    assertEquals(100L, jdbc.queryForObject("select frozen_points from credit_accounts where user_id=?", Long.class, user));
   }
 
   @Test void automaticSizePreservesSelectedTierFromQuoteThroughReviewAndReplay() {
