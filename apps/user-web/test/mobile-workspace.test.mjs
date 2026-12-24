@@ -117,10 +117,42 @@ test('resizing keeps focused drafts and searches accessible without folding the 
 test('pressing clear or a history item on a phone preserves focus until the click is delivered', () => {
   for (const mobile of [true, false]) {
     const f = fixture(mobile);
-    for (const id of ['searchClear', 'generationSearchClear', 'searchHistoryPanel']) {
+    for (const id of ['searchClear', 'searchHistoryPanel']) {
       const down = new Event('mousedown', { cancelable: true });
       f.element(id).dispatchEvent(down);
       assert.equal(down.defaultPrevented, mobile);
     }
   }
+});
+
+test('the phone trigger receives focus from a hidden desktop search without discarding its value', () => {
+  const f = fixture(false);
+  const search = f.element('generationSearchInput');
+  search.value = 'Aurora';
+  search.focus();
+  const modes = [];
+  f.workspace.onLayoutChange(() => modes.push(f.workspace.compact));
+  for (const matches of [true, false]) {
+    f.phone.matches = matches;
+    f.phone.dispatchEvent(new Event('change'));
+    assert.equal(f.document.activeElement, matches ? f.element('conversationTrigger') : search);
+    assert.equal(search.value, 'Aurora');
+  }
+  f.controller.abort();
+  f.phone.dispatchEvent(new Event('change'));
+  assert.deepEqual(modes, [true, false]);
+});
+
+test('a press on Collapse keeps keyboard focus until click and reopening resets editor scroll', () => {
+  const f = fixture();
+  f.workspace.open();
+  f.editor.scrollTop = 102;
+  const down = new Event('mousedown', { cancelable: true });
+  f.element('composerCollapse').dispatchEvent(down);
+  assert.equal(down.defaultPrevented, true);
+  assert.equal(f.document.activeElement, f.prompt);
+  f.click('composerCollapse');
+  assert.equal(f.document.activeElement, f.opener);
+  f.click('composerOpen');
+  assert.equal(f.editor.scrollTop, 0);
 });

@@ -1,14 +1,17 @@
+export const phoneLayout = '(max-width: 767px), (pointer: coarse) and (max-width: 1060px) and (max-height: 520px)';
+
 // Keep the live editor mounted. Folding it must not cancel an upload, replace a
 // draft, switch conversations, or affect the editor when it moves to a detail.
 export function mountMobileWorkspace(signal, view = window) {
   const { document, visualViewport: viewport } = view;
-  const phone = view.matchMedia('(max-width: 767px), (pointer: coarse) and (max-width: 1060px) and (max-height: 520px)');
+  const phone = view.matchMedia(phoneLayout);
   const app = document.querySelector('.app');
   const studio = document.querySelector('.generation-main');
   const editor = document.getElementById('generateComposer');
   const prompt = document.getElementById('generatePrompt');
   const opener = document.getElementById('composerOpen');
   const collapse = document.getElementById('composerCollapse');
+  const conversation = document.getElementById('conversationTrigger');
   const search = document.getElementById('generationSearchInput');
   let revision = 0;
 
@@ -47,8 +50,12 @@ export function mountMobileWorkspace(signal, view = window) {
   function syncLayout() {
     const editing = studio.contains(editor) && editor.contains(document.activeElement);
     app.classList.toggle('phone-workspace', phone.matches);
+    if (phone.matches && document.activeElement === search) conversation.focus({ preventScroll: true });
     if (!phone.matches && (search.value || document.activeElement === search)) {
       document.getElementById('generationSearchControl').classList.add('expanded');
+    }
+    if (!phone.matches && document.activeElement === conversation) {
+      (search.value ? search : document.getElementById('generationSearch')).focus({ preventScroll: true });
     }
     if (phone.matches && editing) setOpen(true);
     else fitKeyboard();
@@ -56,13 +63,15 @@ export function mountMobileWorkspace(signal, view = window) {
 
   // Keep touch targets in place until WebKit delivers the click. Leaving the
   // search group otherwise hides the history and restores the other tools.
-  for (const id of ['searchClear', 'generationSearchClear', 'searchHistoryPanel']) {
+  for (const id of ['searchClear', 'searchHistoryPanel']) {
     document.getElementById(id).addEventListener('mousedown', event => {
       if (phone.matches) event.preventDefault();
     }, { signal });
   }
 
   opener.addEventListener('click', () => open(), { signal });
+  // Keep the button under the finger while the keyboard is still visible.
+  collapse.addEventListener('mousedown', event => event.preventDefault(), { signal });
   collapse.addEventListener('click', () => close(true), { signal });
   editor.addEventListener('keydown', event => {
     if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing ||
@@ -77,6 +86,7 @@ export function mountMobileWorkspace(signal, view = window) {
 
   return {
     get compact() { return phone.matches; },
+    onLayoutChange(listener) { phone.addEventListener('change', listener, { signal }); },
     open, close,
     // A late acknowledgement must not dismiss an editor reopened in the meantime.
     onAccepted() {

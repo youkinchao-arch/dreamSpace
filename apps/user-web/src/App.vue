@@ -1,16 +1,18 @@
 <script setup lang="ts">
 import AccountCenter from './AccountCenter.vue';
+import MobileConversations from './MobileConversations.vue';
 import WorkspaceToolbar from './WorkspaceToolbar.vue';
 import { provideWorkspace, ToolIcon } from './workspace';
 import { ChevronDown, SquarePen } from 'lucide';
 import { useI18n } from 'vue-i18n';
-import { onMounted, onUnmounted } from 'vue';
+import { onMounted, onUnmounted, ref } from 'vue';
 import { mountUserInterface } from './user-interface.js';
 
 const { t } = useI18n({useScope:'global'});
 provideWorkspace();
+const conversations = ref<InstanceType<typeof MobileConversations>>();
 let dispose: (() => void) | undefined;
-onMounted(() => { dispose = mountUserInterface(); });
+onMounted(() => { dispose = mountUserInterface(conversations.value!); });
 onUnmounted(() => { dispose?.(); });
 </script>
 
@@ -144,7 +146,6 @@ onUnmounted(() => { dispose?.(); });
               <div class="generation-search-panel" id="generationSearchPanel">
                 <i data-lucide="search" aria-hidden="true"></i>
                 <input id="generationSearchInput" type="search" :aria-label="t('generation.searchConversation')" :placeholder="t('generation.searchConversation')" autocomplete="off">
-                <span class="search-hint" aria-hidden="true"><span>{{ t('generation.searchConversation') }}</span></span>
                 <button class="icon-btn generation-search-clear" id="generationSearchClear" type="button" :aria-label="t('explore.clearSearch')"><i data-lucide="x" aria-hidden="true"></i></button>
               </div>
               <button class="field-btn" id="generationSearch" type="button" :aria-label="t('common.search')"><i data-lucide="search" aria-hidden="true"></i><span>{{ t('common.search') }}</span></button>
@@ -156,6 +157,7 @@ onUnmounted(() => { dispose?.(); });
             </div>
           </div>
           <WorkspaceToolbar />
+          <MobileConversations ref="conversations" />
         </header>
         <div class="timeline" id="timeline"></div>
         <button class="composer-open" id="composerOpen" type="button" aria-controls="generateComposer"
@@ -163,6 +165,13 @@ onUnmounted(() => { dispose?.(); });
           <ToolIcon :icon="SquarePen" />
         </button>
         <section class="composer composer-shell" id="generateComposer" :aria-label="t('generation.generator')">
+          <div class="composer-handle">
+            <span>{{ t('generation.prompt') }}</span>
+            <button class="composer-collapse" id="composerCollapse" type="button" aria-controls="generateComposer"
+                    :aria-label="t('generation.collapseComposer')" :title="t('generation.collapseComposer')">
+              <ToolIcon :icon="ChevronDown" /><span>{{ t('generation.collapse') }}</span>
+            </button>
+          </div>
           <p id="draftPrivacyHint" class="draft-privacy-hint hidden" role="status"></p>
           <input id="referenceFileInput" hidden type="file" accept="image/png,image/jpeg,image/webp,image/heic,image/heif,.png,.jpg,.jpeg,.webp,.heic,.heif">
           <div class="prompt-row">
@@ -191,10 +200,6 @@ onUnmounted(() => { dispose?.(); });
           <div class="composer-footer">
             <div class="parameter-bar" id="parameterBar" role="group" :aria-label="t('generation.parameters')"></div>
             <div class="composer-actions">
-              <button class="composer-collapse" id="composerCollapse" type="button" aria-controls="generateComposer"
-                      :aria-label="t('generation.collapseComposer')" :title="t('generation.collapseComposer')">
-                <ToolIcon :icon="ChevronDown" /><span>{{ t('generation.collapse') }}</span>
-              </button>
               <span class="cost-label" id="costLabel" aria-live="polite" v-once>{{ t('generation.pricingLoading') }}</span>
               <button id="pricingRetry" class="hidden" type="button">{{ t('common.retry') }}</button>
               <button class="submit-btn" id="generateSubmit" type="button" v-once :aria-label="t('generation.submit')" disabled>

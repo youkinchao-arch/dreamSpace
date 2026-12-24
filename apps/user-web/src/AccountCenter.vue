@@ -1,8 +1,15 @@
 <script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import WorkspaceToolbar from './WorkspaceToolbar.vue';
+import { phoneLayout } from './mobile-workspace.js';
 
 const { t } = useI18n({ useScope: 'global' });
+const phone = window.matchMedia(phoneLayout);
+const compact = ref(phone.matches);
+const syncLayout = () => { compact.value = phone.matches; };
+onMounted(() => phone.addEventListener('change', syncLayout));
+onBeforeUnmount(() => phone.removeEventListener('change', syncLayout));
 const sections = [
   { route: 'profile', icon: 'layout-grid', title: 'account.activity', short: 'account.activityShort' },
   { route: 'recharge', icon: 'wallet-cards', title: 'payment.topUpAndRedeem', short: 'account.walletShort' },
@@ -63,11 +70,13 @@ const collections = [
             <span class="section-short">{{ t(item.short) }}</span>
           </button>
         </nav>
-        <div class="account-tools">
-          <button class="account-tool" id="accountAction" type="button">
-            <i data-lucide="log-out" aria-hidden="true"></i>{{ t('auth.signOut') }}
-          </button>
-        </div>
+        <Teleport defer to="#profilePage .account-identity" :disabled="!compact">
+          <div class="account-tools">
+            <button class="account-tool" id="accountAction" type="button">
+              <i data-lucide="log-out" aria-hidden="true"></i>{{ t('auth.signOut') }}
+            </button>
+          </div>
+        </Teleport>
       </aside>
 
       <section class="home-content" aria-labelledby="accountTitle">
