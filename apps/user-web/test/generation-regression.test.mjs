@@ -1,5 +1,6 @@
 import { workSettings, imageMime, imageExtension, draftFromWork } from '../src/work-image.js';
 import * as localeRuntime from '../src/i18n.js';
+import * as submissionCard from '../src/submission-card.js';
 import { newGenerationDraft, draftFromTask, requestedSize, priceTier, estimatedPoints, IMAGE_RATIOS, IMAGE_RESOLUTIONS, IMAGE_QUALITIES, IMAGE_COUNTS, IMAGE_FORMATS } from '../src/generation-parameters.js';
 await localeRuntime.setLocale('zh-CN');
 // Isolated tests of the actual UI handlers. No browser account, real API or model calls.
@@ -331,8 +332,8 @@ test('in-progress preview layout follows completed result sizes for every suppor
   }
 });
 
-function submissionFixture({switchSession=false,fail=false,status,upload={},referenceImageAvailable=true,newGenerationId=()=>'new-idempotency-key',onRequest,ratios=IMAGE_RATIOS}={}) {
-  const makeArticle=()=>fakeElement({tagName:'article',className:'task'});
+function submissionFixture({switchSession=false,fail=false,status,body,offline=false,renderFailure=false,upload={},referenceImageAvailable=true,newGenerationId=()=>'new-idempotency-key',onRequest,ratios=IMAGE_RATIOS}={}) {
+  const makeArticle=()=>fakeElement({tagName:'article',className:'task',ownerDocument:context.document});
   let article;
   const timeline=fakeElement({tagName:'div'});
   timeline.appendChild = value => { article=value; timeline.append(value); };
@@ -342,7 +343,7 @@ function submissionFixture({switchSession=false,fail=false,status,upload={},refe
   const requests=[];
   const sessions=new Map([['original-session',''],['other-session','']]);
   const taskPromptMeta=handler('function taskPromptMeta(', 'function cssAspectRatio(', {workSettings});
-  const context={state,generationAvailable:true,referenceImageAvailable,upload,referenceImportRequest:null,
+  const context={state,generationAvailable:true,referenceImageAvailable,upload,referenceImportRequest:null,submissionCard,
     workspace:{onAccepted:()=>()=>{ editor.accepted++; }},
     choices:{ratio:ratios, resolution:IMAGE_RESOLUTIONS, count:IMAGE_COUNTS, quality:IMAGE_QUALITIES, outputFormat:IMAGE_FORMATS},
     draftContextVersion:0,renderParameterOptions(){},draftFromTask,estimatedPoints,taskPromptMeta,
@@ -350,12 +351,13 @@ function submissionFixture({switchSession=false,fail=false,status,upload={},refe
     document:{documentElement:{lang:'zh'},createElement(tag){return tag==='article'?makeArticle():fakeElement({tagName:tag});},
       getElementById(id){return id==='timeline'?timeline:fakeElement({disabled:false,value:'unrelated composer'});},querySelector(){return fakeElement({dataset:{}});}},
     window:{},showToast(){},loadSession(){},persistCurrentSession(){},persistSessions(){},addDateHeadings(){},sortSessionRows(){},updateQuota(){},applyGenerationFilters(){},
-    updateTaskStatus(task,target){target.dataset.taskId=task.id;},updateTaskPromptLayout(){},pollGenerationTask:async()=>{},
+    updateTaskStatus(task,target){target.dataset.taskId=task.id; if (renderFailure) throw new Error('render');},updateTaskPromptLayout(){},pollGenerationTask:async()=>{},
     fetch:async(url,options)=>{
       requests.push({url,...JSON.parse(options.body)});
       onRequest?.(state);
       if(switchSession) state.currentSessionId='other-session';
-      return {ok:!fail,status,json:async()=> fail?{message:'isolated rejection'}:{id:'new-task',createdAt:new Date().toISOString(),reservedPoints:4}};
+      if (offline) throw new TypeError('offline');
+      return {ok:!fail,status,json:async()=> body ?? (fail?{message:'isolated rejection'}:{id:'new-task',createdAt:new Date().toISOString(),reservedPoints:4})};
     }};
   return {run:handler('async function submitGeneration(', "document.querySelectorAll('[data-route]')",context),requests,state,editor,getArticle:()=>article};
 }
@@ -494,10 +496,156 @@ test('a timed-out submission shows an advisory without retrying or reporting a r
   assert.equal(f.requests.length,1);
 });
 test('failed submission while switching conversations stops the original pending indicator',async()=>{
-  const f=submissionFixture({switchSession:true,fail:true});
+  const f=submissionFixture({switchSession:true,fail:true,status:400,body:{code:'INVALID_REQUEST'}});
   await f.run({sessionId:'original-session',prompt:'test',aspectRatio:'1:1',resolution:'2K',imageCount:2,referenceObjectKey:null});
   assert.equal(f.getArticle().dataset.operation,'失败');
   assert.equal(f.state.creditsRemaining,100);
+});
+
+test('a declined creation keeps the complete prompt and settings but removes the estimate and progress', async () => {
+  try {
+    for (const locale of ['zh-CN', 'en']) {
+      await localeRuntime.setLocale(locale);
+      for (const [status, code, messageKey, key] of [
+        [400, 'INVALID_REQUEST', 'errors.operationFailed', 'errors.invalidRequest'],
+        [400, 'PROMPT_TOO_LONG', 'errors.promptTooLong', 'errors.promptTooLong'],
+        [401, 'UNAUTHORIZED', 'errors.sessionExpired', 'errors.sessionExpired'],
+        [404, 'NOT_FOUND', 'errors.taskNotFound', 'errors.taskNotFound'],
+        [409, 'REFERENCE_IMAGE_UNAVAILABLE', 'errors.referenceUnavailable', 'errors.referenceUnavailable'],
+        [409, 'PRICING_CHANGED', 'errors.pricingChanged', 'errors.pricingChanged'],
+        [409, 'CONFLICT', 'errors.insufficientCredits', 'errors.insufficientCredits'],
+        [429, 'RATE_LIMITED', 'errors.rateLimited', 'errors.rateLimited']
+      ]) {
+        const f = submissionFixture({fail:true, status, body:{code, messageKey, params:{p0:8000}, message:'private-debug'}});
+        const draft = {...newGenerationDraft(),prompt:'彩色森林\n  <作品>'.repeat(320),resolution:'4K',reference:'reference/test'};
+        f.state.draft = {...draft};
+        await f.run();
+        const node = f.getArticle();
+        assert.equal(node.dataset.operation, '失败');
+        assert.equal(node.dataset.submission, 'declined');
+        assert.equal(node.querySelector('.progress-bar'),null);
+        assert.equal(node.querySelector('.task-prompt-text').textContent,draft.prompt);
+        const meta = node.querySelector('.task-params').textContent;
+        assert.match(meta,/4K.*JPEG/);
+        assert.doesNotMatch(meta,/20|预计|Est\./);
+        const line = node.querySelector('.status-line');
+        assert.ok(line.innerHTML.includes(localeRuntime.t('generation.noReservation')));
+        assert.ok(line.innerHTML.includes(localeRuntime.t(key,{p0:8000})),key);
+        assert.doesNotMatch(line.innerHTML,/private-debug|退回|released/);
+        const actions = node.querySelector('.task-actions').innerHTML;
+        assert.match(actions,/data-submission-action="copy"/);
+        assert.match(actions,/data-submission-action="remove"/);
+        assert.doesNotMatch(actions,/data-task-action/);
+        assert.equal(f.requests.length,1);
+        assert.equal(f.state.creditsRemaining,100);
+        assert.deepEqual(f.state.draft,draft);
+        assert.equal(f.editor.accepted,0);
+      }
+    }
+  } finally { await localeRuntime.setLocale('zh-CN'); }
+});
+
+test('ambiguous replies never promise a balance, offer destructive actions or retry', async () => {
+  for (const config of [
+    {offline:true}, {body:{}}, {fail:true,status:400,body:{code:'UNKNOWN'}},
+    {fail:true,status:400,body:{code:'INVALID_REQUEST',id:'existing-task'}},
+    {fail:true,status:409,body:{code:'CONFLICT',messageKey:'errors.operationFailed'}},
+    {fail:true,status:408,body:{code:'INVALID_REQUEST'}},
+    {fail:true,status:503,body:{code:'UPSTREAM_UNAVAILABLE',messageKey:'errors.modelUnavailable'}},
+    {fail:true,status:504,body:{code:'CONFLICT',messageKey:'errors.insufficientCredits'}}
+  ]) {
+    const f = submissionFixture(config);
+    f.state.draft = {...newGenerationDraft(),prompt:'rain'};
+    await f.run();
+    const node = f.getArticle();
+    assert.equal(node.dataset.operation,'待核对');
+    assert.equal(node.querySelector('.task-actions'),null);
+    assert.equal(node.querySelector('.progress-bar'),null);
+    assert.doesNotMatch(node.querySelector('.task-params').textContent,/预计|Est\./);
+    const line = node.querySelector('.status-line');
+    assert.ok(line.classList.contains('uncertain'));
+    assert.match(line.innerHTML,/点数流水/);
+    assert.doesNotMatch(line.innerHTML,/未预占|已退|退回|offline/);
+    assert.equal(f.requests.length,1);
+    assert.equal(f.state.creditsRemaining,100);
+  }
+});
+
+test('a rendering error after acceptance cannot convert a real task into a local rejection', async () => {
+  const f = submissionFixture({renderFailure:true});
+  f.state.draft = {...newGenerationDraft(),prompt:'rain'};
+  await f.run();
+  const article = f.getArticle();
+  assert.equal(article.dataset.taskId,'new-task');
+  assert.equal(article.dataset.submission,undefined);
+  assert.notEqual(article.dataset.operation,'失败');
+  assert.equal(article.querySelector('.task-actions'),null);
+  assert.equal(f.requests.length,1);
+});
+
+test('copy uses the entire prompt, and denied access selects the text for manual copying', async () => {
+  const textContent = '星空\n   <tree> & "light" '.repeat(160);
+  let copied, selected, focused;
+  const node = fakeElement({textContent, isConnected:true, focus(){focused = this;},
+    ownerDocument:{getSelection:()=>({isCollapsed:false,selectAllChildren(el){selected=el.textContent;}})}});
+  assert.equal(await submissionCard.copyPrompt(node,{clipboard:{writeText:async text=>{copied=text;}}}), 'generation.promptCopied');
+  assert.equal(copied,textContent);
+  assert.equal(selected,undefined);
+  for (const browser of [{}, {clipboard:{writeText:async()=>{throw new Error('blocked');}}}]) {
+    selected=focused=null;
+    assert.equal(await submissionCard.copyPrompt(node,browser), 'generation.promptSelected');
+    assert.equal(selected,textContent);
+    assert.equal(focused,node);
+    assert.ok(node.classList.contains('manual-copy'));
+  }
+  node.isConnected=false;
+  selected=focused=null;
+  assert.equal(await submissionCard.copyPrompt(node,{}),'errors.copyPrompt');
+  assert.equal(selected,null);
+  assert.equal(focused,null);
+});
+
+test('local removal bypasses the task API, keeps other tasks and drafts, and restores focus', async () => {
+  for (const mode of ['only-card', 'mixed', 'parked', 'server-session', 'uncertain', 'server-task']) {
+    const existing = mode === 'mixed';
+    const rejected = !['uncertain','server-task'].includes(mode);
+    const article = fakeElement({className:'task',dataset:{
+      taskId:mode === 'server-task' ? 'server-id' : 'pending-32',
+      submission:mode === 'uncertain' ? 'uncertain' : 'declined'
+    }});
+    const draft = {...newGenerationDraft(),prompt:'unsent',reference:'reference/test',resolution:'4K'};
+    const state = {currentSessionId:'A',draft:{...draft}};
+    const row = fakeElement({dataset:mode === 'server-session' ? {} : {localOnly:'true'}});
+    const sessions = new Map([['A','current'],['B','untouched']]);
+    const parked = new Map(mode === 'parked' ? [[null,{prompt:'separate'}]] : []);
+    const events = [];
+    const control = id => ({focus:()=>events.push(id),getAttribute:()=> 'false'});
+    const sibling = fakeElement({className:'task',querySelector:()=>control('neighbor')});
+    const timeline = fakeElement({addEventListener(event,fn){this.handle=fn;}});
+    if (existing) timeline.append(sibling);
+    timeline.append(article);
+    const query = timeline.querySelectorAll;
+    timeline.querySelectorAll = selector => selector === '.task:not([hidden])' ? timeline.children : query(selector);
+    const context = {state, sessionTimelines:sessions, phoneDrafts:parked, workspace:{compact:true},
+      document:{getElementById:id=>id==='timeline'?timeline:control(id),querySelector:()=>row},
+      addDateHeadings(){}, applyGenerationFilters(){}, persistSessions(){events.push('sessions');},
+      persistCurrentSession(){events.push('timeline');},
+      renderNewConversationState(options){assert.equal(options.keepEditor,true);events.push('new');},
+      fetch:()=>assert.fail('a local action must never call the server')};
+    const from=source.indexOf('function removeSubmissionCard(');
+    runInNewContext(source.slice(from,source.indexOf("listenDocument('keydown'",from)),context);
+    const button={dataset:{submissionAction:'remove'},closest:()=>article};
+    await timeline.handle({target:{closest:()=>button}});
+    assert.equal(Boolean(article.removed),rejected);
+    assert.equal(Boolean(row.removed),mode === 'only-card');
+    assert.equal(sessions.has('A'),mode !== 'only-card');
+    assert.equal(sessions.get('B'),'untouched');
+    assert.deepEqual(state.draft,draft);
+    if (existing) assert.deepEqual(timeline.children,[sibling]);
+    if (mode === 'parked') assert.equal(parked.get(null).prompt,'separate');
+    assert.deepEqual(events, !rejected ? [] : mode === 'only-card' ? ['new','sessions','composerOpen']
+      : ['timeline',existing ? 'neighbor' : 'composerOpen']);
+  }
 });
 
 const choices = {ratio:IMAGE_RATIOS,resolution:IMAGE_RESOLUTIONS,count:IMAGE_COUNTS,quality:IMAGE_QUALITIES,outputFormat:IMAGE_FORMATS};
