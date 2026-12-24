@@ -6,7 +6,7 @@ import java.util.Objects;
 
 /** Canonical product-to-API contract for the approved GPT Image 2 workflow. */
 public final class GptImage2Parameters {
-  public static final List<String> ASPECT_RATIOS = List.of("智能", "21:9", "16:9", "3:2", "4:3", "1:1", "3:4", "2:3", "9:16");
+  public static final List<String> ASPECT_RATIOS = List.of("智能", "21:9", "16:9", "3:2", "4:3", "1:1", "4:5", "3:4", "2:3", "9:16");
   public static final List<String> RESOLUTIONS = List.of("2K", "4K");
   public static final List<Integer> IMAGE_COUNTS = List.of(1, 2, 3, 4, 5, 6, 7, 8);
   public static final List<String> QUALITIES = List.of("auto", "low", "medium", "high");
@@ -17,9 +17,9 @@ public final class GptImage2Parameters {
 
   private static final Map<String, Map<String, String>> SIZES = Map.of(
       "2K", Map.of("21:9", "2048x880", "16:9", "2048x1152", "3:2", "2048x1360", "4:3", "2048x1536",
-          "1:1", "2048x2048", "3:4", "1536x2048", "2:3", "1360x2048", "9:16", "1152x2048"),
+          "1:1", "2048x2048", "4:5", "1600x2000", "3:4", "1536x2048", "2:3", "1360x2048", "9:16", "1152x2048"),
       "4K", Map.of("21:9", "3840x1648", "16:9", "3840x2160", "3:2", "3520x2352", "4:3", "3312x2480",
-          "1:1", "2880x2880", "3:4", "2480x3312", "2:3", "2352x3520", "9:16", "2160x3840"));
+          "1:1", "2880x2880", "4:5", "2560x3200", "3:4", "2480x3312", "2:3", "2352x3520", "9:16", "2160x3840"));
 
   private GptImage2Parameters() {}
 

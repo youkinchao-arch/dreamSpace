@@ -1008,6 +1008,7 @@ const demoArtworks = [
           const available = {};
           for (const [key, allowed] of Object.entries(supported)) {
             available[key] = allowed.filter(value => Array.isArray(offered[key]) && offered[key].includes(value));
+            if (key === 'ratio' && !available[key].length) available[key] = ['智能'];
             if (!available[key].length) throw new UiError('errors.invalidPricing');
           }
           if (!options.pricingVersion || !available.resolution.every(key =>
@@ -1024,7 +1025,7 @@ const demoArtworks = [
             if (!allowed.includes(state.draft[key])) {
               state.draft[key] = allowed[0];
               if (key === 'outputFormat') Object.assign(state.draft, normalizedSettings(state.draft));
-              showToast(() => t('generation.useDefaults'));
+              if (key !== 'ratio') showToast(() => t('generation.useDefaults'));
             }
           }
           renderParameterOptions();
@@ -1883,6 +1884,8 @@ const demoArtworks = [
       finally { submitting = false; renderParameterOptions(); }
       if (!pricingReady || pricingToken !== state.authToken || context !== draftContextVersion) return;
       if (!retryTask && (draft.reference !== state.draft.reference || draft.prompt !== state.draft.prompt)) return;
+      // A restored draft or a retry can predate the current presets. Ratios don't affect the price.
+      if (!choices.ratio.includes(draft.ratio)) draft.ratio = choices.ratio[0];
       if (displayedPricingVersion !== pricingVersion ||
           Object.keys(choices).some(key => !choices[key].includes(draft[key]))) {
         showToast(() => t("errors.pricingChanged"));

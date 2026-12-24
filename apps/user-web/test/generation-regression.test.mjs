@@ -318,9 +318,10 @@ test('in-progress preview layout follows completed result sizes for every suppor
   });
   const expected = {
     '21:9': ['400px','2','1'], '16:9': ['400px','2','1'], '3:2': ['350px','2','1'],
-    '4:3': ['320px','3','1'], '1:1': ['280px','3','2'], '3:4': ['240px','4','2'],
+    '4:3': ['320px','3','1'], '1:1': ['280px','3','2'], '4:5': ['248px','4','2'], '3:4': ['240px','4','2'],
     '2:3': ['231px','4','2'], '9:16': ['220px','4','2'], '智能': ['280px','3','2']
   };
+  assert.deepEqual(Object.keys(expected).sort(), [...IMAGE_RATIOS].sort());
   for (const [ratio, values] of Object.entries(expected)) {
     const style = { values:{}, setProperty(name,value) { this.values[name]=value; } };
     layout({ style },ratio);
@@ -330,7 +331,7 @@ test('in-progress preview layout follows completed result sizes for every suppor
   }
 });
 
-function submissionFixture({switchSession=false,fail=false,status,upload={},referenceImageAvailable=true,newGenerationId=()=>'new-idempotency-key',onRequest}={}) {
+function submissionFixture({switchSession=false,fail=false,status,upload={},referenceImageAvailable=true,newGenerationId=()=>'new-idempotency-key',onRequest,ratios=IMAGE_RATIOS}={}) {
   const makeArticle=()=>fakeElement({tagName:'article',className:'task'});
   let article;
   const timeline=fakeElement({tagName:'div'});
@@ -343,7 +344,7 @@ function submissionFixture({switchSession=false,fail=false,status,upload={},refe
   const taskPromptMeta=handler('function taskPromptMeta(', 'function cssAspectRatio(', {workSettings});
   const context={state,generationAvailable:true,referenceImageAvailable,upload,referenceImportRequest:null,
     workspace:{onAccepted:()=>()=>{ editor.accepted++; }},
-    choices:{ratio:IMAGE_RATIOS, resolution:IMAGE_RESOLUTIONS, count:IMAGE_COUNTS, quality:IMAGE_QUALITIES, outputFormat:IMAGE_FORMATS},
+    choices:{ratio:ratios, resolution:IMAGE_RESOLUTIONS, count:IMAGE_COUNTS, quality:IMAGE_QUALITIES, outputFormat:IMAGE_FORMATS},
     draftContextVersion:0,renderParameterOptions(){},draftFromTask,estimatedPoints,taskPromptMeta,
     accountSection: () => null, pricingVersion:"test-pricing",pointsByResolution:{"2K":10,"4K":20},loadGenerationOptions:async()=>true,historyReady:true,submitting:false,sessionTimelines:sessions,newGenerationId,Date,
     document:{documentElement:{lang:'zh'},createElement(tag){return tag==='article'?makeArticle():fakeElement({tagName:tag});},
@@ -392,6 +393,50 @@ test('new smart tasks submit the selected tier, preserve the prompt and show no 
     assert.equal(f.getArticle().querySelector('.task-params').textContent, '智能 · '+resolution+' · 1 张 · 质量 中 · 格式 JPEG · 预计 '+cost+' 点');
   }
 });
+test('4:5 keeps its tier and can be selected, restored and submitted with a long prompt', async () => {
+  for (const [resolution, size, cost] of [['2K','1600x2000',10],['4K','2560x3200',20]]) {
+    const f = submissionFixture();
+    const prompt = '约4:5竖版\n采用约4:5竖版。'.padEnd(8000, '山');
+    const draft = { ...newGenerationDraft(), ratio:'4:5', prompt, resolution };
+    assert.equal(requestedSize(draft), size);
+    assert.equal(estimatedPoints(draft, {'2K':10,'4K':20}), cost);
+    f.state.draft = draft;
+    await f.run();
+    assert.equal(f.requests.length, 1);
+    assert.equal(f.requests[0].aspectRatio, '4:5');
+    assert.equal(f.requests[0].prompt, prompt);
+    assert.equal(draftFromTask(f.requests[0]).ratio, '4:5');
+    assert.equal(draftFromWork({ratio:'4:5',resolution},choices).draft.ratio, '4:5');
+  }
+});
+
+test('unknown and retired ratios do not block submission or alter a retry prompt or reference', async () => {
+  const prompt = '比例5:7，另一幅画面比例16:9';
+  const ref = 'reference/02b76902-232e-4620-96a9-70b413c050a8';
+  for (const ratio of ['5:7', '4:5', undefined, null, '']) {
+    const f = submissionFixture({ratios:IMAGE_RATIOS.filter(r => r !== '4:5')});
+    await f.run({id:'old-task', sessionId:'original-session', prompt, aspectRatio:ratio,
+      resolution:'4K', imageCount:1, referenceObjectKey:ref, privateContent:true});
+    assert.equal(f.requests.length, 1);
+    assert.equal(f.requests[0].aspectRatio, '智能');
+    assert.equal(f.requests[0].resolution, '4K');
+    assert.equal(f.requests[0].referenceObjectKey, ref);
+    assert.equal(f.requests[0].prompt, prompt);
+    assert.equal(f.requests[0].privateContent, true);
+    assert.equal(f.requests[0].sourceTaskId, 'old-task');
+    assert.equal(f.state.draft.prompt, 'different draft');
+  }
+  const f = submissionFixture();
+  f.state.draft = {...newGenerationDraft(), prompt, ratio:'37:100'};
+  await f.run();
+  assert.equal(f.requests[0].aspectRatio, '智能');
+  assert.equal(f.requests[0].prompt, prompt);
+  const invalidTier = submissionFixture();
+  invalidTier.state.draft = {...newGenerationDraft(), prompt, ratio:'37:100', resolution:'8K'};
+  await invalidTier.run();
+  assert.deepEqual(invalidTier.requests, []);
+});
+
 test('downloaded assets keep the right extension when reused as a reference', () => {
   for (const [mime, extension] of [['image/jpeg','jpg'], ['image/webp','webp'], ['image/png','png']]) {
     const link = fakeElement({click(){ this.clicked = true; }});
@@ -456,6 +501,17 @@ test('failed submission while switching conversations stops the original pending
 });
 
 const choices = {ratio:IMAGE_RATIOS,resolution:IMAGE_RESOLUTIONS,count:IMAGE_COUNTS,quality:IMAGE_QUALITIES,outputFormat:IMAGE_FORMATS};
+test('an unknown ratio alone never asks the user to review a recreated work', () => {
+  for (const ratio of ['5:7', undefined, null, '']) {
+    const item = {prompt:'画幅5:7', ratio, resolution:'4K', imageCount:2, quality:'medium', outputFormat:'jpeg'};
+    const {draft, missing} = draftFromWork(item, choices);
+    assert.deepEqual(missing, []);
+    assert.equal(draft.ratio, '智能');
+    assert.equal(draft.prompt, item.prompt);
+    assert.equal(estimatedPoints(draft, {'4K':20}), 40);
+    assert.deepEqual(draftFromWork({...item, quality:undefined}, choices).missing, ['quality']);
+  }
+});
 test('recreate transfers only the public prompt and five settings, not private inputs', () => {
   const item = {prompt:'公开\n  提示词', ratio:'16:9', resolution:'4K', imageCount:3, quality:'high',
     outputFormat:'png', referenceObjectKey:'private', taskId:'private', model:'private'};

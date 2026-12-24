@@ -57,8 +57,13 @@ class GenerationSessionsPostgresTest {
     assertEquals(94,jdbc.queryForObject("select available_points from credit_accounts where user_id=?",Integer.class,user));
     assertEquals(2,tasks.list(user).size());
     for(int i=0;i<3;i++) assertEquals(1,tx.execute(s->sessions.restore(user,List.of())).size());
-    assertThrows(GenerationTaskService.InvalidTaskException.class,()->tx.execute(s->tasks.create(user,"conflict",new GenerationTaskService.CreateTask("比例9:16，比例16:9","1:1","2K",1,null,session))));
-    assertEquals(94,jdbc.queryForObject("select available_points from credit_accounts where user_id=?",Integer.class,user));
+    var mixed = new GenerationTaskService.CreateTask("比例9:16，比例16:9","1:1","2K",1,null,session);
+    var third = tx.execute(s -> tasks.create(user, "conflict", mixed));
+    assertEquals("1:1", third.aspectRatio());
+    assertEquals("2048x2048", third.imageParameters().size());
+    assertEquals(mixed.prompt(), third.prompt());
+    assertEquals(third.id(), tx.execute(s -> tasks.create(user, "conflict", mixed)).id());
+    assertEquals(93,jdbc.queryForObject("select available_points from credit_accounts where user_id=?",Integer.class,user));
   }
   @Test void oldCacheEvidenceIsUsedOnceWithoutMergingUncertainTasks() {
     var a=create(UUID.randomUUID(),"a"); var b=create(UUID.randomUUID(),"b"); var unknown=create(UUID.randomUUID(),"u");

@@ -23,13 +23,13 @@ class GenerationTaskServiceTest {
       UUID.fromString("00000000-0000-0000-0000-000000000001");
 
   @Test
-  void rejectsInvalidParametersBeforeTouchingTheLedger() {
+  void rejectsInvalidResolutionBeforeTouchingTheLedgerEvenWithAnUnknownRatio() {
     FakeJdbc jdbc = new FakeJdbc(100, List.of(100L));
     GenerationTaskService service = new GenerationTaskService(jdbc, new ObjectMapper());
 
     assertThrows(GenerationTaskService.InvalidTaskException.class,
         () -> service.create(USER_ID, "key", new GenerationTaskService.CreateTask(
-            "prompt", "5:4", "2K", 1, null)));
+            "prompt", "5:4", "8K", 1, null)));
     assertTrue(jdbc.updates.isEmpty());
   }
 

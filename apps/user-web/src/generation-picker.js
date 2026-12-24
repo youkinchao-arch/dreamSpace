@@ -65,6 +65,7 @@ export function mountGenerationPicker(bar, select, signal) {
     buttons.get(key).setAttribute('aria-expanded', 'true');
     panel.setAttribute('aria-label', t(label));
     panel.classList.toggle('generation-type-menu', isType);
+    panel.classList.toggle('ratio-menu', key === 'ratio');
     panel.replaceChildren();
     if (!isType) {
       const heading = document.createElement('div');
@@ -75,7 +76,11 @@ export function mountGenerationPicker(bar, select, signal) {
     const grid = document.createElement('div');
     grid.className = 'parameter-choices';
     grid.style.setProperty('--columns', columns);
-    for (const value of isType ? ['image', 'video'] : choices[key]) {
+    const values = isType ? ['image', 'video'] : choices[key];
+    // Keep Auto above complete rows of fixed ratios when available.
+    const autoRow = key === 'ratio' && values[0] === '智能' && (values.length - 1) % columns === 0;
+    if (autoRow) grid.classList.add('auto-row');
+    for (const value of values) {
       const option = document.createElement('button');
       option.type = 'button';
       option.tabIndex = -1;
@@ -105,7 +110,7 @@ export function mountGenerationPicker(bar, select, signal) {
     }
     panel.classList.remove('hidden');
     position();
-    (grid.querySelector('[aria-checked="true"]') || grid.firstElementChild)?.focus({ preventScroll: true });
+    (grid.querySelector('[aria-checked="true"]') || grid.firstElementChild)?.focus({ preventScroll: key !== 'ratio' });
   }
 
   for (const field of [generationType, ...fields]) {
@@ -142,11 +147,15 @@ export function mountGenerationPicker(bar, select, signal) {
     }
     const options = [...panel.querySelectorAll('button:not(:disabled)')];
     const i = options.indexOf(event.target);
-    const next = { ArrowLeft: i - 1, ArrowRight: i + 1, ArrowUp: i - active.columns,
+    let next = { ArrowLeft: i - 1, ArrowRight: i + 1, ArrowUp: i - active.columns,
       ArrowDown: i + active.columns, Home: 0, End: options.length - 1 }[event.key];
     if (next === undefined) return;
     event.preventDefault();
-    options[(next + options.length) % options.length]?.focus({ preventScroll: true });
+    if (panel.querySelector('.auto-row')) {
+      if (event.key === 'ArrowUp' && i <= active.columns) next = i === 0 ? options.length - 1 : 0;
+      if (event.key === 'ArrowDown' && (i === 0 || next >= options.length)) next = i === 0 ? 1 : 0;
+    }
+    options[(next + options.length) % options.length]?.focus({ preventScroll: active.key !== 'ratio' });
   }, { signal });
   const outside = event => {
     if (active && !panel.contains(event.target) && !buttons.get(active.key).contains(event.target)) close();
