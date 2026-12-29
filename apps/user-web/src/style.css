@@ -291,14 +291,36 @@
     .detail-layout:not(.has-detail-composer) .detail-image { max-width: min(78%, 820px); max-height: calc(100vh - 90px); }
     .detail-close { position: absolute; top: 28px; right: 28px; background: var(--surface-strong); }
     .pager { position: absolute; right: 28px; top: 48%; display: grid; gap: 20px; }
-    .detail-panel { min-width: 0; background: var(--surface); border-left: 1px solid var(--border); padding: 30px 32px; overflow: auto; }
-    .author-line { display: flex; align-items: center; gap: 10px; }
+    .detail-panel { container: detail / inline-size; min-width: 0; background: var(--surface); border-left: 1px solid var(--border); padding: 30px 32px; overflow: auto; }
+    .detail-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "author social" "title title" "date share"; align-items: center; gap: 0 10px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+    .author-line { grid-area: author; display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .author-line .author-identity-link strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .author-line .follow-btn { flex: none; white-space: nowrap; }
     .avatar { width: 32px; height: 32px; border-radius: 50%; background: var(--primary-soft); display: grid; place-items: center; color: var(--primary); font-weight: 500; }
     .follow-btn { height: 26px; padding: 0 9px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 12px; cursor: pointer; }
     .follow-btn:hover, .follow-btn.active { background: var(--surface-strong); }
-    .panel-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
-    .detail-copy { overflow-wrap: anywhere; color: var(--muted); margin: 28px 0 8px; }
-    .detail-date { color: var(--muted); font-size: 12px; padding-bottom: 24px; border-bottom: 1px solid var(--border); }
+    .panel-actions { grid-area: social; margin-left: auto; display: flex; align-items: center; gap: 8px; }
+    .detail-copy { grid-area: title; overflow-wrap: anywhere; color: var(--muted); margin: 28px 0 8px; }
+    .detail-date { grid-area: date; color: var(--muted); font-size: 12px; margin: 0; }
+    .share-artwork { grid-area: share; justify-self: end; display: inline-flex; align-items: center; justify-content: center; flex: none; gap: 6px; padding: 0 10px; min-height: 44px; border: none; background: transparent; color: var(--text); border-radius: var(--radius); cursor: pointer; font-size: 13px; }
+    .share-artwork svg { width: 16px; height: 16px; }
+    .share-artwork:hover, .share-artwork:focus-visible { background: var(--surface-strong); }
+    .detail-actions button[aria-busy="true"], .share-artwork[aria-busy="true"] { color: var(--muted); cursor: wait; }
+    @container detail (max-width: 365px) {
+      .detail-heading { grid-template-areas: "author author" "social share" "title title" "date date"; padding-bottom: 16px; }
+      .author-line { justify-content: space-between; }
+      .detail-heading .panel-actions { margin: 4px 0 0; gap: 4px; flex-wrap: wrap; }
+      .detail-heading .share-artwork { margin-top: 4px; }
+      .detail-copy { margin-top: 12px; }
+    }
+    @media (max-width: 767px) {
+      .detail-heading .author-identity-link, .detail-heading .follow-btn, .detail-heading .icon-btn, .detail-panel .detail-actions .action-btn { min-height: 44px; }
+      .detail-heading .icon-btn { min-width: 44px; }
+      .detail-actions, .detail-actions .action-btn { scroll-margin-block: 16px calc(88px + env(safe-area-inset-bottom)); }
+    }
+    .shared-state { display: grid; place-content: center; justify-items: center; gap: 14px; min-height: 90dvh; padding: 24px; text-align: center; }
+    .shared-state > div { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
+    .shared-state button { min-height: 44px; }
     .prompt-label { color: var(--muted); margin: 24px 0 10px; }
     .prompt-text { font-size: 15px; line-height: 1.85; margin: 0; }
     .prompt-text-collapsed { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 8; overflow: hidden; overflow-wrap: anywhere; }

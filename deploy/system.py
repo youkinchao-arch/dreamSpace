@@ -225,6 +225,10 @@ def ready(app, config, release):
         if not (request(port, "/api/user/inspirations/feed?category=recommended&limit=1", 200, '"items"', host, origin=origin)
                 and request(port, "/api/user/inspirations/tags?category=recommended&limit=1", 200, "[", host, origin=origin)):
             return False
+    if "public-inspiration-detail" in features:
+        # Invalid UUID distinguishes the new handler from a generic 404 even on an empty site.
+        if not request(port, "/api/user/inspirations/bad-id", 400, "", host, origin=origin, expected_body=b""):
+            return False
     if "user-slider" in features:
         # No password, email address or valid answer. The temporary puzzle expires on its own.
         if not request(port, "/api/user/auth/slider-challenges", 200, '"challengeId"', host,

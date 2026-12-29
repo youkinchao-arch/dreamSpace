@@ -30,6 +30,13 @@ public class PublicAuthorService {
       """;
   private static final String NAME = "coalesce(u.nickname,'用户' || right(replace(u.id::text,'-',''),8))";
   private static final String AVATAR = "case when u.avatar_object_key is not null then '/api/user/authors/' || u.id || '/avatar' end";
+  // The share endpoint and discovery feed expose the same public fields and publication rules.
+  private static final String PUBLIC_COLUMNS = "i.id,i.title,i.public_prompt,i.category,i.aspect_ratio,i.resolution,i.image_count,i.published_at,"
+        + "t.image_parameters->>'quality' as quality,t.image_parameters->>'outputFormat' as output_format,a.pixel_width,a.pixel_height,a.content_type,"
+        + "'/api/user/inspirations/' || i.asset_id || '/image' as image_url,u.id as author_id," + NAME + " as author_nickname," + AVATAR + " as author_avatar_url,"
+        + "(select count(*) from inspiration_likes x where x.inspiration_id=i.id) as like_count,(select count(*) from inspiration_favorites x where x.inspiration_id=i.id) as favorite_count,"
+        + "coalesce((select jsonb_agg(jsonb_build_object('id',tag.id,'slug',tag.slug,'name',tag.name) order by task_tag.position,tag.name) "
+        + "from generation_task_tags task_tag join inspiration_tags tag on tag.id=task_tag.tag_id and tag.status='active' where task_tag.task_id=t.id),'[]'::jsonb)::text as tags_json";
   private final ObjectMapper json;
   private static final TypeReference<List<Map<String,Object>>> TAG_LIST = new TypeReference<>() {};
   private static final Map<String,String> CATEGORY_NAMES = Map.of(
@@ -114,13 +121,7 @@ public class PublicAuthorService {
       }
     }
     args.add(limit + 1);
-    String sql = "select i.id,i.title,i.public_prompt,i.category,i.aspect_ratio,i.resolution,i.image_count,i.published_at,"
-        + "t.image_parameters->>'quality' as quality,t.image_parameters->>'outputFormat' as output_format,a.pixel_width,a.pixel_height,a.content_type,"
-        + "'/api/user/inspirations/' || i.asset_id || '/image' as image_url,u.id as author_id," + NAME + " as author_nickname," + AVATAR + " as author_avatar_url,"
-        + "(select count(*) from inspiration_likes x where x.inspiration_id=i.id) as like_count,(select count(*) from inspiration_favorites x where x.inspiration_id=i.id) as favorite_count,"
-        + "coalesce((select jsonb_agg(jsonb_build_object('id',tag.id,'slug',tag.slug,'name',tag.name) order by task_tag.position,tag.name) "
-        + "from generation_task_tags task_tag join inspiration_tags tag on tag.id=task_tag.tag_id and tag.status='active' where task_tag.task_id=t.id),'[]'::jsonb)::text as tags_json,"
-        + "i.sort_order,i.created_at " + FROM + where
+    String sql = "select " + PUBLIC_COLUMNS + ",i.sort_order,i.created_at " + FROM + where
         + (legacyCursor ? " order by coalesce(i.published_at,i.created_at) desc,i.id desc"
             : " order by i.sort_order desc,i.published_at desc nulls last,i.created_at desc,i.id desc")
         + " limit ?";
@@ -138,6 +139,15 @@ public class PublicAuthorService {
       next = Base64.getUrlEncoder().withoutPadding().encodeToString(key.getBytes(StandardCharsets.UTF_8));
     }
     return new InspirationPage(List.copyOf(items), next);
+  }
+
+  public Map<String,Object> inspirationDetail(UUID id, java.util.function.Predicate<String> exists) {
+    var rows = jdbc.queryForList("select " + PUBLIC_COLUMNS + ",a.object_key " + FROM + VISIBLE + " and i.id=?", id);
+    if (rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+    var row = rows.getFirst();
+    var key = (String) row.remove("object_key");
+    if (key == null || !exists.test(key)) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+    return publicFeedItem(row);
   }
 
   public List<Map<String,Object>> inspirationTagSuggestions(String category, String query, int requestedLimit) {

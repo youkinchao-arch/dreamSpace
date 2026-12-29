@@ -69,6 +69,12 @@ public class InspirationController {
     return ResponseEntity.badRequest().header(HttpHeaders.CACHE_CONTROL,"no-store").build();
   }
 
+  @GetMapping("/{inspirationId}")
+  public ResponseEntity<Map<String,Object>> detail(@PathVariable UUID inspirationId) {
+    var work = inspirations.inspirationDetail(inspirationId, storage::exists);
+    return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL, "no-store").body(work);
+  }
+
   @GetMapping("/{assetId}/image")
   public ResponseEntity<InputStreamResource> image(@PathVariable UUID assetId) {
     final java.util.Map<String,Object> asset;

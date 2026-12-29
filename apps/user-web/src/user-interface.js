@@ -5,6 +5,7 @@ import { mountRechargeRedeem } from './recharge-redeem.js';
 import { mountPersonalHome } from './personal-home.js';
 import { mountPublicAuthor, authorRouteId, isOwnAuthor, escapePublicText, pixelDimensions } from './public-author.js';
 import { createInspirationDiscovery } from './inspiration-discovery.js';
+import { detailId, detailLogin, detailLoginHash, publicWorkLoader } from './inspiration-share.js';
 import { mountCreditHistory } from './credit-history.js';
 import { accountSection, accountRoute, mountAccountCenter, mountAccountPicker } from './account-center.js';
 import { mountDateRangePicker } from '../../../packages/ui/date-range-picker.js';
@@ -61,7 +62,7 @@ function observeComposerSpace(timeline, composer, signal) {
 // Interaction controller migrated from the frozen Demo and the existing API integration.
 // Vue owns the compiled page shell; this controller preserves its DOM interactions.
 // Keep markup/classes aligned with prototype/demo-user/index.html.
-export function mountUserInterface(conversations, slider) {
+export function mountUserInterface(conversations, slider, artworkShare) {
   const lifecycle = new AbortController();
   const timers = new Set();
   const setTimeout = (callback, delay) => {
@@ -294,6 +295,86 @@ const demoArtworks = [
     const protectedRoutes = new Set(['generate', 'profile', 'recharge', 'redeem', 'billing', 'orders']);
     let personalHome, publicAuthor, currentAuthorId = null, sessionIdentityReady = Promise.resolve();
     let detailArtworks = [], detailReturnAuthor = null;
+    let sharedId = null, standaloneDetail = false, resumeFocus = null, checkingAction = null;
+    const creationActions = ['makeSame', 'useReference'].map(id => document.getElementById(id));
+    function clearActionCheck() {
+      checkingAction = null;
+      for (const button of creationActions) button.removeAttribute('aria-busy');
+    }
+    const shareButton = document.getElementById('shareArtwork');
+    const sharedMessage = document.getElementById('sharedMessage');
+    const sharedRetry = document.getElementById('sharedRetry');
+    const detailLayout = document.querySelector('.detail-layout');
+    const requestWork = publicWorkLoader((url, options) => window.fetch(url, options), (item, context) => {
+      shareButton.removeAttribute('aria-busy');
+      if (!item) return showDetailState('share.unavailable');
+      if (context.share) {
+        shareButton.focus({ preventScroll: true });
+        void artworkShare.open(item.id);
+        return;
+      }
+      const index = context.collection?.findIndex(work => work.id === item.id) ?? -1;
+      const group = index >= 0 ? context.collection.slice() : [item];
+      if (index >= 0) group[index] = item;
+      openDetail(Math.max(0,index), group, context.author, context.standalone || index < 0);
+      if (context.action === 'download') { void downloadCurrentArtwork(); return; }
+      if (context.action) {
+        const button = document.getElementById(context.action === 'reference' ? 'useReference' : 'makeSame');
+        button.focus({ preventScroll: true });
+        button.closest('.detail-actions').scrollIntoView({ block: 'nearest' });
+      }
+    }, context => {
+      if (context.share) {
+        shareButton.removeAttribute('aria-busy');
+        showToast(() => t('errors.loadUnavailableShort'));
+      } else showDetailState('errors.loadUnavailableShort', true);
+    });
+    function leaveSharedWork() {
+      clearActionCheck();
+      requestWork.cancel();
+      artworkShare.close();
+      shareButton.removeAttribute('aria-busy');
+      sharedId = resumeFocus = null;
+    }
+    function showDetailState(key, retry = false) {
+      requestWork.cancel();
+      artworkShare.close();
+      shareButton.removeAttribute('aria-busy');
+      closeQuickComposer(false);
+      detailArtworks = [];
+      detailReturnAuthor = null;
+      state.selected = 0;
+      detailLayout.classList.add('hidden');
+      const image = document.getElementById('detailImage');
+      image.onerror = image.onload = null;
+      image.removeAttribute('src');
+      image.alt = '';
+      for (const id of ['detailTitle','detailAuthor','detailPrompt','detailTags','detailSpecs','detailDate','detailFile','detailAvatar']) {
+        document.getElementById(id).replaceChildren();
+      }
+      document.getElementById('sharedState').classList.remove('hidden');
+      sharedRetry.classList.toggle('hidden', !retry);
+      bindText(sharedMessage, () => t(key));
+      sharedMessage.focus({ preventScroll: true });
+    }
+    function loadSharedWork(id, action = null) {
+      const returning = detailArtworks[state.selected]?.id === id;
+      const context = { action, collection: returning ? detailArtworks : null, author: returning ? detailReturnAuthor : null, standalone: !returning || standaloneDetail };
+      leaveSharedWork();
+      sharedId = id;
+      resumeFocus = action;
+      route('detail');
+      showDetailState('common.loading');
+      void requestWork.load(id, context);
+    }
+    shareButton.addEventListener('click', () => {
+      const item = detailArtworks[state.selected];
+      if (!item || shareButton.hasAttribute('aria-busy')) return;
+      shareButton.setAttribute('aria-busy', 'true');
+      void requestWork.load(item.id, { share: true });
+    });
+    sharedRetry.addEventListener('click', () => { if (sharedId) loadSharedWork(sharedId, resumeFocus); });
+    document.getElementById('sharedBack').addEventListener('click', () => route('inspiration', { newSearch: true }));
     const toast = document.getElementById('toast');
     const sessionTimelines = new Map();
     const serverTasks = new Map();
@@ -334,6 +415,11 @@ const demoArtworks = [
       renderSocialStatus({ likeCount: item.likeCount, favoriteCount: item.favoriteCount, liked: false, favorited: false });
       const follow = document.getElementById('detailFollow');
       follow.classList.toggle('hidden', !item.authorId || item.authorId === state.userId);
+      if (!state.loggedIn && state.authToken) {
+        await sessionIdentityReady;
+        if (state.page !== 'detail' || detailArtworks[state.selected] !== item || lifecycle.signal.aborted) return;
+        follow.classList.toggle('hidden', !item.authorId || item.authorId === state.userId);
+      }
       if (!state.loggedIn || !item.id) return;
       try {
         const [status, followStatus] = await Promise.all([socialRequest(`/api/user/social/inspirations/${item.id}`), item.authorId ? socialRequest(`/api/user/social/authors/${item.authorId}`) : null]);
@@ -599,6 +685,7 @@ const demoArtworks = [
           if (state.currentSessionId && hasDraft(previousDraft)) phoneDrafts.set(state.currentSessionId, previousDraft);
           phoneDrafts.delete(null);
         }
+        leaveSharedWork();
         closeQuickComposer(page === 'generate' || state.pendingIntent?.type === 'transfer');
       }
       const previous = state.page;
@@ -616,11 +703,10 @@ const demoArtworks = [
         cancelAuthRequests();
         document.getElementById('loginSubmit').disabled = false;
         bindText(document.getElementById('loginError'), () => '');
-        if (!state.loggedIn) paymentReturn = null;
-        if (state.authMode === 'register') setAuthMode('login');
+        if (!state.loggedIn) { paymentReturn = null; state.pendingIntent = null; }
+        if (state.authMode === 'register' || page === 'detail') setAuthMode('login');
         document.getElementById('passwordInput').value = '';
         document.getElementById('verificationCodeInput').value = '';
-        if (!state.loggedIn) state.pendingIntent = null;
       }
       if (page !== previous) state.previousPage = previous;
       if (previous === 'generate' && page !== previous) conversations.close(false);
@@ -646,7 +732,7 @@ const demoArtworks = [
         if (currentAuthorId) void publicAuthor?.enter(currentAuthorId, { focusWorkId: options.focusWorkId });
       }
       if (page === 'inspiration') {
-        const returning = previous === 'detail' && !detailReturnAuthor && !options.newSearch && detailArtworks[state.selected];
+        const returning = previous === 'detail' && !standaloneDetail && !detailReturnAuthor && !options.newSearch && detailArtworks[state.selected];
         if (returning) void restoreInspiration(returning);
         else void discovery.load(filters, { refresh: true });
       }
@@ -664,7 +750,10 @@ const demoArtworks = [
         loadGenerationOptions();
         void ensureHistory();
       }
-      const nextHash = page === 'author' ? 'author/' + currentAuthorId : page === 'orders' ? 'billing/orders' : page;
+      const workId = page === 'detail' && (sharedId || detailArtworks[state.selected]?.id);
+      const nextHash = page === 'author' ? 'author/' + currentAuthorId : page === 'orders' ? 'billing/orders'
+        : page === 'detail' && workId ? 'detail/' + workId
+        : page === 'login' && state.pendingIntent?.type === 'artwork' ? detailLoginHash(state.authMode, state.pendingIntent) || 'login' : page;
       if (location.hash !== '#' + nextHash) window.location.hash = nextHash;
       if (!section) window.scrollTo(0, 0);
     }
@@ -735,9 +824,16 @@ const demoArtworks = [
       toggle.classList.toggle('hidden', !overflowing && prompt.classList.contains('prompt-text-collapsed'));
     }
 
-    function openDetail(index, collection = detailArtworks, returnAuthor = detailReturnAuthor) {
+    function openDetail(index, collection = detailArtworks, returnAuthor = detailReturnAuthor, standalone = false) {
       const item = collection[index];
       if (!item) return;
+      leaveSharedWork();
+      standaloneDetail = standalone;
+      sharedId = item.id;
+      document.getElementById('sharedState').classList.add('hidden');
+      detailLayout.classList.remove('hidden');
+      detailLayout.querySelector('.pager').classList.toggle('hidden', collection.length <= 1);
+      shareButton.classList.toggle('hidden', !detailId('detail/' + item.id));
       detailArtworks = collection; detailReturnAuthor = returnAuthor; state.selected = index;
       closeQuickComposer(false);
       document.querySelector('.detail-panel').scrollTop = 0;
@@ -746,7 +842,11 @@ const demoArtworks = [
         t('generation.fileInfo') + '   ' + fileDescription(width, height, item.contentType));
       renderFile(item.pixelWidth, item.pixelHeight);
       image.onload = () => renderFile(image.naturalWidth, image.naturalHeight);
-      image.onerror = () => bindText(document.getElementById('detailFile'), () => t('errors.imageDisplay'));
+      image.onerror = () => {
+        if (state.page !== 'detail' || detailArtworks[state.selected] !== item) return;
+        if (standaloneDetail) showDetailState('errors.imageDisplay', true);
+        else bindText(document.getElementById('detailFile'), () => t('errors.imageDisplay'));
+      };
       image.src = item.image;
       image.alt = item.title;
       bindText(document.getElementById('detailAuthor'),()=>item.authorIsDefault?t('profile.creator'):item.author);
@@ -786,6 +886,7 @@ const demoArtworks = [
         chip.append(label, value);
         chips.append(chip);
       }
+      renderFollowButton(document.getElementById('detailFollow'), false);
       void loadDetailSocial(item);
       document.getElementById('prevArtwork').disabled = index === 0;
       document.getElementById('nextArtwork').disabled = index === detailArtworks.length - 1;
@@ -809,9 +910,21 @@ const demoArtworks = [
       applyDraft();
     }
 
-    function transferToGenerate(withReference) {
+    function transferToGenerate(withReference, checked = false) {
       const item = detailArtworks[state.selected];
-      if (!item || submitting) return;
+      if (!item || submitting || checkingAction) return;
+      // A session may have expired while the visitor was reading the public work.
+      if (state.authToken && !checked) {
+        void resumeDetailAction(item, withReference);
+        return;
+      }
+      if (!state.loggedIn) {
+        state.pendingIntent = { type: 'artwork', id: item.id, action: withReference ? 'reference' : 'recreate' };
+        setAuthMode('register');
+        route('login');
+        document.getElementById('usernameInput').focus({ preventScroll: true });
+        return;
+      }
       if (upload.busy || referenceImportRequest || upload.pending) {
         showToast(() => t(upload.busy || referenceImportRequest ? 'generation.referenceUploadInProgress' : 'generation.refUploadFailed'));
         return;
@@ -820,11 +933,6 @@ const demoArtworks = [
       previousDraft ??= state.draft;
       const { draft, missing } = draftFromWork(item, choices);
       state.draft = draft;
-      if (withReference && !state.loggedIn) {
-        state.pendingIntent = { type: 'transfer', withReference: true, referenceUrl: item.image, usedDefaults: missing.length > 0 };
-        route('login', { skipAuth: true });
-        return;
-      }
       const composer = document.getElementById('generateComposer');
       document.getElementById('detailPage').append(composer);
       composer.classList.add('detail-composer');
@@ -835,6 +943,23 @@ const demoArtworks = [
       if (withReference) void importPublicReference(item.image);
       if (missing.length) showToast(() => t('generation.useDefaults'));
       else if (!withReference) showToast(() => t('generation.promptApplied'));
+    }
+
+    async function resumeDetailAction(item, withReference) {
+      const check = checkingAction = {};
+      for (const button of creationActions) button.setAttribute('aria-busy', 'true');
+      const current = () => checkingAction === check && state.page === 'detail'
+        && detailArtworks[state.selected] === item && !lifecycle.signal.aborted;
+      try {
+        await sessionIdentityReady;
+        if (!current()) return;
+        if (state.authToken && !await validateStoredSession() && state.authToken) return;
+        if (!current()) return;
+        clearActionCheck();
+        transferToGenerate(withReference, true);
+      } finally {
+        if (checkingAction === check) clearActionCheck();
+      }
     }
 
     function submitDetailGeneration() {
@@ -2589,9 +2714,15 @@ const demoArtworks = [
     });
     let loginAttempt = 0;
     document.getElementById('loginClose').addEventListener('click', () => {
+      const intent = state.pendingIntent;
       state.pendingIntent = null;
+      if (intent?.type === 'artwork') {
+        history.replaceState(history.state, '', '#detail/' + intent.id);
+        return loadSharedWork(intent.id, intent.action);
+      }
       const back = state.previousPage;
-      route(back === 'author' && currentAuthorId || back === 'detail' && detailArtworks.length ? back : 'inspiration');
+      if (back === 'detail' && detailArtworks[state.selected]) return loadSharedWork(detailArtworks[state.selected].id);
+      route(back === 'author' && currentAuthorId ? back : 'inspiration');
     });
     const loginModeButton = document.getElementById('loginModeButton');
     const registerModeButton = document.getElementById('registerModeButton');
@@ -2645,7 +2776,9 @@ const demoArtworks = [
       agreement.disabled = !registering;
       agreement.checked = false;
       bindText(document.getElementById('loginTitle'), () => registering ? t("auth.registerTitle") : t("auth.loginTitle"));
-      bindText(document.getElementById('loginSubtitle'), () => registering ? t("auth.registerCopy") : t("auth.loginCopy"));
+      const returningToArt = state.pendingIntent?.type === 'artwork';
+      bindText(document.getElementById('loginSubtitle'), () =>
+        returningToArt ? t('share.authReturn') : registering ? t("auth.registerCopy") : t("auth.loginCopy"));
       bindText(document.getElementById('usernameLabel'), () => registering ? t("auth.email") : t("auth.emailOrAccount"));
       bindText(document.getElementById('passwordLabel'), () => registering ? t("auth.setPassword") : t("auth.password"));
       bindText(document.getElementById('loginSubmit'), () => registering ? t("auth.register") : t("auth.signIn"));
@@ -2656,8 +2789,14 @@ const demoArtworks = [
       updateCodeButton();
       bindText(document.getElementById('loginError'), () => '');
     }
-    loginModeButton.addEventListener('click', () => setAuthMode('login'));
-    registerModeButton.addEventListener('click', () => setAuthMode('register'));
+    function selectAuthMode(mode) {
+      if (mode === state.authMode) return;
+      setAuthMode(mode);
+      const nextHash = detailLoginHash(mode, state.pendingIntent);
+      if (nextHash) history.replaceState(history.state, '', '#' + nextHash);
+    }
+    loginModeButton.addEventListener('click', () => selectAuthMode('login'));
+    registerModeButton.addEventListener('click', () => selectAuthMode('register'));
     sendVerificationButton.addEventListener('click', async () => {
       const email = document.getElementById('usernameInput').value.trim();
       const error = document.getElementById('loginError');
@@ -2745,7 +2884,11 @@ const demoArtworks = [
       syncAccountState();
       const intent = state.pendingIntent;
       state.pendingIntent = null;
-      if (intent?.type === 'transfer') {
+      if (intent?.type === 'artwork') {
+        history.replaceState(history.state, '', '#detail/' + intent.id);
+        loadSharedWork(intent.id, intent.action);
+      }
+      else if (intent?.type === 'transfer') {
         route('generate', { skipAuth: true, editDraft: true });
         if (intent.withReference && intent.referenceUrl) void importPublicReference(intent.referenceUrl);
         if (intent.usedDefaults) showToast(() => t('generation.useDefaults'));
@@ -2753,12 +2896,11 @@ const demoArtworks = [
       }
       else if (intent?.type === 'route') {
         if (intent.page === 'author') void openAuthorPage(currentAuthorId);
-        else if (intent.page === 'detail') openDetail(state.selected);
+        else if (intent.page === 'detail') loadSharedWork(detailArtworks[state.selected].id);
         else route(intent.page, { freshSession: true });
       }
       else if (intent?.type === 'download') {
-        openDetail(state.selected);
-        downloadCurrentArtwork();
+        loadSharedWork(detailArtworks[state.selected].id, 'download');
       }
       else { route('profile', { freshSession: true }); showToast(() => registering ? t("auth.registered") : t("auth.signedIn")); }
     });
@@ -3033,13 +3175,14 @@ const demoArtworks = [
         }
       }
       if (event.key === 'Escape' && !legalBackdrop.classList.contains('hidden')) { closeLegal(); return; }
-      if (state.page !== 'detail' || event.defaultPrevented || event.target.closest?.('#generateComposer, .parameter-menu')) return;
+      if (state.page !== 'detail' || event.defaultPrevented || document.querySelector('dialog[open]')
+          || event.target.closest?.('dialog, #generateComposer, .parameter-menu')) return;
       if (event.key === 'Escape') closePublicDetail();
       if (event.key === 'ArrowUp' && state.selected > 0) openDetail(state.selected - 1);
       if (event.key === 'ArrowDown' && state.selected < detailArtworks.length - 1) openDetail(state.selected + 1);
     });
 
-    void discovery.load(filters);
+    if (!detailId(location.hash) && !detailLogin(location.hash)) void discovery.load(filters);
     renderSearchHistory();
     applyDraft();
     renderNewConversationState();
@@ -3064,7 +3207,19 @@ const demoArtworks = [
         bindText(document.getElementById('sessionStatus'), () => t('account.sessionRetry'));
         return;
       }
-      if (id === recoveryId && !waiting.classList.contains('hidden')) route(page, { freshSession: valid });
+      if (id === recoveryId && !waiting.classList.contains('hidden')) {
+        const intent = detailLogin(location.hash);
+        if (intent && valid) {
+          state.pendingIntent = null;
+          history.replaceState(history.state, '', '#detail/' + intent.id);
+          return loadSharedWork(intent.id, intent.action);
+        }
+        if (intent) {
+          state.pendingIntent = intent;
+          setAuthMode(intent.mode);
+        }
+        route(page, { freshSession: valid });
+      }
     }
     document.getElementById('sessionRetry').addEventListener('click', () => recoverSession(resumePage));
     function captureReturn() {
@@ -3083,6 +3238,30 @@ const demoArtworks = [
         captureReturn();
         if (paymentReturn) hash = 'recharge';
       }
+      const workId = detailId(hash);
+      const intent = detailLogin(hash);
+      if (workId) {
+        if (initial && state.authToken) sessionIdentityReady = validateStoredSession();
+        if (state.page !== 'detail' || sharedId !== workId) loadSharedWork(workId);
+        return;
+      }
+      if (intent) {
+        if (state.loggedIn) {
+          history.replaceState(history.state, '', '#detail/' + intent.id);
+          loadSharedWork(intent.id, intent.action);
+        } else if (state.authToken) {
+          void recoverSession('login');
+        } else if (state.page !== 'login' || detailLoginHash(state.authMode,state.pendingIntent) !== hash) {
+          state.pendingIntent = intent;
+          setAuthMode(intent.mode);
+          route('login');
+        }
+        return;
+      }
+      if (state.page === 'login' && state.pendingIntent?.type === 'artwork') {
+        state.pendingIntent = null;
+        setAuthMode('login');
+      }
       const authorId = authorRouteId(hash);
       const page = accountRoute(hash) || (['generate', 'login', 'detail', 'inspiration'].includes(hash) ? hash : 'inspiration');
       if (initial && state.authToken) {
@@ -3093,7 +3272,11 @@ const demoArtworks = [
         if (state.page !== 'author' || authorId !== currentAuthorId) void openAuthorPage(authorId);
         return;
       }
-      if (page === 'detail' && !detailArtworks.length) return route('inspiration');
+      if (page === 'detail') {
+        const work = detailArtworks[state.selected];
+        if (!work) return route('inspiration');
+        return loadSharedWork(work.id);
+      }
       if (page !== state.page || (page === 'recharge' && paymentReturn) || !pages.session.classList.contains('hidden')) route(page);
     }
     readRoute(true);
@@ -3114,6 +3297,7 @@ const demoArtworks = [
       if (event.persisted) {
         checkSharedAccount();
         if (state.loggedIn && accountSection(state.page)) void refreshBalance();
+        if (state.page === 'detail' && sharedId && !previousDraft) loadSharedWork(sharedId);
       }
     }, { signal: lifecycle.signal });
     onLocaleChange(() => {
@@ -3126,6 +3310,7 @@ const demoArtworks = [
     if (window.lucide) lucide.createIcons({ attrs: { width: 18, height: 18, 'stroke-width': 1.8 } });
 
   return () => {
+    leaveSharedWork();
     slider.cancel();
     lifecycle.abort();
     upload.reset();
