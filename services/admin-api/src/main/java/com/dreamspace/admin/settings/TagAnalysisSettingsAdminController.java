@@ -24,8 +24,11 @@ public class TagAnalysisSettingsAdminController {
   public TagAnalysisSettingsView get() {
     Map<String,Object> row = jdbc.queryForMap("""
         select s.enabled,s.version,s.updated_by,s.updated_at,
-          (m.provider_code<>'' and m.provider_name<>'' and m.provider_model_id<>'' and m.base_url<>'' and m.encrypted_api_key is not null) model_configured
-        from system_tag_analysis_settings s cross join ai_tag_model_config m where s.id=1 and m.id=1
+          coalesce((m.provider_code<>'' and m.provider_name<>'' and m.provider_model_id<>''
+            and m.base_url<>'' and m.encrypted_api_key is not null and m.status='active'), false) model_configured
+        from system_tag_analysis_settings s
+        left join ai_tag_model_configs m on m.status='active'
+        where s.id=1
         """);
     boolean configured = Boolean.TRUE.equals(row.get("model_configured"));
     String reason = configured ? "AI 标签分析服务尚未接入，当前阶段保持关闭。"

@@ -1,36 +1,174 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue';
-import { RefreshCw, Save, ShieldCheck, Sparkles } from 'lucide-vue-next';
+import { Plus, RefreshCw, Save, ShieldCheck, Sparkles, X } from 'lucide-vue-next';
 import { AdminApiError, type AiTagModelSettings, type createAdminApi } from '../admin-api';
-const props=defineProps<{api:ReturnType<typeof createAdminApi>;canWrite:boolean}>();
-const snapshot=ref<AiTagModelSettings>(),loading=ref(false),saving=ref(false),error=ref(''),notice=ref('');
-const draft=reactive({providerCode:'',providerName:'',providerModelId:'',protocol:'openai_chat' as 'openai_chat'|'custom',baseUrl:'',apiKey:'',timeoutMs:30000,maxRetries:1});
-const baseline=ref('');
-const clean=()=>JSON.stringify({...draft,apiKey:''});
-const dirty=computed(()=>!!baseline.value&&clean()!==baseline.value||Boolean(draft.apiKey));
-const valid=computed(()=>/^[a-z0-9][a-z0-9._-]{0,63}$/.test(draft.providerCode.trim().toLowerCase())&&!!draft.providerName.trim()&&!!draft.providerModelId.trim()&&/^https?:\/\/[^\s/?#]+(?:\/[^\s?#]*)?$/.test(draft.baseUrl.trim())&&draft.timeoutMs>=1000&&draft.timeoutMs<=300000&&draft.maxRetries>=0&&draft.maxRetries<=5&&(Boolean(draft.apiKey.trim())||Boolean(snapshot.value?.keyConfigured)));
-function accept(value:AiTagModelSettings){snapshot.value=value;Object.assign(draft,{providerCode:value.providerCode,providerName:value.providerName,providerModelId:value.providerModelId,protocol:value.protocol,baseUrl:value.baseUrl,apiKey:'',timeoutMs:value.timeoutMs,maxRetries:value.maxRetries});baseline.value=clean();}
-async function load(){loading.value=true;error.value='';try{accept(await props.api.aiTagModelSettings());}catch(e){error.value=e instanceof AdminApiError?e.message:'标签模型配置读取失败，请重试。';}finally{loading.value=false;}}
-async function save(){if(saving.value||!props.canWrite||!snapshot.value||!valid.value||!dirty.value)return;saving.value=true;error.value='';notice.value='';try{accept(await props.api.saveAiTagModelSettings({...draft,providerCode:draft.providerCode.trim().toLowerCase(),providerName:draft.providerName.trim(),providerModelId:draft.providerModelId.trim(),baseUrl:draft.baseUrl.trim().replace(/\/+$/,''),apiKey:draft.apiKey,expectedVersion:snapshot.value.version}));notice.value='AI 标签模型配置已加密保存。当前没有外部连通性测试，也不会用于图片生成。';}catch(e){error.value=e instanceof AdminApiError?e.message:'标签模型配置保存失败，请重试。';}finally{saving.value=false;}}
+
+const props = defineProps<{api:ReturnType<typeof createAdminApi>;canWrite:boolean}>();
+const models = ref<AiTagModelSettings[]>([]);
+const loading = ref(false);
+const saving = ref(false);
+const togglingId = ref('');
+const deletingId = ref('');
+const error = ref('');
+const notice = ref('');
+const modal = ref(false);
+const editing = ref<AiTagModelSettings>();
+const baseline = ref('');
+const form = reactive({
+  displayName:'', modelCode:'', providerCode:'', providerName:'', providerModelId:'',
+  protocol:'openai_chat' as 'openai_chat'|'custom', baseUrl:'', apiKey:'',
+  timeoutMs:30000, maxRetries:1, enabled:false,
+});
+
+const clean = () => JSON.stringify({...form, apiKey:''});
+const dirty = computed(() => clean() !== baseline.value || Boolean(form.apiKey));
+const valid = computed(() =>
+  !!form.displayName.trim()
+  && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(form.modelCode.trim().toLowerCase())
+  && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(form.providerCode.trim().toLowerCase())
+  && !!form.providerName.trim()
+  && !!form.providerModelId.trim()
+  && /^https?:\/\/[^\s/?#]+(?:\/[^\s?#]*)?$/.test(form.baseUrl.trim())
+  && form.timeoutMs >= 1000 && form.timeoutMs <= 300000
+  && form.maxRetries >= 0 && form.maxRetries <= 5
+  && (!!form.apiKey.trim() || Boolean(editing.value?.keyConfigured))
+);
+
+function setForm(model?:AiTagModelSettings) {
+  Object.assign(form, {
+    displayName:model?.displayName || '', modelCode:model?.modelCode || '',
+    providerCode:model?.providerCode || '', providerName:model?.providerName || '',
+    providerModelId:model?.providerModelId || '', protocol:model?.protocol || 'openai_chat',
+    baseUrl:model?.baseUrl || '', apiKey:'', timeoutMs:model?.timeoutMs || 30000,
+    maxRetries:model?.maxRetries ?? 1, enabled:model?.status === 'active',
+  });
+  baseline.value = clean();
+}
+
+function openModel(model?:AiTagModelSettings) {
+  editing.value = model;
+  setForm(model);
+  error.value = '';
+  notice.value = '';
+  modal.value = true;
+}
+
+function closeModal() {
+  if (saving.value) return;
+  modal.value = false;
+  editing.value = undefined;
+}
+
+async function load() {
+  loading.value = true;
+  error.value = '';
+  try { models.value = await props.api.aiTagModelSettings(); }
+  catch (e) { error.value = e instanceof AdminApiError ? e.message : '标签模型列表读取失败，请重试。'; }
+  finally { loading.value = false; }
+}
+
+async function save() {
+  if (saving.value || !props.canWrite || !valid.value || !dirty.value) return;
+  saving.value = true;
+  error.value = '';
+  notice.value = '';
+  const payload = {
+    displayName:form.displayName.trim(), modelCode:form.modelCode.trim().toLowerCase(),
+    providerCode:form.providerCode.trim().toLowerCase(), providerName:form.providerName.trim(),
+    providerModelId:form.providerModelId.trim(), protocol:form.protocol,
+    baseUrl:form.baseUrl.trim().replace(/\/+$/, ''), apiKey:form.apiKey,
+    timeoutMs:Number(form.timeoutMs), maxRetries:Number(form.maxRetries), enabled:form.enabled,
+    ...(editing.value ? { expectedVersion:editing.value.version } : {}),
+  };
+  try {
+    if (editing.value) await props.api.saveAiTagModelSettings(editing.value.id, payload);
+    else await props.api.createAiTagModelSettings(payload);
+    await load();
+    closeModal();
+  } catch (e) {
+    error.value = e instanceof AdminApiError ? e.message : '标签模型保存失败，请重试。';
+  } finally { saving.value = false; }
+}
+
+async function toggle(model:AiTagModelSettings) {
+  if (!props.canWrite || togglingId.value) return;
+  togglingId.value = model.id;
+  error.value = '';
+  try { await props.api.toggleAiTagModelSettings(model.id, model.status !== 'active', model.version); await load(); }
+  catch (e) { error.value = e instanceof AdminApiError ? e.message : '标签模型启用状态更新失败，请重试。'; }
+  finally { togglingId.value = ''; }
+}
+
+async function remove(model:AiTagModelSettings) {
+  if (!props.canWrite || deletingId.value) return;
+  if (model.status === 'active') { error.value = '启用中的模型不能删除，请先停用。'; return; }
+  if (!confirm(`确认删除模型“${model.displayName}”（${model.modelCode}）？`)) return;
+  deletingId.value = model.id;
+  error.value = '';
+  try { await props.api.deleteAiTagModelSettings(model.id); await load(); }
+  catch (e) { error.value = e instanceof AdminApiError ? e.message : '标签模型删除失败，请重试。'; }
+  finally { deletingId.value = ''; }
+}
+
 onMounted(load);
 </script>
+
 <template>
-<section class="panel ai-tag-model-settings" aria-labelledby="ai-tag-model-title">
-  <div class="panel-head"><div><strong id="ai-tag-model-title">AI 标签分析模型</strong><p class="meta">独立于图片生成模型，不参与生图主备路由。密钥加密保存，读取时不回显。</p></div><button class="btn" type="button" :disabled="loading||saving" @click="load"><RefreshCw class="ui-icon" aria-hidden="true"/>刷新</button></div>
-  <div v-if="loading&&!snapshot" class="empty" role="status">正在读取标签模型配置…</div>
-  <div v-else>
+  <section class="panel ai-tag-model-settings" aria-labelledby="ai-tag-model-title">
+    <div class="panel-head ai-tag-model-head">
+      <div>
+        <strong id="ai-tag-model-title">AI 标签分析模型</strong>
+        <p class="meta">可配置多个 · 同时仅一个启用</p>
+      </div>
+      <div class="ai-tag-model-actions">
+        <button class="btn" type="button" :disabled="loading" @click="load"><RefreshCw class="ui-icon" :class="{'settings-spin':loading}" aria-hidden="true"/>刷新</button>
+        <button class="btn primary" type="button" :disabled="!canWrite" @click="openModel()"><Plus class="ui-icon" aria-hidden="true"/>新增模型配置</button>
+      </div>
+    </div>
     <p v-if="!canWrite" class="settings-readonly"><ShieldCheck class="ui-icon" aria-hidden="true"/>当前工号仅可查看标签模型配置。</p>
     <div class="notice compact ai-tag-model-notice"><Sparkles class="ui-icon" aria-hidden="true"/><span>此阶段只保存模型连接参数。系统分析开关保持关闭，尚未接入分析执行器。</span></div>
-    <form class="ai-tag-model-form" @submit.prevent="save">
-      <fieldset :disabled="!canWrite||saving">
-        <div class="settings-form-grid"><label class="field">厂商编码<input v-model="draft.providerCode" class="input" maxlength="64" placeholder="例如 openai" required></label><label class="field">厂商名称<input v-model="draft.providerName" class="input" maxlength="128" required></label><label class="field">厂商模型名称 / ID<input v-model="draft.providerModelId" class="input" maxlength="128" required></label><label class="field">协议<select v-model="draft.protocol" class="select"><option value="openai_chat">OpenAI 兼容 Chat Completions</option><option value="custom">自定义兼容协议</option></select></label><label class="field ai-tag-model-url">API Base URL<input v-model="draft.baseUrl" class="input" type="url" maxlength="2048" placeholder="https://api.example.com/v1" required></label><label class="field">API Key<input v-model="draft.apiKey" class="input" type="password" autocomplete="new-password" spellcheck="false" :placeholder="snapshot?.keyConfigured?'已加密保存，留空保持原值':'请输入 API Key'" :required="!snapshot?.keyConfigured"></label><label class="field">超时（毫秒）<input v-model.number="draft.timeoutMs" class="input" type="number" min="1000" max="300000" step="1000" required></label><label class="field">失败重试次数<input v-model.number="draft.maxRetries" class="input" type="number" min="0" max="5" required></label></div>
-      </fieldset>
-      <p v-if="error" class="settings-inline-error" role="alert">{{error}}</p><p v-if="notice" class="pricing-notice" role="status">{{notice}}</p>
-      <footer class="pricing-footer"><p class="meta">版本 {{snapshot?.version||'—'}}<span v-if="snapshot?.updatedAt"> · 更新于 {{new Date(snapshot.updatedAt).toLocaleString('zh-CN')}}</span><span v-if="dirty"> · 有未保存修改</span></p><button class="btn primary" type="submit" :disabled="!canWrite||saving||!valid||!dirty"><Save class="ui-icon" aria-hidden="true"/>{{saving?'保存中…':'保存模型配置'}}</button></footer>
-    </form>
+    <p v-if="error" class="settings-inline-error ai-tag-model-error" role="alert">{{error}}</p>
+    <div v-if="loading&&!models.length" class="empty" role="status">正在读取标签模型列表…</div>
+    <div v-else class="table-wrap ai-tag-model-table-wrap">
+      <table>
+        <thead><tr><th>模型显示名</th><th>厂商</th><th>厂商模型名称</th><th>API Base URL</th><th>配置状态</th><th>启用</th><th>操作</th></tr></thead>
+        <tbody>
+          <tr v-for="model in models" :key="model.id">
+            <td><strong>{{model.displayName}}</strong><br><span class="muted mono">{{model.modelCode}}</span><br><span class="muted">{{model.protocol === 'openai_chat' ? 'OpenAI 兼容 Chat Completions' : '自定义兼容协议'}}</span></td>
+            <td>{{model.providerName}}<br><span class="muted mono">{{model.providerCode}}</span></td>
+            <td class="mono">{{model.providerModelId}}</td>
+            <td class="mono ai-tag-model-url-cell">{{model.baseUrl}}</td>
+            <td><span class="status" :class="model.configured ? 'ok' : 'wait'">{{model.configured ? '已配置' : '未完成'}}</span></td>
+            <td><button type="button" class="switch" :class="{on:model.status === 'active'}" role="switch" :aria-checked="model.status === 'active'" :aria-label="`启用${model.displayName}`" :disabled="!canWrite||togglingId!==''" @click="toggle(model)"><span class="switch-thumb"></span></button></td>
+            <td><div class="ai-tag-model-row-actions"><button class="link" type="button" @click="openModel(model)">编辑配置</button><button class="link danger-text" type="button" :disabled="deletingId!==''" @click="remove(model)">删除</button></div></td>
+          </tr>
+          <tr v-if="!models.length"><td colspan="7" class="empty">暂无标签分析模型，请新增配置。</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <div v-if="modal" class="backdrop" role="presentation" @keydown.esc="closeModal">
+    <section class="modal ai-tag-model-modal" role="dialog" aria-modal="true" aria-labelledby="ai-tag-model-editor-title">
+      <header class="modal-head"><h2 id="ai-tag-model-editor-title">{{editing ? '编辑 AI 标签分析模型' : '新增 AI 标签分析模型'}}</h2><button class="icon-btn" type="button" aria-label="关闭" :disabled="saving" @click="closeModal"><X class="ui-icon" aria-hidden="true"/></button></header>
+      <form class="modal-body" @submit.prevent="save">
+        <div class="notice compact">密钥只写入不回显。模型启用后会停用其他标签分析模型，但当前分析执行器仍未接入。</div>
+        <fieldset :disabled="!canWrite||saving" class="ai-tag-model-fieldset">
+          <div class="grid-2"><label class="field">模型显示名称<input v-model="form.displayName" class="input" maxlength="128" required></label><label class="field">内部模型编码<input v-model="form.modelCode" class="input" maxlength="64" required></label></div>
+          <div class="grid-2"><label class="field">厂商编码<input v-model="form.providerCode" class="input" maxlength="64" placeholder="例如 openai" required></label><label class="field">厂商名称<input v-model="form.providerName" class="input" maxlength="128" required></label></div>
+          <div class="grid-2"><label class="field">厂商模型名称 / ID<input v-model="form.providerModelId" class="input" maxlength="128" required></label><label class="field">协议<select v-model="form.protocol" class="select"><option value="openai_chat">OpenAI 兼容 Chat Completions</option><option value="custom">自定义兼容协议</option></select></label></div>
+          <label class="field">API Base URL<input v-model="form.baseUrl" class="input" type="url" maxlength="2048" placeholder="https://api.example.com/v1" required></label>
+          <div class="grid-2"><label class="field">API Key<input v-model="form.apiKey" class="input" type="password" autocomplete="new-password" spellcheck="false" :placeholder="editing?.keyConfigured ? '已加密保存，留空保持原值' : '请输入 API Key'" :required="!editing?.keyConfigured"></label><label class="field inline ai-tag-model-enable"><input v-model="form.enabled" type="checkbox"> 启用模型</label></div>
+          <div class="grid-2"><label class="field">超时（毫秒）<input v-model.number="form.timeoutMs" class="input" type="number" min="1000" max="300000" step="1000" required></label><label class="field">失败重试次数<input v-model.number="form.maxRetries" class="input" type="number" min="0" max="5" required></label></div>
+        </fieldset>
+        <p v-if="error" class="settings-inline-error" role="alert">{{error}}</p>
+        <p v-if="notice" class="pricing-notice" role="status">{{notice}}</p>
+        <footer class="modal-foot"><p class="meta">版本 {{editing?.version || '新建'}}<span v-if="editing?.updatedAt"> · 更新于 {{new Date(editing.updatedAt).toLocaleString('zh-CN')}}</span><span v-if="dirty"> · 有未保存修改</span></p><button class="btn" type="button" :disabled="saving" @click="closeModal">取消</button><button class="btn primary" type="submit" :disabled="!canWrite||saving||!valid||!dirty"><Save class="ui-icon" aria-hidden="true"/>{{saving ? '保存中…' : '保存配置'}}</button></footer>
+      </form>
+    </section>
   </div>
-</section>
 </template>
+
 <style scoped>
-.ai-tag-model-settings{margin-top:18px}.ai-tag-model-notice{display:flex;align-items:flex-start;gap:10px;margin:14px 16px 0}.ai-tag-model-form{padding:16px}.ai-tag-model-form fieldset{border:0;padding:0;margin:0;min-width:0}.ai-tag-model-url{grid-column:span 2}.ai-tag-model-settings .pricing-footer{padding:16px 0 0}@media(max-width:700px){.ai-tag-model-url{grid-column:auto}.ai-tag-model-settings .panel-head{align-items:flex-start;gap:12px}}
+.ai-tag-model-head{min-height:60px;padding:12px 20px}.ai-tag-model-head>div:first-child{min-width:0}.ai-tag-model-head strong{display:block;font-size:15px}.ai-tag-model-head .meta{margin:4px 0 0}.ai-tag-model-actions{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap}.ai-tag-model-notice{display:flex;align-items:flex-start;gap:10px;margin:16px 20px 0}.ai-tag-model-error{margin:14px 20px 0}.ai-tag-model-table-wrap{overflow-x:auto}.ai-tag-model-table-wrap table{min-width:1080px}.ai-tag-model-url-cell{max-width:260px;overflow:hidden;text-overflow:ellipsis}.ai-tag-model-row-actions{display:flex;gap:10px}.ai-tag-model-row-actions .link:disabled{opacity:.5;cursor:not-allowed}.ai-tag-model-settings .settings-readonly{margin:14px 20px 0}.ai-tag-model-modal{width:min(760px,calc(100vw - 32px))}.ai-tag-model-fieldset{border:0;padding:0;margin:0;min-width:0;display:grid;gap:14px}.ai-tag-model-enable{align-self:end;min-height:36px}.ai-tag-model-modal .modal-foot{align-items:center}.ai-tag-model-modal .modal-foot .meta{margin-right:auto}@media(max-width:760px){.ai-tag-model-actions{width:100%;margin-left:0}.ai-tag-model-head{align-items:flex-start}.ai-tag-model-modal .modal-foot{align-items:flex-start;flex-direction:column}.ai-tag-model-modal .modal-foot .meta{margin-right:0}}
 </style>

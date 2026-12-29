@@ -1,6 +1,6 @@
 # PostgreSQL 字段和外键索引
 
-以下结构来自 PostgreSQL 17 空库执行 47 个活动迁移后的 public 模式。共 57 张业务与运维表、521 个字段、60 条外键。未采集行数据。非空指数据库 NOT NULL 标记，写入时还应核对默认值、索引和检查约束。
+以下结构来自 PostgreSQL 17 空库执行 52 个活动迁移后的 public 模式。共 66 张业务与运维表、585 个字段、64 条外键。未采集行数据。非空指数据库 NOT NULL 标记，写入时还应核对默认值、索引和检查约束。安装器自己的 `dreamspace_deployment` 与 `dreamspace_schema_history` 不列入下方业务表清单。
 
 [业务含义](data-dictionary.md) · [索引和约束原文](../../database/migrations)
 
@@ -43,6 +43,82 @@
 | `last_login_at` | timestamp with time zone | 否 |
 | `created_at` | timestamp with time zone | 是 |
 | `updated_at` | timestamp with time zone | 是 |
+
+</details>
+
+<details><summary>ai_tag_model_config · 12 个字段</summary>
+
+V51 保留的单条标签分析配置，V52 迁移后由当前启用的多模型配置同步维护。回退时可继续读取，不作为图片生成模型路由。
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `id` | smallint | 是 |
+| `provider_code` | character varying | 是 |
+| `provider_name` | character varying | 是 |
+| `provider_model_id` | character varying | 是 |
+| `protocol` | character varying | 是 |
+| `base_url` | text | 是 |
+| `encrypted_api_key` | text | 否 |
+| `timeout_ms` | integer | 是 |
+| `max_retries` | integer | 是 |
+| `version` | bigint | 是 |
+| `updated_by` | character varying | 否 |
+| `updated_at` | timestamp with time zone | 是 |
+
+</details>
+
+<details><summary>ai_tag_model_configs · 16 个字段</summary>
+
+V52 的多模型标签分析配置。`status='active'` 通过部分唯一索引保证同时最多一条，密钥只保存加密值。
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `id` | uuid | 是 |
+| `display_name` | character varying | 是 |
+| `model_code` | character varying | 是 |
+| `provider_code` | character varying | 是 |
+| `provider_name` | character varying | 是 |
+| `provider_model_id` | character varying | 是 |
+| `protocol` | character varying | 是 |
+| `base_url` | text | 是 |
+| `encrypted_api_key` | text | 否 |
+| `timeout_ms` | integer | 是 |
+| `max_retries` | integer | 是 |
+| `status` | character varying | 是 |
+| `version` | bigint | 是 |
+| `created_at` | timestamp with time zone | 是 |
+| `updated_by` | character varying | 否 |
+| `updated_at` | timestamp with time zone | 是 |
+
+</details>
+
+<details><summary>ai_tag_model_configs_audits · 7 个字段</summary>
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `id` | uuid | 是 |
+| `model_id` | uuid | 否 |
+| `model_code` | character varying | 是 |
+| `changed_by` | character varying | 否 |
+| `before_state` | jsonb | 否 |
+| `after_state` | jsonb | 是 |
+| `created_at` | timestamp with time zone | 是 |
+
+- `FOREIGN KEY (model_id) REFERENCES ai_tag_model_configs(id)`
+
+</details>
+
+<details><summary>ai_tag_model_configuration_audits · 5 个字段</summary>
+
+V51 的旧单条配置审计表，保留用于回退和历史核对。
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `id` | uuid | 是 |
+| `changed_by` | character varying | 否 |
+| `before_state` | jsonb | 否 |
+| `after_state` | jsonb | 是 |
+| `created_at` | timestamp with time zone | 是 |
 
 </details>
 
@@ -292,6 +368,22 @@
 
 </details>
 
+<details><summary>generation_task_tags · 4 个字段</summary>
+
+任务级结构化标签。标签不会拼接进原始生图提示词。
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `task_id` | uuid | 是 |
+| `tag_id` | uuid | 是 |
+| `position` | smallint | 是 |
+| `created_at` | timestamp with time zone | 是 |
+
+- `FOREIGN KEY (task_id) REFERENCES generation_tasks(id)`
+- `FOREIGN KEY (tag_id) REFERENCES inspiration_tags(id)`
+
+</details>
+
 <details><summary>generation_tasks · 24 个字段</summary>
 
 | 字段 | 类型 | 非空 |
@@ -404,6 +496,32 @@
 
 - `FOREIGN KEY (inspiration_id) REFERENCES inspiration_items(id) ON DELETE CASCADE`
 - `FOREIGN KEY (user_id) REFERENCES users(id)`
+
+</details>
+
+<details><summary>inspiration_tag_aliases · 3 个字段</summary>
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `tag_id` | uuid | 是 |
+| `alias` | character varying | 是 |
+| `normalized_alias` | character varying | 是 |
+
+- `FOREIGN KEY (tag_id) REFERENCES inspiration_tags(id)`
+
+</details>
+
+<details><summary>inspiration_tags · 7 个字段</summary>
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `id` | uuid | 是 |
+| `slug` | character varying | 是 |
+| `name` | character varying | 是 |
+| `status` | character varying | 是 |
+| `source` | character varying | 是 |
+| `created_at` | timestamp with time zone | 是 |
+| `updated_at` | timestamp with time zone | 是 |
 
 </details>
 
@@ -925,6 +1043,32 @@
 | `gateway_configs` | jsonb | 是 |
 | `payment_methods` | jsonb | 是 |
 | `version` | bigint | 是 |
+
+</details>
+
+<details><summary>system_tag_analysis_setting_audits · 5 个字段</summary>
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `id` | uuid | 是 |
+| `changed_by` | character varying | 否 |
+| `before_state` | jsonb | 否 |
+| `after_state` | jsonb | 是 |
+| `created_at` | timestamp with time zone | 是 |
+
+</details>
+
+<details><summary>system_tag_analysis_settings · 5 个字段</summary>
+
+默认关闭的 AI 标签分析总开关。当前版本因为分析执行器尚未接入，管理端不允许开启。
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `id` | smallint | 是 |
+| `enabled` | boolean | 是 |
+| `version` | bigint | 是 |
+| `updated_by` | character varying | 否 |
+| `updated_at` | timestamp with time zone | 是 |
 
 </details>
 

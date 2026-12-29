@@ -6,6 +6,7 @@ import static org.mockito.Mockito.*;
 
 import java.util.Base64;
 import java.util.Map;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 
@@ -57,5 +58,39 @@ class AiTagModelAdminControllerTest {
         "openai_chat", "https://other.example.test/v1", "", 30000, 1, 1L);
     assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> controller.save(request, "admin-1"));
     verify(jdbc, never()).update(anyString(), any(Object[].class));
+  }
+
+  @Test void rejectsCreatingTagModelWithoutApiKeyBeforeDatabaseWrites() {
+    JdbcTemplate jdbc = mock(JdbcTemplate.class);
+    AiTagModelAdminController controller = new AiTagModelAdminController(jdbc, key(), "");
+    var request = new AiTagModelAdminController.AiTagModelConfigRequest("标签模型", "tag-default", "openai",
+        "OpenAI", "gpt-tag-1", "openai_chat", "https://api.example.test/v1", "", 30000, 1, false, null);
+    assertThrows(org.springframework.web.server.ResponseStatusException.class,
+        () -> controller.createConfig(request, "admin-1"));
+    verifyNoInteractions(jdbc);
+  }
+
+  @Test void refusesDeletingAnActiveTagModel() {
+    JdbcTemplate jdbc = mock(JdbcTemplate.class);
+    UUID id = UUID.randomUUID();
+    when(jdbc.queryForMap(anyString(), eq(id))).thenReturn(Map.of("status", "active", "model_code", "tag-default"));
+    AiTagModelAdminController controller = new AiTagModelAdminController(jdbc, key(), "");
+    assertThrows(org.springframework.web.server.ResponseStatusException.class,
+        () -> controller.deleteConfig(id, "admin-1"));
+    verify(jdbc, never()).update(startsWith("delete from ai_tag_model_configs"), any(Object[].class));
+  }
+
+  @Test void rejectsStaleTagModelVersionBeforeChangingConfiguration() {
+    JdbcTemplate jdbc = mock(JdbcTemplate.class);
+    UUID id = UUID.randomUUID();
+    when(jdbc.queryForMap(anyString(), eq(id))).thenReturn(Map.of("version", 4L, "provider_code", "openai",
+        "protocol", "openai_chat", "base_url", "https://api.example.test/v1", "encrypted_api_key", "v1:secret",
+        "status", "disabled", "provider_name", "OpenAI", "provider_model_id", "gpt-tag-1", "model_code", "tag-default"));
+    AiTagModelAdminController controller = new AiTagModelAdminController(jdbc, key(), "");
+    var request = new AiTagModelAdminController.AiTagModelConfigRequest("标签模型", "tag-default", "openai",
+        "OpenAI", "gpt-tag-1", "openai_chat", "https://api.example.test/v1", "", 30000, 1, false, 3L);
+    assertThrows(org.springframework.web.server.ResponseStatusException.class,
+        () -> controller.updateConfig(id, request, "admin-1"));
+    verify(jdbc, never()).update(startsWith("update ai_tag_model_configs"), any(Object[].class));
   }
 }

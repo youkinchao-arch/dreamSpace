@@ -39,6 +39,8 @@ flowchart TB
 | 共享逻辑 | 请求标识、加密、队列、存储、结算及观测 | [shared-kernel](../../services/shared-kernel/src/main/java/com/dreamspace/shared) |
 | 接口与前端共用组件 | 类型、接口基线、日期选择器 | [packages](../../packages/README.md) |
 
+AI 标签分析配置位于 `admin-api` 的模型配置模块，与图片生成模型路由隔离。`ai_tag_model_configs` 保存多条连接配置，`status='active'` 的部分唯一索引保证同时最多一个启用，`ai_tag_model_configs_audits` 记录非敏感变更。当前系统开关默认关闭，分析执行器未接入，标签配置不会进入图片生成请求或计费链路。
+
 ## 顶栏与城市天气
 
 灵感、生成和个人主页共享一个顶栏组件。语言和外观沿用本地偏好。天气按需读取静态城市索引，首次未选城市时不请求天气，不主动申请定位。搜索和附近城市匹配在浏览器完成。浏览器定位需要用户点按，100 公里内有候选城市时还要确认。清除城市会取消在途查询并清除本机保存的编号。
