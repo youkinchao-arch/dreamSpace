@@ -8,6 +8,7 @@ import java.time.Duration;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 import jakarta.mail.internet.InternetAddress;
@@ -19,7 +20,7 @@ import org.springframework.mail.javamail.JavaMailSenderImpl;
 import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.stereotype.Service;
 
-/** Sends and verifies one-time email codes for public account registration. */
+/** Registration and WeChat binding have disjoint proofs and share mail delivery limits. */
 @Service
 public class EmailVerificationService {
   private static final String KEY_PREFIX = "dreamspace:user:email-verification:";
@@ -66,6 +67,19 @@ public class EmailVerificationService {
     String normalized = normalizeEmail(email);
     if (jdbc.queryForObject("select count(*) from users where lower(email)=?", Integer.class, normalized) > 0)
       throw new UserAuthService.EmailAlreadyExistsException();
+    issue(normalized, clientIp, KEY_PREFIX + normalized, false);
+  }
+
+  void sendBinding(String email, String clientIp, String attempt, UUID user) {
+    String normalized = normalizeEmail(email);
+    issue(normalized, clientIp, bindingKey(normalized, attempt, user), true);
+  }
+
+  private String bindingKey(String normalized, String attempt, UUID user) {
+    return WechatFlows.PREFIX + "binding-code:" + digest(attempt + ":" + user + ":" + normalized);
+  }
+
+  private void issue(String normalized, String clientIp, String key, boolean binding) {
     String safeIp = clientIp == null || clientIp.isBlank() ? "unknown" : clientIp.trim();
     long retryAfter = retryAfter(COOLDOWN_PREFIX + normalized);
     if (retryAfter > 0) throw new UserAuthService.VerificationRateLimitException(retryAfter);
@@ -74,13 +88,12 @@ public class EmailVerificationService {
 
     Boolean acquired = redis.opsForValue().setIfAbsent(COOLDOWN_PREFIX + normalized, "1", Duration.ofSeconds(COOLDOWN_SECONDS));
     if (!Boolean.TRUE.equals(acquired)) throw new UserAuthService.VerificationRateLimitException(retryAfter(COOLDOWN_PREFIX + normalized));
-    String code = String.format("%06d", random.nextInt(1_000_000));
-    String key = KEY_PREFIX + normalized;
+    String code = String.format(java.util.Locale.ROOT, "%06d", random.nextInt(1_000_000));
     try {
       redis.opsForHash().put(key, "hash", digest(code));
       redis.opsForHash().put(key, "attempts", "0");
       redis.expire(key, CODE_TTL);
-      sendMail(normalized, code);
+      sendMail(normalized, code, binding);
     } catch (RuntimeException failure) {
       redis.delete(key);
       redis.delete(COOLDOWN_PREFIX + normalized);
@@ -89,9 +102,16 @@ public class EmailVerificationService {
   }
 
   public void verifyAndConsume(String email, String code) {
-    String normalized = normalizeEmail(email);
+    consume(KEY_PREFIX + normalizeEmail(email), code);
+  }
+
+  void consumeBinding(String email, String code, String attempt, UUID user) {
+    consume(bindingKey(normalizeEmail(email), attempt, user), code);
+  }
+
+  private void consume(String key, String code) {
     if (code == null || !code.matches("\\d{6}")) throw new UserAuthService.VerificationCodeInvalidException();
-    Long result = redis.execute(VERIFY_SCRIPT, List.of(KEY_PREFIX + normalized), Integer.toString(MAX_ATTEMPTS), digest(code));
+    Long result = redis.execute(VERIFY_SCRIPT, List.of(key), Integer.toString(MAX_ATTEMPTS), digest(code));
     if (result == null || result < 0) throw new UserAuthService.VerificationCodeInvalidException();
   }
 
@@ -119,7 +139,7 @@ public class EmailVerificationService {
     return ttl == null || ttl < 0 ? 0 : ttl;
   }
 
-  private void sendMail(String recipient, String code) {
+  void sendMail(String recipient, String code, boolean binding) {
     Map<String, Object> settings = jdbc.queryForMap("select smtp_host,smtp_port,smtp_username,encrypted_password,from_email,from_name,tls_mode from system_mail_settings where id=1");
     String host = String.valueOf(settings.getOrDefault("smtp_host", "")).trim();
     String fromEmail = String.valueOf(settings.getOrDefault("from_email", "")).trim();
@@ -128,7 +148,6 @@ public class EmailVerificationService {
     if (settings.get("encrypted_password") != null) password = cipher.decrypt(String.valueOf(settings.get("encrypted_password")));
     String username = String.valueOf(settings.getOrDefault("smtp_username", "")).trim();
     if (!username.isBlank() && password.isBlank()) throw new UserAuthService.MailUnavailableException();
-    Map<String, Object> template = jdbc.queryForMap("select subject,html_body from system_email_templates where event='verification_code' and language='zh-CN'");
     JavaMailSenderImpl sender = new JavaMailSenderImpl();
     sender.setHost(host);
     sender.setPort(((Number) settings.get("smtp_port")).intValue());
@@ -149,8 +168,18 @@ public class EmailVerificationService {
       var helper = new MimeMessageHelper(message, true, StandardCharsets.UTF_8.name());
       helper.setFrom(fromEmail, String.valueOf(settings.getOrDefault("from_name", siteName)));
       helper.setTo(recipient);
-      helper.setSubject(render(String.valueOf(template.get("subject")), code, false));
-      helper.setText("您的邮箱验证码是 " + code + "，10 分钟内有效。", render(String.valueOf(template.get("html_body")), code, true));
+      if (binding) {
+        helper.setSubject(render("{{site_name}} · 微信绑定验证码 / WeChat linking code", code, false));
+        helper.setText("本次绑定微信的验证码为 " + code + "。请在本次授权结束前使用，最长 10 分钟。"
+            + "绑定后可直接使用该微信登录。请勿转发，非本人操作请忽略。\n\n"
+            + "Use this code only to link WeChat to your account before this authorization expires "
+            + "(up to 10 minutes). This enables sign-in with WeChat. Never share the code. "
+            + "If you did not request this, ignore this email.");
+      } else {
+        Map<String, Object> template = jdbc.queryForMap("select subject,html_body from system_email_templates where event='verification_code' and language='zh-CN'");
+        helper.setSubject(render(String.valueOf(template.get("subject")), code, false));
+        helper.setText("您的邮箱验证码是 " + code + "，10 分钟内有效。", render(String.valueOf(template.get("html_body")), code, true));
+      }
       sender.send(message);
     } catch (Exception failure) {
       throw new UserAuthService.MailUnavailableException();

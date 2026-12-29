@@ -91,7 +91,7 @@ public class UserAuthService {
     }
     jdbc.update("insert into credit_accounts(user_id) values(?)", id);
     if (inviter != null) rewards.onRegistration(inviter, id);
-    return issueSession(id, normalizedEmail);
+    return issueSession(id, normalizedEmail, agreementAccepted);
   }
 
   public Profile profile(String token) { return profile(require(token).userId()); }
@@ -186,7 +186,18 @@ public class UserAuthService {
     if (token != null && !token.isBlank()) redis.delete(SESSION_PREFIX + token);
   }
 
-  private RegistrationResult issueSession(UUID accountUserId, String loginUsername) {
+  RegistrationResult signInWithLinkedWechat(UUID accountUserId, String loginUsername) {
+    return issueSession(accountUserId, loginUsername, false);
+  }
+
+  // A link must prove the password of a real database account. Never use the configured demo login.
+  boolean matchesExistingPassword(String supplied, String stored) {
+    return supplied != null && !supplied.isEmpty() && stored != null
+        && supplied.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= 72
+        && encoder.matches(supplied, stored);
+  }
+
+  private RegistrationResult issueSession(UUID accountUserId, String loginUsername, boolean agreementAccepted) {
     String token = UUID.randomUUID().toString();
     Instant expiresAt = Instant.now().plusSeconds(sessionSeconds);
     String key = SESSION_PREFIX + token;
@@ -201,7 +212,7 @@ public class UserAuthService {
     redis.opsForHash().put(key, "userId", accountUserId.toString());
     Instant updated = timestampInstant(jdbc.queryForObject("select updated_at from users where id=?", java.sql.Timestamp.class, accountUserId));
     if (updated != null) redis.opsForHash().put(key, "authUpdatedAt", updated.toString());
-    redis.opsForHash().put(key, "agreementVersion", "V1");
+    if (agreementAccepted) redis.opsForHash().put(key, "agreementVersion", "V1");
     redis.opsForHash().put(key, "expiresAt", expiresAt.toString());
     if (!Boolean.TRUE.equals(redis.expire(key, Duration.ofSeconds(sessionSeconds)))) {
       throw new IllegalStateException("Registration session unavailable");

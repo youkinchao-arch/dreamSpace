@@ -1,6 +1,6 @@
-import type { RewardSettings, RewardSettingsInput, AdminInspirationRow, AdminModelRow, ModelConfigurationRequest, ModelSavedResponse, AdminGenerationTaskRow, AdminGenerationAttemptRow, AdminGenerationAssetRow, AdminReviewAssetResponse, AdminModelConfigurationAuditRow } from '../../../packages/api-contract/src/index';
+import type { WechatLoginSettings, WechatLoginInput, RewardSettings, RewardSettingsInput, AdminInspirationRow, AdminModelRow, ModelConfigurationRequest, ModelSavedResponse, AdminGenerationTaskRow, AdminGenerationAttemptRow, AdminGenerationAssetRow, AdminReviewAssetResponse, AdminModelConfigurationAuditRow } from '../../../packages/api-contract/src/index';
 
-export type { RewardSettings, RewardSettingsInput } from '../../../packages/api-contract/src/index';
+export type { WechatLoginSettings, WechatLoginInput, RewardSettings, RewardSettingsInput } from '../../../packages/api-contract/src/index';
 export interface MailSettings { host:string; port:number; username:string; passwordConfigured:boolean; fromEmail:string; fromName:string; tlsMode:'none'|'starttls'|'ssl'; updatedAt:string }
 export interface MailSettingsInput { host:string; port:number; username:string; password:string; fromEmail:string; fromName:string; tlsMode:'none'|'starttls'|'ssl' }
 export interface MailTemplateInput { subject:string; htmlBody:string }
@@ -204,6 +204,8 @@ export function createAdminApi(options: {
     saveAiTagModelSettings: (id:string, body:AiTagModelSettingsInput) => request<AiTagModelSettings>(`/models/ai-tag-analysis/${encodeURIComponent(id)}`,'PUT',body),
     toggleAiTagModelSettings: (id:string, enabled:boolean, expectedVersion:number) => request<AiTagModelSettings>(`/models/ai-tag-analysis/${encodeURIComponent(id)}`,'PATCH',{enabled,expectedVersion}),
     deleteAiTagModelSettings: (id:string) => request<void>(`/models/ai-tag-analysis/${encodeURIComponent(id)}`,'DELETE'),
+    wechatLoginSettings: () => request<WechatLoginSettings>('/system-settings/wechat-login'),
+    saveWechatLoginSettings: (body:WechatLoginInput) => request<WechatLoginSettings>('/system-settings/wechat-login','PUT',body),
     rewardSettings: () => request<RewardSettings>('/system-settings/rewards'),
     saveRewardSettings: (body:RewardSettingsInput) => request<RewardSettings>('/system-settings/rewards','PUT',body),
     tagAnalysisSettings: () => request<TagAnalysisSettings>('/system-settings/tag-analysis'),

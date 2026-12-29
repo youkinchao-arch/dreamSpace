@@ -17,6 +17,131 @@ paths:
         '400': { description: Invalid, missing or expired slider proof }
         '401': { description: Invalid credentials }
         '503': { description: Challenge service unavailable }
+  /api/user/auth/wechat/options:
+    get:
+      operationId: wechatLoginOptions
+      description: Read-only availability. No provider request, cookie or authorization state is created.
+      responses:
+        '200':
+          description: Channels available on this node
+          headers: { Cache-Control: { schema: { type: string, const: no-store } } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/WechatLoginOptions' } } }
+  /api/user/auth/wechat/start:
+    post:
+      operationId: startWechatLogin
+      description: Same-origin JSON request from the configured HTTPS site. A browser proof lasts 15 minutes and is renewed on start. Each tab receives a separate 5-minute state.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/WechatLoginStart' } } }
+      responses:
+        '200':
+          description: Navigate the initiating tab to the returned authorization URL.
+          headers:
+            Set-Cookie: { description: Host-only secure HttpOnly SameSite=Lax browser proof, schema: { type: string } }
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/WechatLoginRedirect' } } }
+        '400': { description: Unknown channel }
+        '429': { description: Too many authorization attempts }
+        '503': { description: Unavailable channel or invalid site }
+  /api/user/auth/wechat/callback:
+    get:
+      operationId: wechatLoginCallback
+      security: [{ wechatBrowser: [] }]
+      description: Consumes matching state once before any server-to-server exchange. No login session in the redirect.
+      parameters:
+        - { name: state, in: query, required: true, schema: { type: string, pattern: '^[0-9a-f]{32}$' } }
+        - { name: code, in: query, schema: { type: string, maxLength: 512 } }
+        - { name: error, in: query, schema: { type: string } }
+      responses:
+        '303':
+          description: Redirect to a fixed same-site result page, including on error or refusal.
+          headers:
+            Location:
+              schema: { type: string, enum: ['/#wechat/complete', '/#wechat/cancelled', '/#wechat/expired', '/#wechat/failed'] }
+            Cache-Control: { schema: { type: string, const: no-store } }
+            Referrer-Policy: { schema: { type: string, const: no-referrer } }
+  /api/user/auth/wechat/complete:
+    post:
+      operationId: completeWechatLogin
+      security: [{ wechatBrowser: [] }]
+      description: Claim one result in the initiating browser and tab. Existing identities sign in. New identities require explicit linking.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/WechatLoginAttempt' } } }
+      responses:
+        '200':
+          description: First sign-in or active linked account
+          headers: { Cache-Control: { schema: { type: string, const: no-store } } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/WechatLoginCompletion' } } }
+        '400': { description: Invalid JSON request }
+        '403': { description: Inactive account }
+        '409': { description: Conflicting identities or unavailable credit account }
+        '410': { description: Invalid, expired, already consumed or superseded authorization }
+        '503': { description: Unavailable channel or invalid site }
+  /api/user/auth/wechat/register:
+    post:
+      operationId: registerWithWechat
+      security: [{ wechatBrowser: [] }]
+      description: Verify email, register, link WeChat and optionally credit the inviter in one transaction. Explicit agreement is required. Invalid invitations can be corrected before consuming the email code.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/WechatRegistration' } } }
+      responses:
+        '200':
+          description: New user signed in with the same account for future email and WeChat sign-ins.
+          headers: { Cache-Control: { schema: { type: string, const: no-store } } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/UserRegisterResponse' } } }
+        '400': { description: Invalid input, agreement, invitation or email proof }
+        '409': { description: Address already registered or identity belongs to another account }
+        '410': { description: Missing or expired browser authorization }
+        '503': { description: Unavailable channel or invalid site }
+  /api/user/auth/wechat/binding-codes:
+    post:
+      operationId: sendWechatBindingCode
+      security: [{ wechatBrowser: [] }]
+      description: Check the original password and a wechat_binding slider proof. Send a one-time code for this authorization, account and email only. Never sign in during delivery.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/WechatBindingCodeRequest' } } }
+      responses:
+        '204':
+          description: Binding email accepted for delivery
+          headers: { Cache-Control: { schema: { type: string, const: no-store } } }
+        '400': { description: Invalid credentials or slider proof }
+        '409': { description: Identity already linked }
+        '410': { description: Missing or expired browser authorization }
+        '429': { description: Mail request limit reached }
+        '503': { description: Invalid site or channel, email or challenge service unavailable }
+  /api/user/auth/wechat/bind:
+    post:
+      operationId: bindExistingWechatAccount
+      security: [{ wechatBrowser: [] }]
+      description: Verify the dedicated email code and current password, then link the active account and sign in. No registration or invitation reward.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/WechatBinding' } } }
+      responses:
+        '200':
+          description: Signed in with the existing account
+          headers: { Cache-Control: { schema: { type: string, const: no-store } } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/UserRegisterResponse' } } }
+        '400': { description: Invalid confirmation, credentials or binding code }
+        '409': { description: Conflicting identities or unavailable credit account }
+        '410': { description: Missing or expired browser authorization }
+        '503': { description: Unavailable channel or invalid site }
+  /api/user/auth/wechat/cancel:
+    post:
+      operationId: cancelWechatLogin
+      security: [{ wechatBrowser: [] }]
+      description: Discard only the temporary proof belonging to this tab and browser.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/WechatLoginAttempt' } } }
+      responses:
+        '204': { description: Discarded }
+        '400': { description: Invalid JSON request }
+        '410': { description: Invalid attempt identifier or missing browser proof }
+        '503': { description: Invalid site }
   /api/user/auth/slider-challenges:
     post:
       operationId: createUserSliderChallenge
@@ -373,6 +498,33 @@ paths:
       responses:
         '204': { description: Session invalidated }
         '401': { description: Authentication required }
+  /api/admin/system-settings/wechat-login:
+    get:
+      operationId: getWechatLoginSettings
+      security: [{ bearerAuth: [] }]
+      description: Requires system_settings.read. Never returns a secret or its ciphertext.
+      responses:
+        '200':
+          description: Current login channels and fixed callback URL
+          content: { application/json: { schema: { $ref: '#/components/schemas/WechatLoginSettings' } } }
+        '401': { description: Authentication required }
+        '403': { description: Settings access denied }
+    put:
+      operationId: saveWechatLoginSettings
+      security: [{ bearerAuth: [] }]
+      description: Requires system_settings.write. Omit credentials to reuse them for the same app. A new AppID requires its own secret.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/WechatLoginInput' } } }
+      responses:
+        '200':
+          description: Current configuration after saving
+          content: { application/json: { schema: { $ref: '#/components/schemas/WechatLoginSettings' } } }
+        '400': { description: Invalid settings or missing site address }
+        '401': { description: Authentication required }
+        '403': { description: Settings access denied }
+        '409': { description: Version conflict }
+        '503': { description: Encryption or decryption unavailable }
   /api/admin/system-settings/rewards:
     get:
       operationId: getRewardSettings
@@ -1288,6 +1440,7 @@ components:
           schema: { $ref: '#/components/schemas/ModelConfigurationError' }
   securitySchemes:
     bearerAuth: { type: http, scheme: bearer }
+    wechatBrowser: { type: apiKey, in: cookie, name: __Host-ds-wechat }
   schemas:
     CityWeather:
       type: object
@@ -1414,11 +1567,103 @@ components:
         recipient: { type: string, format: email }
         language: { type: string, enum: [zh-CN, en] }
         template: { $ref: '#/components/schemas/AdminMailTemplateRequest' }
+    WechatLoginOptions:
+      type: object
+      required: [website, service]
+      additionalProperties: false
+      properties:
+        website: { type: boolean }
+        service: { type: boolean }
+    WechatLoginStart:
+      type: object
+      required: [channel]
+      properties:
+        channel: { type: string, enum: [website, service] }
+        language: { type: string, enum: [zh-CN, en] }
+    WechatLoginAttempt:
+      type: object
+      required: [attempt]
+      properties:
+        attempt: { type: string, pattern: '^[0-9a-f]{32}$' }
+    WechatLoginRedirect:
+      allOf:
+        - $ref: '#/components/schemas/WechatLoginAttempt'
+        - type: object
+          required: [authorizationUrl]
+          properties:
+            authorizationUrl: { type: string, format: uri }
+    WechatLoginCompletion:
+      type: object
+      required: [bindingRequired, session, bindingExpiresInMs]
+      oneOf:
+        - properties:
+            bindingRequired: { const: true }
+            bindingExpiresInMs: { type: integer, minimum: 1, maximum: 600000, description: Remaining time from the original authorization. Corrections never extend the deadline. }
+            session: { type: 'null' }
+        - properties:
+            bindingRequired: { const: false }
+            bindingExpiresInMs: { const: 0 }
+            session: { $ref: '#/components/schemas/UserRegisterResponse' }
+    WechatRegistration:
+      allOf:
+        - $ref: '#/components/schemas/WechatLoginAttempt'
+        - type: object
+          required: [email, password, verificationCode, agreementAccepted]
+          properties:
+            email: { type: string, format: email, maxLength: 320 }
+            password: { type: string, minLength: 8, maxLength: 72, writeOnly: true, description: At most 72 UTF-8 bytes. }
+            verificationCode: { type: string, pattern: '^[0-9]{6}$', writeOnly: true }
+            agreementAccepted: { type: boolean, const: true }
+            invitationCode: { $ref: '#/components/schemas/UserRegisterRequest/properties/invitationCode' }
+    WechatBindingCodeRequest:
+      allOf:
+        - $ref: '#/components/schemas/WechatLoginAttempt'
+        - $ref: '#/components/schemas/UserVerificationCodeRequest'
+        - type: object
+          required: [password]
+          properties:
+            password: { type: string, minLength: 1, maxLength: 72, writeOnly: true, description: Current password up to 72 UTF-8 bytes. }
+    WechatBinding:
+      allOf:
+        - $ref: '#/components/schemas/WechatLoginAttempt'
+        - type: object
+          required: [email, password, verificationCode, confirmed]
+          properties:
+            email: { type: string, format: email, maxLength: 320 }
+            password: { type: string, minLength: 1, maxLength: 72, writeOnly: true, description: Current password up to 72 UTF-8 bytes. }
+            verificationCode: { type: string, pattern: '^[0-9]{6}$', writeOnly: true }
+            confirmed: { type: boolean, const: true }
+    WechatLoginBase:
+      type: object
+      required: [version, enabled, websiteAppId, serviceAppId]
+      properties:
+        version: { type: integer, minimum: 1, format: int64 }
+        enabled: { type: boolean }
+        websiteAppId: { type: string, pattern: '^(wx[A-Za-z0-9]{16})?$' }
+        serviceAppId: { type: string, pattern: '^(wx[A-Za-z0-9]{16})?$' }
+    WechatLoginInput:
+      allOf:
+        - $ref: '#/components/schemas/WechatLoginBase'
+        - type: object
+          properties:
+            websiteSecret: { type: string, writeOnly: true, pattern: '^([!-~]{16,256})?$' }
+            serviceSecret: { type: string, writeOnly: true, pattern: '^([!-~]{16,256})?$' }
+    WechatLoginSettings:
+      allOf:
+        - $ref: '#/components/schemas/WechatLoginBase'
+        - type: object
+          required: [websiteSecretConfigured, serviceSecretConfigured, callbackUrl, updatedAt]
+          properties:
+            websiteSecretConfigured: { type: boolean }
+            serviceSecretConfigured: { type: boolean }
+            callbackUrl: { type: string, description: Empty when no valid HTTPS site is configured. }
+            updatedBy: { type: [string, 'null'] }
+            updatedAt: { type: string, format: date-time }
     UserSliderChallengeRequest:
       type: object
       required: [purpose, binding]
       properties:
-        purpose: { type: string, enum: [login, verification_code] }
+        purpose: { type: string, enum: [login, verification_code, wechat_binding] }
         binding: { type: string, minLength: 1, maxLength: 320 }
     UserSliderChallenge:
       type: object

@@ -1,6 +1,6 @@
 # PostgreSQL 数据库
 
-要求 PostgreSQL 15+、UTF-8 和 pgcrypto。仅 [migrations](migrations) 是执行目录。按整数版本号升序执行 50 个文件，最高 V53。保留版本间隔及 V20 和 V23 的幂等重复列语句。[历史目录](legacy-migrations/README.md) 中的 SQL 不参加迁移。V15 含显式事务边界。
+要求 PostgreSQL 15+、UTF-8 和 pgcrypto。仅 [migrations](migrations) 是执行目录。按整数版本号升序执行 51 个文件，最高 V54。保留版本间隔及 V20 和 V23 的幂等重复列语句。[历史目录](legacy-migrations/README.md) 中的 SQL 不参加迁移。V15 含显式事务边界。
 
 ## 主机安装
 
@@ -23,7 +23,9 @@ V52 新增多模型表 `ai_tag_model_configs` 和审计表 `ai_tag_model_configs
 
 [V53](migrations/V53__account_rewards.sql) 新增奖励设置、变更审计、邀请码和发奖凭证四张表。初始签到 20 点、邀请 50 点，仅对后续操作生效。扩展额度批次来源及流水类型，原批次、余额和订阅不变。修改约束会对额度批次与流水表加锁，须预留维护窗口，停写并排空在途任务。先做备份和隔离恢复验证，核对历史账本和点数，再由原管理机升级。
 
-提交 V53 后，最高只到 V52 的程序无法通过账本核验，也无法正确分摊新奖励批次。请勿删除表、修改历史 SQL 或回写账本来降级。参见[发布与回退](../docs/operations/runbook.md#发布与回退)。
+[V54](migrations/V54__wechat_login.sql) 新增微信登录配置、修改审计，以及按用户查询微信身份的部分索引。默认关闭，两个渠道都没有密钥。迁移不写入用户身份，不修改支付、奖励、生成任务或历史流水。运营启用后复用 `user_auth_identities` 存放用户关联。详见[微信登录](../docs/operations/deployment.md#微信登录)。
+
+提交 V54 后，最高只到 V53 的程序无法通过账本核验。V53 引入的奖励批次也不能由更早版本分摊。请勿删除表、修改历史 SQL 或回写账本来降级。参见[发布与回退](../docs/operations/runbook.md#发布与回退)。
 
 ## 隔离测试库
 

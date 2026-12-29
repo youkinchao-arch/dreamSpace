@@ -5,8 +5,8 @@ const { build }=createRequire(require.resolve('vite'))('esbuild');
 const { parse,compileScript }=require('vue/compiler-sfc');
 
 await build({
-  entryPoints:['src/image-spec.ts','src/admin-api.ts','src/model-configuration.ts','src/monitor-chart.ts','src/review-workspace.ts','src/components/OperationsMonitorPanel.vue','src/components/MonitorLineChart.vue','src/components/SystemPricingSettings.vue','src/components/RewardSettingsCard.vue','src/components/SystemPaymentSettings.vue','src/components/AiTagModelSettings.vue'],
-  bundle:true,format:'esm',platform:'node',outdir:'.test-dist',outbase:'src',
+  entryPoints:['src/image-spec.ts','src/admin-api.ts','src/model-configuration.ts','src/monitor-chart.ts','src/review-workspace.ts','src/components/OperationsMonitorPanel.vue','src/components/MonitorLineChart.vue','src/components/SystemPricingSettings.vue','src/components/RewardSettingsCard.vue','src/components/WechatLoginSettings.vue','src/components/SystemPaymentSettings.vue','src/components/AiTagModelSettings.vue'],
+  bundle:true,splitting:true,format:'esm',platform:'node',outdir:'.test-dist',outbase:'src',
   external:['vue','lucide-vue-next'],
   plugins:[{name:'vue-test-components',setup(builder){
     builder.onLoad({filter:/\.vue$/},async({path})=>{

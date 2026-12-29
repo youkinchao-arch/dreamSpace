@@ -295,6 +295,9 @@ def service_env(service, config, keys):
               "SPRING_DATA_REDIS_TIMEOUT": "8s", "SPRING_DATA_REDIS_CONNECT_TIMEOUT": "8s",
               "SPRING_LIFECYCLE_TIMEOUT_PER_SHUTDOWN_PHASE": "45s",
               "TZ": "Asia/Shanghai"}
+    if service in ("admin-api", "user-api"):
+        # One trusted callback origin for both the login UI and the OAuth server.
+        values["USER_PUBLIC_URL"] = config["USER_PUBLIC_URL"]
     if service == "admin-api":
         values.update({k: config[k] for k in ADMIN})
         values.update(ADMIN_SIGNING_KEY=keys["ADMIN_SIGNING_KEY"],

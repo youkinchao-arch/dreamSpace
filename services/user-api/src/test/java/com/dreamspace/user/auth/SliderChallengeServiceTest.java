@@ -41,6 +41,7 @@ class SliderChallengeServiceTest {
     assertThrows(UserAuthService.SliderInvalidException.class, () -> slider.create("login","  ","ip"));
     assertThrows(UserAuthService.SliderInvalidException.class, () -> slider.create("login","x".repeat(321),"ip"));
     assertThrows(UserAuthService.InvalidProfileException.class, () -> slider.create("verification_code","bad","ip"));
+    assertThrows(UserAuthService.InvalidProfileException.class, () -> slider.create("wechat_binding","bad","ip"));
     assertThrows(UserAuthService.SliderInvalidException.class, () -> slider.verify("login","x","rate:peer",1));
     verifyNoInteractions(redis);
   }

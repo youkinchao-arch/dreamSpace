@@ -13,7 +13,7 @@ import uuid
 
 from build import (BASE_ENV, BOOT, CHECKER, HOME, RELEASES, account, as_user, directory, jar_path,
                    sha, verify_release)
-from gateway import gateway
+from gateway import gateway, user_browser_origin
 from settings import (ADMIN, ADMIN_SITE, DEFAULTS, DEPENDENCIES, PORTS, ROLES, Problem, atomic, common_env, lines,
                       read, require, service_env, systemd_lines, validate)
 
@@ -221,6 +221,8 @@ def ready(app, config, release):
     # Check only features declared by the release being activated. A rollback
     # to an older user API must still be able to pass its original checks.
     features = json.loads((release / "inventory.json").read_text()).get("features", []) if side == "user" else []
+    if "wechat-login" in features and config["USER_PUBLIC_URL"]:
+        origin = user_browser_origin(config["USER_PUBLIC_URL"])
     if "inspiration-discovery" in features:
         if not (request(port, "/api/user/inspirations/feed?category=recommended&limit=1", 200, '"items"', host, origin=origin)
                 and request(port, "/api/user/inspirations/tags?category=recommended&limit=1", 200, "[", host, origin=origin)):
@@ -232,6 +234,10 @@ def ready(app, config, release):
     if "account-rewards" in features:
         # Read only. Never check in or mint an invitation on a deployment health probe.
         if not request(port, "/api/user/rewards", 401, '"errors.sessionExpired"', host, origin=origin):
+            return False
+    if "wechat-login" in features:
+        # This read does not start an authorization, contact WeChat or set a browser cookie.
+        if not request(port, "/api/user/auth/wechat/options", 200, '"website"', host, origin=origin):
             return False
     if "user-slider" in features:
         # No password, email address or valid answer. The temporary puzzle expires on its own.

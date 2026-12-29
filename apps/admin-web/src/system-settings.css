@@ -75,6 +75,19 @@
 #app .reward-settings :is(input,button):focus-visible { outline:2px solid var(--settings-accent);outline-offset:2px; }
 @media(max-width:850px) { #app #settings-basic { gap:16px; } }
 #app .system-settings .settings-tabs { gap:8px;flex-wrap:wrap; }
+#app .system-settings :is(.settings-sections, #settings-wechat) { min-width:0; }
+#app .system-settings .settings-sections .settings-tab { min-height:44px;white-space:nowrap; }
+#app .wechat-settings :is(input,button):focus-visible { outline:2px solid var(--settings-accent);outline-offset:2px; }
+#app .app-shell .wechat-settings :is(input,button) { min-height:44px; }
+@media (max-width:1000px) {
+  #app .system-settings .settings-sections { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));padding:8px;gap:4px; }
+  #app .system-settings .settings-sections .settings-tab { justify-content:center;gap:6px;min-width:0;padding:8px 4px; }
+}
+@media (max-width:380px) {
+  #app .system-settings .settings-sections .settings-tab svg { display:none; }
+  #app .wechat-settings :is(.settings-body,.settings-card-head,.settings-card-foot) { padding-inline:12px; }
+  #app .wechat-settings .settings-field input[type=text] { font:13px ui-monospace,monospace;padding-inline:7px; }
+}
 #app .system-settings .settings-tab { background:transparent;border-color:transparent;color:var(--muted);cursor:pointer;font-family:inherit; }
 #app .system-settings .settings-tab::after { display:none; }
 #app .system-settings .settings-tab.active { background:var(--green-soft);border-color:#b9e4d9;color:var(--settings-accent); }

@@ -6,7 +6,7 @@ import AccountCenter from './AccountCenter.vue';
 import MobileConversations from './MobileConversations.vue';
 import WorkspaceToolbar from './WorkspaceToolbar.vue';
 import { provideWorkspace, ToolIcon } from './workspace';
-import { ChevronDown, SquarePen, X } from 'lucide';
+import { ChevronDown, MessageCircle, SquarePen, X } from 'lucide';
 import { useI18n } from 'vue-i18n';
 import { onMounted, onUnmounted, ref } from 'vue';
 import { mountUserInterface } from './user-interface.js';
@@ -270,10 +270,21 @@ onUnmounted(() => { dispose?.(); });
         <form novalidate class="login-form" id="loginForm">
           <h1 id="loginTitle" v-once><span data-message="auth.loginTitle">{{ t('auth.loginTitle') }}</span></h1>
           <p class="login-subtitle" id="loginSubtitle" v-once><span data-message="auth.loginCopy">{{ t('auth.loginCopy') }}</span></p>
-          <div class="auth-mode-switch" role="tablist" :aria-label="t('auth.tabs')"><button class="auth-mode-btn active" id="loginModeButton" type="button" role="tab" aria-selected="true">{{ t('auth.signIn') }}</button><button class="auth-mode-btn" id="registerModeButton" type="button" role="tab" aria-selected="false">{{ t('auth.registerTab') }}</button></div>
+          <div class="wechat-pending hidden" id="wechatPending">
+            <p role="status">{{ t('auth.wechatPending') }}</p>
+            <button type="button" class="wechat-cancel" id="wechatCancel">{{ t('auth.wechatCancel') }}</button>
+          </div>
+          <fieldset id="emailFields" class="login-fields">
+          <div class="auth-mode-switch" id="authModeSwitch" role="tablist" :aria-label="t('auth.tabs')">
+            <button class="auth-mode-btn active" id="loginModeButton" type="button" role="tab" aria-selected="true" v-once><span data-message="auth.signIn">{{ t('auth.signIn') }}</span></button>
+            <button class="auth-mode-btn" id="registerModeButton" type="button" role="tab" aria-selected="false" v-once><span data-message="auth.registerTab">{{ t('auth.registerTab') }}</span></button>
+          </div>
           <label class="form-label" for="usernameInput" id="usernameLabel" v-once><span data-message="auth.emailOrAccount">{{ t('auth.emailOrAccount') }}</span></label>
           <input class="form-input" id="usernameInput" type="text" autocomplete="username">
-          <div class="register-only hidden" id="verificationCodeRow"><label class="form-label" for="verificationCodeInput">{{ t('auth.emailCode') }}</label><div class="code-row"><input class="form-input" id="verificationCodeInput" inputmode="numeric" autocomplete="one-time-code" maxlength="6"><button class="action-btn code-btn" id="sendVerificationButton" type="button" v-once><span data-message="auth.sendCode">{{ t('auth.sendCode') }}</span></button></div></div>
+          <div class="hidden" id="verificationCodeRow">
+            <label class="form-label" for="verificationCodeInput" id="verificationCodeLabel" v-once><span data-message="auth.emailCode">{{ t('auth.emailCode') }}</span></label>
+            <div class="code-row"><input class="form-input" id="verificationCodeInput" inputmode="numeric" autocomplete="one-time-code" maxlength="6"><button class="action-btn code-btn" id="sendVerificationButton" type="button" v-once><span data-message="auth.sendCode">{{ t('auth.sendCode') }}</span></button></div>
+          </div>
           <label class="form-label" for="passwordInput" id="passwordLabel" v-once><span data-message="auth.password">{{ t('auth.password') }}</span></label>
           <input class="form-input" id="passwordInput" type="password" autocomplete="current-password">
           <p class="password-help register-only hidden" id="passwordHelp">{{ t('auth.passwordHintPeriod') }}</p>
@@ -293,6 +304,15 @@ onUnmounted(() => { dispose?.(); });
           </label>
           <div class="login-error" id="loginError" role="status" aria-live="polite"></div>
           <button class="action-btn primary login-submit" id="loginSubmit" type="submit" v-once><span data-message="auth.signIn">{{ t('auth.signIn') }}</span></button>
+          </fieldset>
+          <div class="wechat-access hidden" id="wechatAccess">
+            <div class="wechat-divider">{{ t('auth.wechatOr') }}</div>
+            <button class="action-btn wechat-start" type="button" id="wechatStart" aria-controls="wechatHint">
+              <ToolIcon :icon="MessageCircle"/><span id="wechatStartLabel" v-once></span>
+            </button>
+            <p id="wechatHint" class="wechat-hint hidden" role="status" v-once></p>
+          </div>
+          <p id="wechatFeedback" class="wechat-feedback hidden" role="status" tabindex="-1" v-once></p>
         </form>
       </section>
     </main>

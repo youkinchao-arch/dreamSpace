@@ -5,13 +5,29 @@ from urllib.parse import urlsplit
 from settings import PORTS, ROLES
 
 
-def origin_settings(public):
+def user_browser_origin(public):
+    """Use the validated user site's browser spelling without changing saved or payment URLs."""
+    if not public:
+        return ""
+    site = urlsplit(public)
+    host = f"[{site.hostname}]" if ":" in site.hostname else site.hostname
+    return "https://" + host + ("" if site.port in (None, 443) else f":{site.port}")
+
+
+def origin_settings(public, browser_origin=""):
     # Never infer the origin from a client-supplied Forwarded or X-Forwarded-* header.
     # Keep Origin intact so Spring can reject requests from other sites.
     if public:
+        # A browser lowercases the host and omits :443. Match just that trusted
+        # origin, without reflecting Origin or changing the legacy gateway path.
+        browser = ""
+        if browser_origin and browser_origin != public:
+            browser = f"""
+      @user_browser header Origin {browser_origin}
+      vars @user_browser external_host {urlsplit(browser_origin).netloc}"""
         # The TLS proxy may replace Host. Keep direct same-origin HTTP usable on the private listener.
         return f"""vars external_host {urlsplit(public).netloc}
-      vars external_scheme https
+      vars external_scheme https{browser}
       @direct_http expression `{{http.request.header.Origin}} == "http://" + {{http.request.hostport}}`
       vars @direct_http external_host {{http.request.hostport}}
       vars @direct_http external_scheme http"""
@@ -36,13 +52,20 @@ def gateway(config, role, release: Path, ports=None):
             bind = "tcp4/0.0.0.0"
         document_root = release / "apps" / (side + "-web") / "dist"
         public = config[side.upper() + "_PUBLIC_URL"]
+        # The site policy must not override the OAuth callback's no-referrer response.
+        referrer = "header >Referrer-Policy strict-origin-when-cross-origin"
+        if side == "user":
+            referrer = """@wechat_return path /api/user/auth/wechat/callback
+  @other_pages not path /api/user/auth/wechat/callback
+  header @wechat_return >Referrer-Policy no-referrer
+  header @other_pages >Referrer-Policy strict-origin-when-cross-origin"""
         sites.append(f"""
 http://:{port} {{
   bind {bind}
+  {referrer}
   header {{
     -Server
     X-Content-Type-Options nosniff
-    Referrer-Policy strict-origin-when-cross-origin
     X-Frame-Options SAMEORIGIN
   }}
   handle /healthz {{
@@ -62,7 +85,7 @@ http://:{port} {{
       max_size 52428800
     }}
     route {{
-      {origin_settings(public)}
+      {origin_settings(public, user_browser_origin(public) if side == "user" else "")}
       reverse_proxy 127.0.0.1:{ports[service]} {{
         header_up -Forwarded
         header_up -X-Forwarded-Port

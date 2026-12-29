@@ -7,6 +7,7 @@ import { mountPublicAuthor, authorRouteId, isOwnAuthor, escapePublicText, pixelD
 import { createInspirationDiscovery } from './inspiration-discovery.js';
 import { detailId, detailLogin, detailLoginHash, publicWorkLoader } from './inspiration-share.js';
 import { invitationFromHash } from './rewards.js';
+import { mountWechatLogin, wechatOutcome } from './wechat-login.js';
 import { mountCreditHistory } from './credit-history.js';
 import { accountSection, accountRoute, mountAccountCenter, mountAccountPicker } from './account-center.js';
 import { mountDateRangePicker } from '../../../packages/ui/date-range-picker.js';
@@ -702,12 +703,14 @@ const demoArtworks = [
       }
       if (previous === 'author' && page !== 'author') publicAuthor?.leave();
       if (previous === 'login' && page !== 'login') {
+        const leavingLink = !document.getElementById('wechatPending').classList.contains('hidden');
+        wechat.leave();
         cancelAuthRequests();
         document.getElementById('loginSubmit').disabled = false;
         bindText(document.getElementById('loginError'), () => '');
         if (!state.loggedIn) { paymentReturn = null; state.pendingIntent = null; }
         resetInvitation();
-        if (state.authMode === 'register' || page === 'detail') setAuthMode('login');
+        if (leavingLink || state.authMode === 'register' || page === 'detail') setAuthMode('login');
         document.getElementById('passwordInput').value = '';
         document.getElementById('verificationCodeInput').value = '';
       }
@@ -716,6 +719,7 @@ const demoArtworks = [
       state.page = page;
       picker.close();
       Object.entries(pages).forEach(([name, element]) => element.classList.toggle('hidden', name !== (section ? 'profile' : page)));
+      if (page === 'login' && previous !== page) void wechat.enter(options.wechatOutcome);
       document.getElementById('primaryNav').classList.toggle('hidden', page === 'login');
       document.querySelectorAll('.nav-btn[data-route]').forEach(button => button.classList.toggle('active',
         button.dataset.route === page || (page === 'detail' && button.dataset.route === 'inspiration')));
@@ -2722,6 +2726,40 @@ const demoArtworks = [
       }).catch(() => { /* The local session has already been cleared. */ });
     });
     let loginAttempt = 0;
+    function focusAuthControl(node) {
+      // An expiring authorization can replace the form while the user reads the terms.
+      if (legalBackdrop.classList.contains('hidden')) node.focus();
+      else legalTrigger = node;
+    }
+    const wechat = mountWechatLogin({
+      signal:lifecycle.signal,
+      focus:focusAuthControl,
+      context:()=>{
+        const invitationCode = invitationInput.value.trim();
+        if (state.authMode === 'register' && !validInvitation(invitationCode)) return null;
+        return {
+          page:state.pendingIntent?.type === 'route' ? state.pendingIntent.page : null,
+          artwork:detailLoginHash(state.authMode,state.pendingIntent),
+          mode:state.authMode, invitationCode
+        };
+      },
+      restore:saved=>{
+        const intent = detailLogin(saved.artwork);
+        state.pendingIntent = intent || (saved.page ? {type:'route',page:saved.page} : null);
+        if (intent) history.replaceState(history.state,'','#'+saved.artwork);
+        resetInvitation(saved.invitationCode);
+        setAuthMode(intent?.mode || saved.mode || 'login');
+      },
+      onSession:result=>acceptWechatSession(result,false),
+      onBinding:()=>{
+        setAuthMode(state.authMode);
+        focusAuthControl(document.getElementById('usernameInput'));
+      },
+      onCancel:()=>{
+        selectAuthMode('login',true);
+        focusAuthControl(document.getElementById('usernameInput'));
+      }
+    });
     document.getElementById('loginClose').addEventListener('click', () => {
       const intent = state.pendingIntent;
       state.pendingIntent = null;
@@ -2752,12 +2790,46 @@ const demoArtworks = [
       resetInvitation(invitationInput.value);
       if (invitationFromHash(location.hash)) history.replaceState(history.state, '', '#login');
     }
+    function validInvitation(value) {
+      if (!value || /^[A-Za-z0-9]{12}$/.test(value)) return true;
+      const error = document.getElementById('loginError');
+      error.classList.toggle('notice',false);
+      invitationInput.setAttribute('aria-invalid','true');
+      bindText(error, () => t('errors.invalidInvitation'));
+      invitationInput.focus();
+      return false;
+    }
     invitationInput.addEventListener('input', editInvitation);
     invitationClear.addEventListener('click', () => {
       invitationInput.value = '';
       editInvitation();
       invitationInput.focus();
     });
+    let invalidLinkField;
+    function clearLinkError() {
+      if (!invalidLinkField) return;
+      invalidLinkField.setAttribute('aria-invalid','false');
+      invalidLinkField.removeAttribute('aria-describedby');
+      invalidLinkField = null;
+      bindText(document.getElementById('loginError'), () => '');
+    }
+    function showLinkFieldError(id,key) {
+      clearLinkError();
+      const error = document.getElementById('loginError');
+      error.classList.toggle('notice',false);
+      bindText(error, () => t(key));
+      if (!wechat.binding()) return;
+      invalidLinkField = document.getElementById(id);
+      invalidLinkField.setAttribute('aria-invalid','true');
+      invalidLinkField.setAttribute('aria-describedby','loginError');
+      invalidLinkField.focus();
+    }
+    for (const id of ['passwordInput','verificationCodeInput','agreement']) {
+      const field = document.getElementById(id);
+      field.addEventListener(id === 'agreement' ? 'change' : 'input', () => {
+        if (field === invalidLinkField) clearLinkError();
+      });
+    }
     let mailAttempt = 0;
     // A different email can request a code without inheriting the previous cooldown.
     const recentCodes = new Map();
@@ -2778,13 +2850,16 @@ const demoArtworks = [
     }
     function authRequest(url, body, signal) {
       return window.fetch(url, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal,
+        ...(url.endsWith('/wechat/binding-codes') ? {credentials:'same-origin',cache:'no-store',redirect:'error'} : {})
       });
     }
     function cancelAuthRequests() {
+      clearLinkError();
       loginAttempt += 1;
       mailAttempt += 1;
       slider.cancel();
+      wechat.setEmailBusy(false);
       if (state.authMode === 'register') invitationInput.disabled = invitationClear.disabled = false;
       updateCodeButton();
       document.getElementById('loginSubmit').disabled = false;
@@ -2796,25 +2871,34 @@ const demoArtworks = [
     });
     function setAuthMode(mode) {
       cancelAuthRequests();
+      wechat.clearNotices();
       state.authMode = mode;
       const registering = mode === 'register';
+      const linking = !!wechat.binding();
+      const existing = linking && !registering;
+      bindText(loginModeButton, () => t(linking ? 'auth.wechatExisting' : 'auth.signIn'));
+      bindText(registerModeButton, () => t(linking ? 'auth.wechatNew' : 'auth.registerTab'));
       loginModeButton.classList.toggle('active', !registering);
       registerModeButton.classList.toggle('active', registering);
       loginModeButton.setAttribute('aria-selected', String(!registering));
       registerModeButton.setAttribute('aria-selected', String(registering));
       registrationFields.forEach(field => field.classList.toggle('hidden', !registering));
+      const codeRow = document.getElementById('verificationCodeRow');
+      codeRow.classList.toggle('hidden', !registering && !existing);
+      // Keep the tab order equal to the visual order. Sending a binding code needs the current password.
+      document.getElementById(existing ? 'passwordInput' : 'usernameInput').after(codeRow);
+      bindText(document.getElementById('verificationCodeLabel'), () => t(existing ? 'auth.wechatCode' : 'auth.emailCode'));
       agreement.disabled = !registering;
-      invitationInput.disabled = !registering;
-      invitationClear.disabled = !registering;
+      invitationInput.disabled = invitationClear.disabled = !registering;
       invitationInput.setAttribute('aria-invalid', 'false');
       agreement.checked = false;
-      bindText(document.getElementById('loginTitle'), () => registering ? t("auth.registerTitle") : t("auth.loginTitle"));
+      bindText(document.getElementById('loginTitle'), () => linking ? t('auth.wechatSetup') : registering ? t("auth.registerTitle") : t("auth.loginTitle"));
       const returningToArt = state.pendingIntent?.type === 'artwork';
       bindText(document.getElementById('loginSubtitle'), () =>
-        returningToArt ? t('share.authReturn') : registering ? t("auth.registerCopy") : t("auth.loginCopy"));
-      bindText(document.getElementById('usernameLabel'), () => registering ? t("auth.email") : t("auth.emailOrAccount"));
-      bindText(document.getElementById('passwordLabel'), () => registering ? t("auth.setPassword") : t("auth.password"));
-      bindText(document.getElementById('loginSubmit'), () => registering ? t("auth.register") : t("auth.signIn"));
+        returningToArt ? t('share.authReturn') : linking ? t('auth.wechatLinkHint') : registering ? t("auth.registerCopy") : t("auth.loginCopy"));
+      bindText(document.getElementById('usernameLabel'), () => registering || existing ? t("auth.email") : t("auth.emailOrAccount"));
+      bindText(document.getElementById('passwordLabel'), () => existing ? t('auth.currentPassword') : registering ? t("auth.setPassword") : t("auth.password"));
+      bindText(document.getElementById('loginSubmit'), () => existing ? t('auth.wechatBind') : linking ? t('auth.wechatRegister') : registering ? t("auth.register") : t("auth.signIn"));
       document.getElementById('usernameInput').value = '';
       document.getElementById('passwordInput').value = '';
       document.getElementById('verificationCodeInput').value = '';
@@ -2822,8 +2906,8 @@ const demoArtworks = [
       updateCodeButton();
       bindText(document.getElementById('loginError'), () => '');
     }
-    function selectAuthMode(mode) {
-      if (mode === state.authMode) return;
+    function selectAuthMode(mode, reset = false) {
+      if (!reset && mode === state.authMode) return;
       setAuthMode(mode);
       const nextHash = detailLoginHash(mode, state.pendingIntent);
       if (nextHash) history.replaceState(history.state, '', '#' + nextHash);
@@ -2831,18 +2915,36 @@ const demoArtworks = [
     }
     loginModeButton.addEventListener('click', () => selectAuthMode('login'));
     registerModeButton.addEventListener('click', () => selectAuthMode('register'));
+    document.getElementById('authModeSwitch').addEventListener('keydown', event => {
+      if (!wechat.binding() || !['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
+      event.preventDefault();
+      const login = event.key === 'Home' || (event.key !== 'End' && state.authMode === 'register');
+      selectAuthMode(login ? 'login' : 'register');
+      (login ? loginModeButton : registerModeButton).focus();
+    });
     sendVerificationButton.addEventListener('click', async () => {
+      if (!wechat.canUseEmail() || sendVerificationButton.disabled) return;
+      const bindingAttempt = state.authMode === 'login' && wechat.binding();
+      if (state.authMode !== 'register' && !bindingAttempt) return;
       const email = document.getElementById('usernameInput').value.trim();
       const error = document.getElementById('loginError');
       error.classList.toggle('notice', false);
-      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { bindText(error, () => t("errors.emailInvalid")); return; }
-      if (sendVerificationButton.disabled || state.authMode !== 'register') return;
+      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return showLinkFieldError('usernameInput','errors.emailInvalid');
+      const password = bindingAttempt ? document.getElementById('passwordInput').value : '';
+      if (bindingAttempt && !password) return showLinkFieldError('passwordInput','errors.passwordRequired');
+      if (bindingAttempt && new TextEncoder().encode(password).length > 72)
+        return showLinkFieldError('passwordInput','errors.wechatPasswordBytes');
+      clearLinkError();
       sendVerificationButton.disabled = true;
+      wechat.setEmailBusy(true);
       const attempt = ++mailAttempt;
       bindText(error, () => '');
       try {
-        const response = await slider.run('verification_code', email, (proof, signal) =>
-          authRequest('/api/user/auth/verification-codes', { email, ...proof }, signal));
+        const response = bindingAttempt
+          ? await slider.run('wechat_binding', email, (proof, signal) =>
+              authRequest('/api/user/auth/wechat/binding-codes', {attempt:bindingAttempt,email,password,...proof},signal))
+          : await slider.run('verification_code', email, (proof, signal) =>
+              authRequest('/api/user/auth/verification-codes', { email, ...proof }, signal));
         if (attempt !== mailAttempt || lifecycle.signal.aborted) return;
         if (!response) { sendVerificationButton.disabled = false; sendVerificationButton.focus(); return; }
         const result = response.status === 204 ? {} : await response.json();
@@ -2857,12 +2959,22 @@ const demoArtworks = [
       } catch (failure) {
         if (attempt !== mailAttempt || lifecycle.signal.aborted) return;
         sendVerificationButton.disabled = false;
+        if (bindingAttempt && ['errors.wechatExpired','errors.wechatUnavailable','errors.wechatConflict',
+            'errors.wechatInactive'].includes(failure.messageKey)) return wechat.exitBinding(failure);
+        if (bindingAttempt && failure.messageKey === 'errors.invalidCredentials')
+          return showLinkFieldError('passwordInput',failure.messageKey);
+        if (wechat.binding() && failure.messageKey === 'errors.emailExists')
+          return showLinkFieldError('usernameInput',failure.messageKey);
         sendVerificationButton.focus();
         bindText(error, () => errorText(failure, 'errors.verificationSend'));
+      } finally {
+        if (attempt === mailAttempt) wechat.setEmailBusy(false);
       }
     });
     document.getElementById('loginForm').addEventListener('submit', async event => {
       event.preventDefault();
+      if (!wechat.canUseEmail()) return;
+      const wechatAttempt = wechat.binding();
       const error = document.getElementById('loginError');
       error.classList.toggle('notice', false);
       const username = document.getElementById('usernameInput').value.trim();
@@ -2870,55 +2982,96 @@ const demoArtworks = [
       const registering = state.authMode === 'register';
       const verificationCode = document.getElementById('verificationCodeInput').value.trim();
       const invitationCode = registering ? invitationInput.value.trim().toUpperCase() : '';
-      if (!username) { bindText(error, () => registering ? t("errors.emailRequired") : t("errors.accountRequired")); return; }
-      if (registering && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(username)) { bindText(error, () => t('errors.emailInvalid')); return; }
-      if (registering && !/^\d{6}$/.test(verificationCode)) { bindText(error, () => t("errors.verificationRequired")); return; }
-      if (!password) { bindText(error, () => t("errors.passwordRequired")); return; }
-      if (registering && (password.length < 8 || password.length > 72)) { bindText(error, () => t("errors.passwordLength")); return; }
-      if (registering && !agreement.checked) { bindText(error, () => t("errors.agreementRequired")); return; }
-      if (invitationCode && !/^[A-Z0-9]{12}$/.test(invitationCode)) {
-        invitationInput.setAttribute('aria-invalid', 'true');
-        bindText(error, () => t('errors.invalidInvitation'));
-        invitationInput.focus();
-        return;
+      clearLinkError();
+      const needsProof = registering || !!wechatAttempt;
+      if (!username) return showLinkFieldError('usernameInput',needsProof ? 'errors.emailRequired' : 'errors.accountRequired');
+      if (needsProof && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(username)) return showLinkFieldError('usernameInput','errors.emailInvalid');
+      if (registering && !/^\d{6}$/.test(verificationCode)) return showLinkFieldError('verificationCodeInput','errors.verificationRequired');
+      if (!password) return showLinkFieldError('passwordInput','errors.passwordRequired');
+      if (wechatAttempt && !registering && !/^\d{6}$/.test(verificationCode)) return showLinkFieldError('verificationCodeInput','errors.verificationRequired');
+      if (registering && (password.length < 8 || password.length > 72)) return showLinkFieldError('passwordInput','errors.passwordLength');
+      if (wechatAttempt && new TextEncoder().encode(password).length > 72) {
+        return showLinkFieldError('passwordInput','errors.wechatPasswordBytes');
       }
-      error.classList.toggle('notice', registering);
-      bindText(error, () => registering ? t("auth.creatingAccount") : '');
+      if (registering && !agreement.checked) return showLinkFieldError('agreement','errors.agreementRequired');
+      if (!validInvitation(invitationCode)) return;
+      error.classList.toggle('notice', needsProof);
+      bindText(error, () => registering ? t("auth.creatingAccount") : wechatAttempt ? t('auth.wechatBinding') : '');
       const submit = document.getElementById('loginSubmit');
       if (submit.disabled) return;
       submit.disabled = true;
+      wechat.setEmailBusy(true,!!wechatAttempt);
       if (registering) invitationInput.disabled = invitationClear.disabled = true;
       const attempt = ++loginAttempt;
       let loginResult;
       try {
-        const response = registering
-          ? await authRequest('/api/user/auth/register', {
-              email: username, password, verificationCode, agreementAccepted: agreement.checked,
-              ...(invitationCode ? { invitationCode } : {})
-            }, lifecycle.signal)
-          : await slider.run('login', username, (proof, signal) =>
-              authRequest('/api/user/auth/login', { username, password, ...proof }, signal));
-        if (attempt !== loginAttempt || lifecycle.signal.aborted) return;
-        if (!response) { submit.disabled = false; submit.focus(); return; }
-        loginResult = await response.json();
-        if (attempt !== loginAttempt || lifecycle.signal.aborted) return;
-        if (!response.ok) {
-          const fallback = registering ? (response.status >= 500 ? 'errors.registerUnavailable' : 'errors.registerFailed')
-            : response.status === 401 ? 'errors.invalidCredentials' : 'errors.loginUnavailable';
-          throw apiError(loginResult, fallback, {status: response.status});
+        const registration = registering ? {
+          email: username, password, verificationCode, agreementAccepted: agreement.checked,
+          ...(invitationCode ? { invitationCode } : {})
+        } : null;
+        if (wechatAttempt) {
+          loginResult = registering ? await wechat.register(registration)
+            : await wechat.bind({email:username,password,verificationCode});
+        } else {
+          const response = registering
+            ? await authRequest('/api/user/auth/register',registration,lifecycle.signal)
+            : await slider.run('login', username, (proof, signal) =>
+                authRequest('/api/user/auth/login', { username, password, ...proof }, signal));
+          if (attempt !== loginAttempt || lifecycle.signal.aborted) return;
+          if (!response) { submit.disabled = false; submit.focus(); return; }
+          loginResult = await response.json();
+          if (!response.ok) {
+            const fallback = registering ? (response.status >= 500 ? 'errors.registerUnavailable' : 'errors.registerFailed')
+              : response.status === 401 ? 'errors.invalidCredentials' : 'errors.loginUnavailable';
+            throw apiError(loginResult, fallback, {status: response.status});
+          }
         }
+        if (attempt !== loginAttempt || lifecycle.signal.aborted) return;
       } catch (loginFailure) {
         if (attempt !== loginAttempt || lifecycle.signal.aborted) return;
+        // Re-enable the fieldset before focusing a field that needs correction.
+        if (wechatAttempt) wechat.setEmailBusy(false);
         if (registering) invitationInput.disabled = invitationClear.disabled = false;
         submit.disabled = false;
+        if (wechatAttempt && ['errors.wechatExpired','errors.wechatUnavailable','errors.wechatConflict',
+            'errors.wechatInactive','errors.wechatUncertain'].includes(loginFailure.messageKey)) {
+          wechat.exitBinding(loginFailure);
+          return;
+        }
         error.classList.toggle('notice', false);
+        if (wechatAttempt && loginFailure.messageKey === 'errors.verificationExpired')
+          return showLinkFieldError('verificationCodeInput',loginFailure.messageKey);
+        if (wechatAttempt && loginFailure.messageKey === 'errors.wechatPasswordChanged') {
+          document.getElementById('verificationCodeInput').value = '';
+          return showLinkFieldError('passwordInput',loginFailure.messageKey);
+        }
+        if (wechatAttempt && loginFailure.messageKey === 'errors.emailExists')
+          return showLinkFieldError('usernameInput',loginFailure.messageKey);
         if (registering && loginFailure.messageKey === 'errors.invalidInvitation') {
           invitationInput.setAttribute('aria-invalid', 'true');
           invitationInput.focus();
         } else submit.focus();
         bindText(error, () => errorText(loginFailure, registering ? 'errors.registerUnavailable' : 'errors.loginUnavailable'));
         return;
+      } finally {
+        if (attempt === loginAttempt) wechat.setEmailBusy(false);
       }
+      if (wechatAttempt) return acceptWechatSession(loginResult,registering);
+      finishSignIn(loginResult,registering);
+    });
+    function acceptWechatSession(result,registering) {
+      wechat.completeBinding();
+      // A sign-in in a different tab may have finished while the API response was in flight.
+      if (checkSharedAccount()) {
+        void window.fetch('/api/user/auth/logout', {
+          method:'POST', headers:{ Authorization:'Bearer ' + result.token }, keepalive:true, redirect:'error'
+        }).catch(()=>{});
+        return;
+      }
+      finishSignIn(result,registering);
+    }
+    function finishSignIn(loginResult,registering) {
+      const error = document.getElementById('loginError');
       clearGenerationHistory();
       state.authToken = loginResult.token;
       try { localStorage.setItem(authStorageKey, state.authToken); } catch { /* Memory-only session. */ }
@@ -2950,7 +3103,7 @@ const demoArtworks = [
         loadSharedWork(detailArtworks[state.selected].id, 'download');
       }
       else { route('profile', { freshSession: true }); showToast(() => registering ? t("auth.registered") : t("auth.signedIn")); }
-    });
+    }
     document.getElementById('timeline').addEventListener('click', event => {
       const starter = event.target.closest('.starter-prompt');
       if (starter) {
@@ -3293,6 +3446,24 @@ const demoArtworks = [
     }
     function readRoute(initial = false) {
       let hash = location.hash.slice(1);
+      const outcome = wechatOutcome(location.hash);
+      if (outcome) {
+        history.replaceState(history.state, '', '#login');
+        // An account already active in this browser wins over a late provider return.
+        if (state.authToken || state.loggedIn) {
+          const artwork = wechat.discard();
+          const intent = detailLogin(artwork);
+          if (intent) {
+            history.replaceState(history.state,'','#'+artwork);
+            if (!state.loggedIn) return recoverSession('login');
+            history.replaceState(history.state,'','#detail/'+intent.id);
+            return loadSharedWork(intent.id,intent.action);
+          }
+          return state.loggedIn ? route('profile') : recoverSession('login');
+        }
+        if (state.page === 'login') return void wechat.enter(outcome);
+        return route('login',{wechatOutcome:outcome});
+      }
       const target = accountRoute(hash);
       if (target === 'recharge' || (initial && !hash)) {
         captureReturn();
@@ -3354,7 +3525,9 @@ const demoArtworks = [
       if (stored !== state.authToken) {
         forgetAccount();
         location.reload();
+        return true;
       }
+      return false;
     };
     window.addEventListener('storage', event => {
       if (event.key === authStorageKey || event.key === null) checkSharedAccount();

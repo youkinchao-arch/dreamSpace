@@ -4,7 +4,7 @@
 
 ## Linux 一键安装
 
-**已有主机请走[升级流程](docs/operations/deployment.md#升级回退和故障处理)**。先确认原管理机的迁移版本和备份。本版有 50 项活动迁移，最高 V53。V50、V51 或 V52 升级前先验证备份可恢复，再由原管理机执行新增迁移。已在 V53 的主机按相同清单升级。完成后按[发布验证清单](docs/operations/deployment.md#发布验证清单)核对。
+**已有主机请走[升级流程](docs/operations/deployment.md#升级回退和故障处理)**。先确认原管理机的迁移版本和备份。本版有 51 项活动迁移，最高 V54。V53 及更早版本升级前先验证备份可恢复，再由原管理机执行新增迁移。已在 V54 且清单相同的主机无需重复迁移。完成后按[发布验证清单](docs/operations/deployment.md#发布验证清单)核对。
 
 准备好 **PostgreSQL 15+ 专用空库、独立 Redis 和私有 S3 兼容存储桶**。在 x86_64 Linux 主机执行下面这一行。已登录 root 时去掉 `sudo`。
 
@@ -30,6 +30,7 @@ git clone --depth 1 --branch main https://github.com/youkinchao-arch/dreamSpace.
 | 你要做的事 | 操作入口 |
 | --- | --- |
 | 了解功能和权限 | [功能架构](docs/architecture/functional-architecture.md) · [用户指南](docs/guide/user.md) · [管理员指南](docs/guide/admin.md) |
+| 配置可选的微信登录 | [用户操作](docs/guide/user.md#微信登录) · [后台配置](docs/guide/admin.md#配置微信登录) · [域名与部署核验](docs/operations/deployment.md#微信登录) |
 | 了解系统如何运行 | [技术架构](docs/architecture/system-architecture.md) · [实体关系](docs/data/er-diagram.md) · [数据字典](docs/data/data-dictionary.md) |
 | 准备部署和维护 | [主机部署](docs/operations/deployment.md) · [配置模板](.env.example) · [运行与恢复](docs/operations/runbook.md) · [PostgreSQL 备份](docs/operations-postgres-backup.md) |
 | 构建与验证 | [开发与测试](CONTRIBUTING.md) · [数据库](database/README.md) · [脚本](scripts/README.md) · [CI](.github/workflows/ci.yml) |

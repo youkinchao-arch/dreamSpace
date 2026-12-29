@@ -213,7 +213,7 @@ EOF
   remote_login https://192.0.2.1:19443 "$cert"
   sudo sed -i -e 's|^ADMIN_BIND=.*|ADMIN_BIND=0.0.0.0|' \
     -e 's|^ADMIN_PUBLIC_URL=.*|ADMIN_PUBLIC_URL=https://192.0.2.1:19444|' \
-    -e 's|^USER_PUBLIC_URL=.*|USER_PUBLIC_URL=https://gallery.example.test|' /etc/dreamspace/settings.env
+    -e 's|^USER_PUBLIC_URL=.*|USER_PUBLIC_URL=https://Gallery.Example.Test:443|' /etc/dreamspace/settings.env
   sudo ./install.sh apply
   curl -fsS http://127.0.0.1:9080/healthz | grep -qx ok
   remote curl -fsS --noproxy '*' http://192.0.2.1:9080/healthz | grep -qx ok

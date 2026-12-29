@@ -34,7 +34,7 @@ const pageMeta: Record<string, { title: string; description: string }> = {
   risk: { title: '风控审核', description: '查看审核队列、策略开关和审核结算结果，快速进入待处理任务。' },
   access: { title: '工号与权限', description: '维护管理工号、角色和最小权限范围，所有写操作记录审计。' },
   announcements: { title: '系统公告', description: '创建、发布和归档平台公告，控制生效时间与展示级别。' },
-  settings: { title: '系统设置', description: '管理生成资费、标签分析、奖励点数、邮件与支付设置。' },
+  settings: { title: '系统设置', description: '管理生成资费、标签分析、奖励点数、邮件、支付与微信登录。' },
   audits: { title: '操作日志', description: '查看管理端写操作记录，便于追踪配置和运营变更。' },
 };
 const page = ref('dashboard');

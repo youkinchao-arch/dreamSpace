@@ -2,11 +2,12 @@
 
 [核心数据关系](er-diagram.md) · [迁移执行说明](../../database/README.md) · [按表查看字段与外键](schema.md)
 
-本说明按活动迁移 V1 至 V53 整理。版本号允许有间隔。当前结构和数据约束由[活动 SQL](../../database/migrations)定义，归档目录只用于历史核对。
+本说明按活动迁移 V1 至 V54 整理。版本号允许有间隔。当前结构和数据约束由[活动 SQL](../../database/migrations)定义，归档目录只用于历史核对。
 
 | 领域 | 关键表 | 含义 |
 | --- | --- | --- |
 | 账号 | `users`、`user_auth_identities`、`agreement_acceptances`、`user_profile_audits` | 邮箱、口令哈希、账号状态与展示资料。资料更新时间独立于身份更新 |
+| 微信登录 | `system_wechat_login_settings`、`wechat_login_setting_audits` | 独立的登录开关、两组应用配置、加密密钥与修订审计 |
 | 授权 | `admin_users`、`roles`、`permissions`、`admin_user_roles`、`role_permissions` | 管理人员、角色、权限点与关联 |
 | 套餐与兑换 | `plans`、`plan_versions`、`subscriptions`、`redemption_batches`、`redemption_codes`、`redemption_records` | 已发布版本、批次、分配与核销。以版本快照复核权益 |
 | 点数 | `credit_accounts`、`credit_grants`、`credit_transactions`、`credit_allocations` | 可用与冻结汇总、FIFO 批次、业务动作和按批次分摊 |
@@ -21,6 +22,14 @@
 | 追溯 | `admin_operation_audits`、`model_configuration_audits`、`ai_tag_model_configuration_audits`、`ai_tag_model_configs_audits`、`system_tag_analysis_setting_audits`、`pricing_configuration_audits`、`credential_rotation_audits` | 管理动作、配置变更和密钥轮换记录。不记录标签模型密钥明文 |
 | 消息 | `outbox_events`、`inbox_events` | 发布尝试、发布时间和消费者完成时间。通过逻辑消费者与事件 ID 唯一识别 |
 | 运行 | `operations_instance_metric_samples`、`operations_job_runs`、`generation_task_lifecycle_events`、`operations_alerts`、`operations_alert_deliveries` | 实例采样、作业、任务事件及告警投递 |
+
+## 微信身份与登录配置
+
+- `system_wechat_login_settings` 只有一行。初始 `revision=1`，开关关闭。AppID 与加密密钥成对保存。开启至少需要一组有效配置。更换 AppID 时必须提供配套密钥。关闭保留配置。
+- `wechat_login_setting_audits` 按修订号唯一，和设置在同一事务写入。记录工号、时间、开关前后值和两个渠道各自的变更标记。无实际修改时不增加版本，不写审计。审计不含密钥、密文或授权凭证。
+- `user_auth_identities` 沿用既有用户外键和 `(provider, provider_subject)` 唯一约束。`wechat_open` 存放 AppID 和按应用区分的 OpenID 摘要，`wechat_union` 存放微信返回的 UnionID 摘要。两种标识都不能指向多个账号。没有 UnionID 时，不用不同应用的 OpenID 推断同一用户。`wechat_account_lookup` 仅索引这两类身份，便于按 `user_id` 核对关联。
+- 微信登录凭据和支付配置分别管理。登录不会保存微信昵称、头像、授权码、访问令牌或刷新令牌。迁移不根据已有邮箱或资料生成微信关联。
+- 绑定验证码只在 Redis 中短期保存校验摘要，按授权、账号和邮箱隔离。已有用户确认绑定后仅写入必要的身份记录。新用户携带有效邀请码注册时沿用 `credit_rewards` 的唯一归属及发奖快照，身份写入失败则一并回滚。
 
 ## 账务和生命周期
 

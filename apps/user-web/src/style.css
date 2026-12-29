@@ -640,7 +640,37 @@
     .login-error { min-height: 20px; color: var(--danger); font-size: 12px; margin-top: 8px; }
     .login-error.notice { color: color-mix(in srgb, var(--primary), var(--text) 35%); }
     .login-submit { width: 100%; height: 44px; }
-    .agreement-link { border: 0; padding: 0; background: transparent; color: var(--primary); cursor: pointer; }
+    .login-fields { padding: 0; border: 0; margin: 0; min-width: 0; }
+    .wechat-divider { display: flex; align-items: center; gap: 14px; margin: 18px 0; color: var(--muted); font-size: 12px; }
+    .wechat-divider::before, .wechat-divider::after { content: ""; flex: 1; border-top: 1px solid var(--border); }
+    .wechat-start { display: flex; justify-content: center; align-items: center; width: 100%; gap: 9px; min-height: 44px;
+      border: 1px solid var(--border); background: var(--surface); color: var(--text); white-space: normal; }
+    .wechat-start:not(:disabled):hover { background: var(--surface-strong); }
+    .wechat-start svg { color: #118946; width: 20px; height: 20px; flex: none; }
+    .theme-dark .wechat-start svg { color: #54d888; }
+    .wechat-hint, .wechat-pending, .wechat-feedback { font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+    .wechat-hint, .wechat-pending { background: var(--surface-strong); color: var(--text); padding: 12px 14px; border-radius: var(--radius); }
+    .wechat-feedback { color: var(--danger); margin: 10px 0 0; scroll-margin: 24px; }
+    .wechat-feedback.notice { color: var(--muted); }
+    .theme-dark .wechat-feedback, .theme-dark .wechat-pending:not(.hidden) + .login-fields { --danger: #ff8989; }
+    .wechat-feedback:focus-visible { outline: 2px solid var(--primary); outline-offset: 4px; }
+    .wechat-pending { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px;
+      align-items: center; margin: -10px 0 14px; padding-block: 0; }
+    .wechat-pending p { margin: 0; display: flex; align-items: center; gap: 7px; }
+    .wechat-pending p::before { content: ""; height: 7px; width: 7px; border-radius: 50%; background: #159853; }
+    .wechat-pending button { min-height: 44px; text-align: left; }
+    .wechat-pending button:disabled { color: var(--muted); cursor: not-allowed; }
+    .wechat-pending:not(.hidden) + .login-fields .form-input[aria-invalid="true"] { border-color: var(--danger); }
+    .wechat-pending:not(.hidden) + .login-fields > .form-label:first-of-type { margin-top: 0; }
+    .wechat-pending:not(.hidden) + .login-fields .auth-mode-btn { min-height: 44px; height: auto; overflow-wrap: anywhere; }
+    .wechat-pending:not(.hidden) + .login-fields .auth-mode-switch { margin-bottom: 16px; }
+    .wechat-pending:not(.hidden) + .login-fields .auth-mode-btn:focus-visible { outline: 2px solid var(--primary); }
+    .wechat-pending:not(.hidden) + .login-fields .login-error { overflow-wrap: anywhere; margin-bottom: 4px; }
+    .wechat-cancel, .agreement-link { border: 0; padding: 0; background: transparent; color: var(--primary); cursor: pointer; }
+    .wechat-cancel, .wechat-pending:not(.hidden) + .login-fields .agreement-link {
+      color: color-mix(in srgb, var(--primary), var(--text) 34%);
+    }
+    .wechat-cancel:hover, .wechat-cancel:focus-visible { text-decoration: underline; text-underline-offset: 3px; }
     .legal-backdrop { position: fixed; inset: 0; z-index: 120; background: rgba(0,0,0,.48); display: grid; place-items: center; padding: 24px; }
     .legal-dialog { width: min(760px, 100%); max-height: min(760px, 88dvh); overflow: auto; scrollbar-width: none; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: 0 24px 70px rgba(0,0,0,.28); }
     .ledger-dialog { width: min(1080px, 100%); }
@@ -776,6 +806,9 @@
       .detail-layout.has-detail-composer .pager { top: auto; }
       .detail-layout.has-detail-composer .detail-image { max-height: 54vh; }
       .login-page { display: block; min-height: 100vh; }
+      /* The primary nav is hidden during authorization. Keeping its spacer lets a
+         taller linking form leave the close button offscreen on return. */
+      .login-page:has(:is(.wechat-access, .wechat-pending, .wechat-feedback):not(.hidden)) { padding-bottom: 0; }
       .login-visual { display: none; }
       .login-form-wrap { min-height: 100vh; padding-inline: 22px; }
       .image-preview-backdrop { padding: 56px 12px 18px; }
