@@ -15,7 +15,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
 
-/** Both authentication endpoints consume the proof before checking credentials or sending mail. */
+/** Consume a purpose-specific proof before checking credentials or sending mail. */
 @Service
 public class SliderChallengeService {
   static final String PREFIX = "dreamspace:user:slider:";
@@ -80,11 +80,12 @@ public class SliderChallengeService {
   }
 
   private static String scope(String purpose, String binding) {
-    if (!"login".equals(purpose) && !"verification_code".equals(purpose)
+    boolean mail = "verification_code".equals(purpose) || "wechat_binding".equals(purpose);
+    if (!"login".equals(purpose) && !mail
         || binding == null || binding.isBlank() || binding.length() > 320)
       throw new UserAuthService.SliderInvalidException();
     String account = binding.trim();
-    if ("verification_code".equals(purpose)) account = EmailVerificationService.normalizeEmail(account);
+    if (mail) account = EmailVerificationService.normalizeEmail(account);
     return purpose + ":" + digest(account.toLowerCase(Locale.ROOT));
   }
 

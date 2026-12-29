@@ -111,6 +111,13 @@ class Configuration(unittest.TestCase):
         self.assertEqual(settings.validate({**self.source, "DATABASE_URL":
                          "jdbc:postgresql://host/db?sslmode=verify-full"}, "all")["ADMIN_PORT"], "9080")
 
+    def test_login_callback_origin_is_shared_by_web_apis_but_never_required_for_email(self):
+        for origin in ("", "https://users.example.test:9443"):
+            cfg = {**self.cfg, "USER_PUBLIC_URL": origin, "ADMIN_PUBLIC_URL": "https://admin.example.test"}
+            for service in ("admin-api", "user-api"):
+                self.assertEqual(settings.service_env(service, cfg, self.keys)["USER_PUBLIC_URL"], origin)
+            self.assertNotIn("USER_PUBLIC_URL", settings.service_env("generation-worker", cfg, self.keys))
+
     def test_export_contains_no_admin_or_machine_secrets(self):
         self.cfg.update(ADMIN_BIND="10.0.0.15", ADMIN_PUBLIC_URL="https://admin.example.com")
         bundle = settings.join_data(self.cfg, self.keys)
@@ -187,6 +194,42 @@ class Configuration(unittest.TestCase):
             self.assertIn("ProtectSystem=strict", text)
             self.assertNotIn("CAP_NET_BIND_SERVICE", text)
             self.assertNotIn(self.cfg["ADMIN_PASSWORD"], text)
+
+    def test_user_gateway_and_login_probe_match_the_browser_origin_without_rewriting_configuration(self):
+        dist = self.folder / "apps/user-web/dist"
+        dist.mkdir(parents=True)
+        (dist / "index.html").write_bytes(b'<div id="vue-root"></div>')
+        inventory = self.folder / "inventory.json"
+        for configured, origin in (("https://Gallery.Example.COM:443", "https://gallery.example.com"),
+                                   ("https://Gallery.Example.COM:8443", "https://gallery.example.com:8443"),
+                                   ("https://[2001:DB8::1]:443", "https://[2001:db8::1]"),
+                                   ("https://gallery.example.com", "https://gallery.example.com")):
+            with self.subTest(configured=configured):
+                cfg = settings.validate({**self.source, "USER_PUBLIC_URL": configured}, "all")
+                site = gateway.gateway(cfg, "user", self.folder)
+                self.assertIn("external_host " + origin.removeprefix("https://") + "\n", site)
+                self.assertNotIn("header_up Origin", site)
+                self.assertNotIn("header_up -Origin", site)
+                self.assertEqual(cfg["USER_PUBLIC_URL"], configured)
+                self.assertEqual(settings.service_env("user-api", cfg, self.keys)["USER_PAYMENT_SUCCESS_URL"],
+                                 configured + "/#recharge/success")
+                for features, expected in (('["wechat-login","user-slider"]', origin), ('[]', configured)):
+                    inventory.write_text('{"features":' + features + '}')
+                    with patch.object(system, "request", return_value=True) as probe:
+                        self.assertTrue(system.ready("user-api", cfg, self.folder))
+                        self.assertEqual({c.kwargs["origin"] for c in probe.call_args_list if "origin" in c.kwargs},
+                                         {expected})
+
+    def test_only_user_wechat_callback_suppresses_the_referrer(self):
+        for role in settings.ROLES:
+            site = gateway.gateway(self.cfg, role, Path("/opt/dreamspace/test"))
+            includes_user = "user-api" in settings.ROLES[role]
+            self.assertEqual(site.count("Referrer-Policy no-referrer"), int(includes_user))
+            self.assertEqual(site.count("Referrer-Policy strict-origin-when-cross-origin"),
+                             int(includes_user) + int("admin-api" in settings.ROLES[role]))
+            if includes_user:
+                self.assertIn("@wechat_return path /api/user/auth/wechat/callback\n", site)
+                self.assertIn("@other_pages not path /api/user/auth/wechat/callback\n", site)
 
     def test_legacy_settings_are_local_until_explicit_apply(self):
         legacy = {k: v for k, v in self.cfg.items() if k not in settings.ADMIN_SITE}
@@ -326,6 +369,25 @@ class Configuration(unittest.TestCase):
                 if declared:
                     self.assertEqual(calls[0].args, ("8123", "/api/user/rewards", 401,
                                                      '"errors.sessionExpired"', "127.0.0.1"))
+                    self.assertEqual(calls[0].kwargs, {"origin": cfg["USER_PUBLIC_URL"]})
+
+    def test_wechat_probe_reads_options_only_for_declared_user_releases(self):
+        dist = self.folder / "apps/user-web/dist"
+        dist.mkdir(parents=True)
+        (dist / "index.html").write_bytes(b'<div id="vue-root"></div>')
+        inventory = self.folder / "inventory.json"
+        cfg = {**self.cfg, "USER_BIND": "0.0.0.0", "USER_PORT": "8123",
+               "USER_PUBLIC_URL": "https://gallery.example.com"}
+        for declared, available in ((True, True), (True, False), (False, False)):
+            with self.subTest(declared=declared, available=available), patch.object(system, "request") as probe:
+                inventory.write_text('{"features":["wechat-login"]}' if declared else '{}')
+                probe.side_effect = lambda port, url, *args, **kwargs: "/wechat/" not in url or available
+                self.assertEqual(system.ready("user-api", cfg, self.folder), not declared or available)
+                calls = [c for c in probe.call_args_list if "/wechat/" in c.args[1]]
+                self.assertEqual(len(calls), int(declared))
+                if declared:
+                    self.assertEqual(calls[0].args, ("8123", "/api/user/auth/wechat/options", 200,
+                                                     '"website"', "127.0.0.1"))
                     self.assertEqual(calls[0].kwargs, {"origin": cfg["USER_PUBLIC_URL"]})
 
     def test_slider_checks_only_on_declared_user_nodes_without_credentials_or_recipients(self):

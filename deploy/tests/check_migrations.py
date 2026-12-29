@@ -121,6 +121,67 @@ def check_v53_upgrade(work, sql, inventory, check, db):
     print("PASS V52 to V53: legacy balances, settings, failure rollback, retry, idempotence and downgrade refusal")
 
 
+def check_wechat_initial(db, sql):
+    assert sql(db, """SELECT indisvalid AND NOT indisunique AND indpred IS NOT NULL
+        FROM pg_index WHERE indexrelid='public.wechat_account_lookup'::regclass
+        AND indrelid='public.user_auth_identities'::regclass""") == "t"
+    assert sql(db, """SELECT enabled, revision, website_app_id='', website_secret_encrypted IS NULL,
+        service_app_id='', service_secret_encrypted IS NULL, (SELECT count(*) FROM wechat_login_setting_audits)
+        FROM system_wechat_login_settings""") == "f|1|t|t|t|t|0"
+
+
+def check_v54_upgrade(work, sql, inventory, check, db):
+    # Keep V53 accounts, linked identities and the non-default reward configuration intact.
+    v54 = work / "database/migrations/V54__wechat_login.sql"
+    target = {"DATABASE_URL": "jdbc:postgresql://127.0.0.1:55493/" + db}
+    sql(db, """INSERT INTO user_auth_identities(user_id,provider,provider_subject)
+        SELECT id,'fixture','saved-identity' FROM users WHERE email='legacy@example.test'""")
+    ledger = "SELECT * FROM dreamspace_schema_history ORDER BY version"
+    history = sql(db, ledger)
+    def legacy():
+        return [sql(db, "SELECT * FROM " + name + " ORDER BY 1") for name in
+                ("users", "user_auth_identities", "credit_accounts", "credit_grants",
+                 "credit_transactions", "system_reward_settings", "ai_tag_model_configs")]
+    before = legacy()
+    (work / v54.name).rename(v54)
+    failure = v54.parent / "V999__failure.sql"
+    failure.write_text("SELECT 1/0;")
+    inventory()
+    assert "V999" in check("upgrade", target, fail=True)
+    assert sql(db, ledger) == history and legacy() == before
+    assert sql(db, """SELECT to_regclass('public.system_wechat_login_settings') IS NULL
+        AND to_regclass('public.wechat_login_setting_audits') IS NULL
+        AND to_regclass('public.wechat_account_lookup') IS NULL""") == "t"
+    failure.unlink()
+    inventory()
+    check("upgrade", target)
+    check_wechat_initial(db, sql)
+    assert sql(db, "SELECT * FROM dreamspace_schema_history WHERE version<=53 ORDER BY version") == history
+    assert sql(db, "SELECT filename,sha256 FROM dreamspace_schema_history WHERE version=54") == (
+        v54.name + "|" + hashlib.sha256(v54.read_bytes()).hexdigest())
+    assert legacy() == before
+    sql(db, """UPDATE system_wechat_login_settings SET website_app_id='wx1111111111111111',
+        website_secret_encrypted='test-only',revision=2;
+        INSERT INTO wechat_login_setting_audits
+            (revision,changed_by,before_enabled,after_enabled,website_changed,service_changed)
+        VALUES (2,'fixture',false,false,true,false)""")
+    def snapshot():
+        return [sql(db, ledger), sql(db, "SELECT * FROM system_wechat_login_settings"),
+                sql(db, "SELECT * FROM wechat_login_setting_audits")] + legacy()
+    after = snapshot()
+    check("upgrade", target)
+    check("verify", target)
+    assert snapshot() == after
+    v54.rename(work / v54.name)
+    inventory()
+    check("verify", target, fail=True)
+    check("upgrade", target, fail=True)
+    assert snapshot() == after
+    (work / v54.name).rename(v54)
+    inventory()
+    print("PASS V53 to V54: login off by default, identities, balances, reward settings, rollback, retry and downgrade refusal")
+
+
 def test(release, helper):
     assert os.environ.get("PGHOST") == "127.0.0.1" and os.environ.get("PGPORT") == "55493"
     assert os.environ.get("PGDATABASE") in ("dshost", "dsverify")
@@ -188,6 +249,7 @@ def test(release, helper):
             AND display_name='AI 标签分析' AND status='disabled'""") == "1"
         assert sql(db, "SELECT count(*) FROM system_tag_analysis_settings WHERE id=1 AND enabled=false") == "1"
         assert sql(db, "SELECT checkin_points,invite_points,revision FROM system_reward_settings") == "20|50|1"
+        check_wechat_initial(db, sql)
         assert sql(db, """SELECT string_agg(name,',' ORDER BY CASE slug
             WHEN 'design' THEN 1 WHEN 'portrait' THEN 2 WHEN 'anime' THEN 3
             WHEN 'photography' THEN 4 WHEN 'illustration' THEN 5 ELSE 99 END)
@@ -284,6 +346,7 @@ def test(release, helper):
         print("PASS migration rollback, serialized account bootstrap, manual RBAC preservation, admin transaction recovery, key/role guard, drift, upgrade, downgrade refusal and unmanaged DB")
         v52_db = check_v52_upgrade(work, sql, inventory, check)
         check_v53_upgrade(work, sql, inventory, check, v52_db)
+        check_v54_upgrade(work, sql, inventory, check, v52_db)
 
 
 if __name__ == "__main__":

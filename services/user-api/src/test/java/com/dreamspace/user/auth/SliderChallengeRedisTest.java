@@ -97,4 +97,18 @@ class SliderChallengeRedisTest {
     service.create("verification_code","limit@example.org","c");
     service.create("login","next@example.org","c");
   }
+
+  @Test void wechatBindingProofCannotBeExchangedWithRegistrationOrLogin() {
+    var service = new SliderChallengeService(redis);
+    String email = "wechat@example.org";
+    for (String from : new String[]{"login","verification_code","wechat_binding"}) {
+      for (String to : new String[]{"login","verification_code","wechat_binding"}) {
+        String id = service.create(from,email,"wechat-peer").challengeId();
+        int x = expected(id);
+        if (from.equals(to)) service.verify(to," WECHAT@example.org ",id,x);
+        else assertThrows(UserAuthService.SliderInvalidException.class,()->service.verify(to,email,id,x));
+        assertThrows(UserAuthService.SliderInvalidException.class,()->service.verify(from,email,id,x));
+      }
+    }
+  }
 }

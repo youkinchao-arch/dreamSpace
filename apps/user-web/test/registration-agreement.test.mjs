@@ -12,14 +12,16 @@ const template = readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8'
 const start = source.indexOf('const loginModeButton =');
 const end = source.indexOf("document.getElementById('timeline').addEventListener", start);
 
-function form(allow = true, rejectCode = '') {
+function form(allow = true, rejectCode = '', pending = '', rejected = '') {
   const nodes = new Map();
   function element(id) {
     if (!nodes.has(id)) nodes.set(id, {
+      id, after(node) { node.previous = id; },
       value: '', checked: false, textContent: '', listeners: {}, focus() { this.focused = true; },
       classList: { toggle(name, active) { this[name] = active; } },
       getAttribute(name) { return this[name]; },
       setAttribute(name, value) { this[name] = value; },
+      removeAttribute(name) { delete this[name]; },
       addEventListener(name, listener) { this.listeners[name] = listener; }
     });
     return nodes.get(id);
@@ -41,16 +43,33 @@ function form(allow = true, rejectCode = '') {
     setTimeout() {}, clearTimeout() {},
     document: {
       getElementById: element,
-      querySelectorAll(selector) { assert.equal(selector, '#loginForm .register-only'); return [row]; }
+      querySelectorAll(selector) { assert.equal(selector, '#loginForm .register-only'); return [row,element('invitationRow'),element('passwordHelp')]; }
     },
     window: { async fetch(path, options) {
+      if (path.endsWith('/logout')) {state.discarded=options.headers.Authorization;return {ok:true};}
       const body = JSON.parse(options.body);
       requests.push({ path, body });
+      if (rejected) return { status:400, ok:false, json:async()=>({messageKey:rejected}) };
       if (rejectCode && body.invitationCode === rejectCode) return {
         status:400, ok:false, json:async()=>({messageKey:'errors.invalidInvitation'})
       };
       return { status: path.endsWith('verification-codes') ? 204 : 200, ok: true, json: async () => ({ token: 'test', userId: 'user' }) };
     } },
+    checkSharedAccount:()=>!!state.otherAccount,
+    TextEncoder, wechat: {canUseEmail:()=>!state.emailBusy,binding:()=>pending,setEmailBusy(value){state.emailBusy=value;},
+      clearNotices(){state.cleared=true;},
+      async bind(body) {
+        requests.push({path:'/api/user/auth/wechat/bind',body:JSON.parse(JSON.stringify({...body,attempt:pending,confirmed:true}))});
+        if (rejected) throw new i18n.UiError(rejected);
+        return {token:'test',userId:'user'};
+      },
+      async register(body) {
+        requests.push({path:'/api/user/auth/wechat/register',body:JSON.parse(JSON.stringify({...body,attempt:pending}))});
+        if (rejectCode && body.invitationCode === rejectCode) throw new i18n.UiError('errors.invalidInvitation');
+        if (rejected) throw new i18n.UiError(rejected);
+        return {token:'test',userId:'user'};
+      },
+      completeBinding(){state.linked=true;},exitBinding(reason){state.failure=reason;}},
     clearGenerationHistory() {}, syncAccountState() {},
     route(page) { state.page = page; }
   });
@@ -77,6 +96,149 @@ test('initial login hides the agreement and submits credentials and a slider pro
   assert.equal(ui.state.page, 'generate');
 });
 
+test('first WeChat sign-up keeps the agreement and verification flow and explicitly links only on submission',async()=>{
+  const pending='a'.repeat(32);
+  const ui = form(true,'',pending);
+  ui.select('register');
+  assert.equal(ui.element('loginSubmit').textContent,i18n.t('auth.wechatRegister'));
+  await ui.submit();
+  assert.deepEqual(ui.requests,[]);
+  assert.equal(ui.error.textContent,i18n.t('errors.agreementRequired'));
+  assert.equal(ui.agreement.focused,true);
+  ui.agreement.checked=true;
+  ui.agreement.listeners.change();
+  assert.equal(ui.error.textContent,'');
+  const sending=ui.submit();
+  assert.equal(ui.state.emailBusy,true);
+  await sending;
+  assert.equal(ui.state.emailBusy,false);
+  assert.equal(ui.state.linked,true);
+  assert.deepEqual(ui.requests,[{path:'/api/user/auth/wechat/register',
+    body:{email:'user@example.com',password:'test-password',verificationCode:'123456',agreementAccepted:true,attempt:pending}}]);
+  assert.equal(ui.state.page,'generate');
+});
+
+test('linking an existing account uses the current password, a dedicated challenge and explicit confirmation',async()=>{
+  const attempt='a'.repeat(32);
+  const ui=form(true,'',attempt);
+  ui.select('register');
+  ui.element('invitationInput').value='ABCDABCDABCD';
+  ui.agreement.checked=true;
+  ui.element('passwordInput').value='forgotten';
+  ui.element('verificationCodeInput').value='456123';
+  ui.select('login');
+  const code=ui.element('verificationCodeRow'), password=ui.element('passwordInput');
+  assert.equal(password.value,'');
+  assert.equal(password.autocomplete,'current-password');
+  assert.equal(ui.element('verificationCodeInput').value,'');
+  assert.equal(code.classList.hidden,false);
+  assert.equal(code.previous,'passwordInput');
+  assert.equal(ui.element('invitationRow').classList.hidden,true);
+  assert.equal(ui.agreement.checked,false);
+  assert.equal(ui.agreement.disabled,true);
+  assert.equal(ui.element('loginSubmit').textContent,i18n.t('auth.wechatBind'));
+  const send=ui.element('sendVerificationButton').listeners.click;
+  ui.element('usernameInput').value=' user@example.com ';
+  await send();
+  assert.equal(ui.error.textContent,i18n.t('errors.passwordRequired'));
+  assert.equal(password.focused,true);
+  assert.deepEqual(ui.challenges,[]);
+  password.value='test-password';
+  await Promise.all([send(),send()]);
+  assert.deepEqual(ui.challenges,[{purpose:'wechat_binding',binding:'user@example.com'}]);
+  const fields = {attempt,email:'user@example.com',password:'test-password'};
+  assert.deepEqual(ui.requests,[{path:'/api/user/auth/wechat/binding-codes',body:{...fields,sliderChallengeId:'proof',sliderX:112}}]);
+  assert.equal(ui.state.authToken,undefined);
+  await Promise.all([ui.submit(),ui.submit()]);
+  assert.equal(ui.requests.length,2);
+  assert.deepEqual(ui.requests[1],{path:'/api/user/auth/wechat/bind',body:{...fields,verificationCode:'123456',confirmed:true}});
+  assert.equal(ui.state.linked,true);
+  assert.equal(ui.state.page,'generate');
+});
+
+test('binding errors, expiry, cancelled puzzle and keyboard switching keep credentials out of registration',async()=>{
+  for(const error of ['errors.invalidCredentials','errors.wechatExpired','errors.wechatConflict','']) {
+    const ui=form(!!error,'','a'.repeat(32),error);
+    ui.element('usernameInput').value='user@example.com';
+    ui.element('passwordInput').value='original';
+    await ui.element('sendVerificationButton').listeners.click();
+    if (!error) {
+      assert.equal(ui.requests.length,0);
+      assert.equal(ui.element('sendVerificationButton').focused,true);
+    } else if (error==='errors.invalidCredentials') {
+      assert.equal(ui.element('passwordInput')['aria-invalid'],'true');
+      assert.equal(ui.state.failure,undefined);
+    } else assert.equal(ui.state.failure.messageKey,error);
+    assert.equal(ui.state.authToken,undefined);
+    assert.equal(ui.state.emailBusy,false);
+    ui.element('authModeSwitch').listeners.keydown({key:'ArrowRight',preventDefault(){}});
+    assert.equal(ui.element('passwordInput').value,'');
+    assert.equal(ui.element('verificationCodeRow').previous,'usernameInput');
+    assert.equal(ui.element('registerModeButton').focused,true);
+  }
+  const changed=form(true,'','c'.repeat(32),'errors.wechatPasswordChanged');
+  await changed.submit();
+  assert.equal(changed.element('passwordInput').focused,true);
+  assert.equal(changed.element('verificationCodeInput').value,'');
+  assert.equal(changed.state.authToken,undefined);
+});
+
+test('correcting the highlighted field clears stale WeChat errors without losing authorization or the agreement', async ()=>{
+  for (const [reason,id] of [['errors.verificationExpired','verificationCodeInput'],['errors.emailExists','usernameInput']]) {
+    const ui = form(true,'','c'.repeat(32),reason);
+    ui.select('register');
+    ui.agreement.checked=true;
+    await ui.submit();
+    const field=ui.element(id);
+    assert.equal(ui.error.textContent,i18n.t(reason));
+    assert.equal(field.focused,true);
+    assert.equal(field['aria-invalid'],'true');
+    assert.equal(field['aria-describedby'],'loginError');
+    ui.element('passwordInput').listeners.input();
+    assert.equal(ui.error.textContent,i18n.t(reason));
+    field.listeners.input();
+    assert.equal(ui.error.textContent,'');
+    assert.equal(field['aria-invalid'],'false');
+    assert.equal(field['aria-describedby'],undefined);
+    assert.equal(ui.agreement.checked,true);
+    assert.equal(ui.state.linked,undefined);
+  }
+});
+
+test('a late WeChat response cannot replace an account that just signed in elsewhere',async()=>{
+  const ui = form(true,'','d'.repeat(32));
+  ui.select('register');
+  ui.agreement.checked=true;
+  const response=ui.submit();
+  ui.state.otherAccount=true;
+  await response;
+  assert.equal(ui.state.discarded,'Bearer test');
+  assert.equal(ui.state.authToken,undefined);
+  assert.equal(ui.state.page,undefined);
+});
+
+test('expired authorizations return to email without logging in',async()=>{
+  const ui = form(true,'','d'.repeat(32),'errors.wechatExpired');
+  ui.select('register');
+  ui.agreement.checked=true;
+  await ui.submit();
+  assert.equal(ui.state.failure.messageKey,'errors.wechatExpired');
+  assert.equal(ui.state.linked,undefined);
+  assert.equal(ui.state.page,undefined);
+});
+
+test('a lost WeChat registration response ends the pending form without a duplicate submission',async()=>{
+  const ui=form(true,'','e'.repeat(32),'errors.wechatUncertain');
+  ui.select('register');
+  ui.agreement.checked=true;
+  await Promise.all([ui.submit(),ui.submit()]);
+  assert.equal(ui.requests.length,1);
+  assert.equal(ui.state.failure.messageKey,'errors.wechatUncertain');
+  assert.equal(ui.state.linked,undefined);
+  assert.equal(ui.state.emailBusy,false);
+  assert.equal(ui.state.page,undefined);
+});
+
 test('registration requires an explicit choice and sends it with the verification code', async () => {
   const ui = form();
   ui.select('register');
@@ -98,6 +260,7 @@ test('registration requires an explicit choice and sends it with the verificatio
 test('switching modes clears registration consent and its prompt without blocking login', async () => {
   const ui = form();
   ui.select('register');
+  assert.equal(ui.state.cleared,true);
   ui.agreement.checked = true;
   ui.select('login');
   assert.equal(ui.row.classList.hidden, true);
@@ -141,6 +304,24 @@ test('a cancelled login keeps credentials, focus and intent without submitting',
   assert.equal(ui.element('loginSubmit').focused, true);
   assert.equal(ui.element('usernameInput').value.trim(), 'user@example.com');
   assert.equal(ui.state.pendingIntent.page, 'generate');
+});
+
+test('new and existing WeChat users return to the public work to choose the next action',async()=>{
+  for (const mode of ['register','login']) for(const action of ['recreate','reference']) {
+    const ui=form(true,'','a'.repeat(32));
+    const id='00845c18-b815-46dd-b8fc-b55c61c5aa11';
+    ui.state.pendingIntent={type:'artwork',id,action};
+    ui.select('register');
+    ui.select(mode);
+    assert.equal(ui.element('loginSubtitle').textContent,i18n.t('share.authReturn'));
+    if (mode==='register') ui.agreement.checked=true;
+    await ui.submit();
+    assert.equal(ui.state.hash,'#detail/'+id);
+    assert.equal(ui.state.page,undefined);
+    assert.deepEqual(ui.state.lookup,{id,action});
+    assert.equal(ui.state.pendingIntent,null);
+    assert.deepEqual(ui.requests.map(r=>r.path),['/api/user/auth/wechat/'+(mode==='register'?'register':'bind')]);
+  }
 });
 
 test('email challenge follows local validation and sends only one request before cooldown', async () => {
@@ -219,6 +400,38 @@ test('an invalid invitation can be cleared without losing the agreement or email
   assert.equal(Object.hasOwn(ui.requests[1].body,'invitationCode'),false);
   assert.equal(ui.requests[1].body.verificationCode,'123456');
   assert.equal(ui.state.page,'generate');
+});
+
+test('a pending WeChat registration can edit or clear its invitation without spending an email code or losing consent',async()=>{
+  for (const correction of ['','abcdefgh2345']) {
+    const ui=form(true,'WRONGCODE123','a'.repeat(32));
+    ui.select('register');
+    const input=ui.element('invitationInput');
+    assert.equal(input.disabled,false);
+    assert.equal(ui.element('invitationRow').classList.hidden,false);
+    ui.agreement.checked=true;
+    input.value='invalid';
+    await ui.submit();
+    assert.equal(ui.requests.length,0);
+    assert.equal(ui.error.textContent,i18n.t('errors.invalidInvitation'));
+    input.value='wrongcode123';
+    input.listeners.input();
+    await ui.submit();
+    assert.equal(ui.requests[0].body.invitationCode,'WRONGCODE123');
+    assert.equal(input.focused,true);
+    assert.equal(input.disabled,false);
+    assert.equal(ui.element('invitationClear').disabled,false);
+    assert.equal(ui.state.failure,undefined);
+    assert.equal(ui.agreement.checked,true);
+    assert.equal(ui.element('verificationCodeInput').value,'123456');
+    if (correction) {input.value=correction;input.listeners.input();}
+    else ui.element('invitationClear').listeners.click();
+    assert.equal(ui.error.textContent,'');
+    await ui.element('loginForm').listeners.submit({preventDefault(){}});
+    assert.equal(ui.requests[1].path,'/api/user/auth/wechat/register');
+    assert.equal(ui.requests[1].body.invitationCode,correction?correction.toUpperCase():undefined);
+    assert.equal(ui.state.linked,true);
+  }
 });
 
 test('cancelled email verification does not start the countdown', async () => {

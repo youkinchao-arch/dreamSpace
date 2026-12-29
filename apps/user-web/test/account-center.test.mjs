@@ -34,7 +34,7 @@ test('all private links require authentication, including when a token has not y
   const router = source.slice(source.indexOf('function route('), source.indexOf('let paymentReturn ='));
   const verified = [], rendered = [], state = { loggedIn: false, authToken: 'checking', page: 'inspiration' };
   const route = runInNewContext(locked + router + '\nroute', {
-    state, accountSection, recoverSession: page => verified.push(page),
+    state, accountSection, wechat: { enter() {} }, recoverSession: page => verified.push(page),
     accountCenter: { show(page) { rendered.push(page); } },
     picker: { close() {} }, pages: {}, location: { hash: '#login' }, window: { scrollTo() {} },
     document: { getElementById: () => ({ classList: { toggle() {} } }), querySelectorAll: () => [] }

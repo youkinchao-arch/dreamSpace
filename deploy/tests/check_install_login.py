@@ -29,6 +29,7 @@ def check(port, password, employee="admin"):
         request("auth/me", 401, token=token)
 
     request("auth/me", 401)
+    request("system-settings/wechat-login", 401)
     request("auth/logout", 401, {})
     login(employee, secrets.token_urlsafe(24), 401)
     token = login(employee, password)["token"]
@@ -36,6 +37,10 @@ def check(port, password, employee="admin"):
         session = request("auth/me", 200, token=token)
         assert session["employeeNo"] == employee and "admin.auth" in session["permissions"]
         assert len(session["permissions"]) == len(set(session["permissions"])) == 20
+        login_settings = request("system-settings/wechat-login", 200, token=token)
+        assert login_settings["enabled"] is False and login_settings["version"] == 1
+        assert not login_settings["websiteSecretConfigured"] and not login_settings["serviceSecretConfigured"]
+        assert "websiteSecret" not in login_settings and "serviceSecret" not in login_settings
         assert isinstance(request("access/audits?limit=1", 200, token=token), list)
         for path in ("access/permissions", "access/roles/OPS_ADMIN/permissions"):
             assert "admin.auth" not in {p["code"] for p in request(path, 200, token=token)}
@@ -57,6 +62,7 @@ def check(port, password, employee="admin"):
         assert session["employeeNo"] == operator and "admin.auth" not in session["permissions"]
         assert "dashboard.read" in session["permissions"]
         request("access/audits?limit=1", 403, token=token)
+        request("system-settings/wechat-login", 403, token=token)
     finally:
         logout(token)
     print("PASS database super admin, audit isolation, operator session, disabled account and logout")

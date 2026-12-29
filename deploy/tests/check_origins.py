@@ -1,6 +1,8 @@
 """Check both installed sites with the headers the HTTP hop receives from an HTTPS edge."""
 from http.client import HTTPConnection
+import json
 import sys
+from urllib.parse import urlsplit
 
 
 def check(side, port, public=""):
@@ -25,6 +27,13 @@ def check(side, port, public=""):
     if public:
         probe(local, public, 401)
         probe(site, "https://" + site, 403)
+        if side == "user":
+            trusted = urlsplit(public)
+            hostname = f"[{trusted.hostname}]" if ":" in trusted.hostname else trusted.hostname
+            # Match a browser's Origin and make sure a different port on the same host stays forbidden.
+            normally_https = trusted.port in (None, 443)
+            probe(local, "https://" + hostname + ("" if normally_https else f":{trusted.port}"), 401)
+            probe(local, "https://" + hostname + (":8443" if normally_https else ""), 403)
     else:
         probe(site, "https://" + site, 401)
         probe(site + ":8443", "https://" + site + ":8443", 401)
@@ -33,6 +42,24 @@ def check(side, port, public=""):
     probe(site, "https://other.example.test", 403)
     probe(site, "null", 403)
     probe(site, "http://localhost:" + ("5174" if side == "admin" else "5173"), 403)
+    if side == "user":
+        conn = HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request("GET", "/api/user/auth/wechat/options",
+                         headers={"Host": local, "Origin": public or "http://" + local})
+            reply = conn.getresponse()
+            assert reply.status == 200 and reply.getheader("Set-Cookie") is None
+            assert reply.getheader("Referrer-Policy") == "strict-origin-when-cross-origin"
+            assert json.loads(reply.read()) == {"website": False, "service": False}
+            # Missing state always takes the local expiry branch. No provider request or user data.
+            conn.request("GET", "/api/user/auth/wechat/callback", headers={"Host": local})
+            reply = conn.getresponse()
+            assert reply.status == 303 and reply.getheader("Location") == "/#wechat/expired"
+            assert reply.getheader("Cache-Control") == "no-store"
+            assert reply.getheader("Referrer-Policy") == "no-referrer"
+            assert reply.getheader("Set-Cookie") is None and not reply.read()
+        finally:
+            conn.close()
     print("PASS", side, "configured HTTPS" if public else "preserved Host", "and origin isolation")
 
 

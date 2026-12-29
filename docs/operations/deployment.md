@@ -137,8 +137,9 @@ sudo ./install.sh --config /root/dreamspace.env
 
 | 外层代理的行为 | 需要的设置 |
 | --- | --- |
-| 保留浏览器访问的 Host，包括非标准端口 | 登录可免填公开地址。未配置时，内置网关仅在 HTTPS 来源的主机和端口与 Host 完全一致时恢复 HTTPS 协议 |
+| 保留浏览器访问的 Host，包括非标准端口 | 仅使用账号密码登录时可免填公开地址。未配置时，内置网关仅在 HTTPS 来源的主机和端口与 Host 完全一致时恢复 HTTPS 协议 |
 | 把 Host 改为内网地址或去掉非标准端口 | 在对应站点的主机上设置下方的公开地址，填浏览器实际使用的 HTTPS 域名和端口 |
+| 用户端启用微信登录 | 在管理机与全部用户 API 节点填写相同的 `USER_PUBLIC_URL`。它决定登录回调地址和允许发起授权的来源 |
 | 用户端启用支付或部署多个用户节点 | 在所有用户节点填写相同的 `USER_PUBLIC_URL`。它还决定支付成功和取消后的返回地址 |
 
 用 `sudoedit /etc/dreamspace/settings.env` 修改对应行。下例为一体机，分开部署时只在管理机设置 `ADMIN_PUBLIC_URL`。域名和端口换成自己的，默认 443 可省略。请勿填路径、通配符或多个地址。
@@ -164,6 +165,19 @@ location / {
 ```bash
 curl -sS -o /dev/null -w '%{http_code}\n' -H 'Origin: https://admin.example.com:8443' https://admin.example.com:8443/api/admin/auth/me
 ```
+
+### 微信登录
+
+[V54](../../database/migrations/V54__wechat_login.sql) 新增登录设置、审计两张表，以及 `user_auth_identities` 上的微信身份部分索引 `wechat_account_lookup`。建索引时需要扫描身份表，请在升级窗口暂停写入，身份记录较多时先用备份演练并估算耗时。微信登录默认关闭。原账户、支付配置、邮箱登录和奖励不需要微信凭据。未开通微信应用时保持关闭，照常安装或升级。
+
+1. **应用与域名**　电脑扫码需已开通微信登录的网站应用，微信内需已认证并开通网页授权的服务号。请分别核对[网站应用说明](https://developers.weixin.qq.com/doc/oplatform/Website_App/WeChat_Login/Wechat_Login.html)与[服务号网页授权说明](https://developers.weixin.qq.com/doc/service/guide/h5/auth.html)。若需要跨端识别，先核实两个应用归属同一微信开放平台账号。
+2. **站点**　在原管理机及每台提供用户 API 的主机，按[HTTPS 配置](#https-反向代理与隧道)将 `USER_PUBLIC_URL` 设置成同一个可信 HTTPS 根地址。重新应用配置，确认后台回调地址为 `https://用户域名/api/user/auth/wechat/callback`，在两个应用分别登记对应的授权域名。回调与用户网关按浏览器使用的小写域名比对来源，省略默认端口 443，保留其他端口。切换域名还会改变支付返回地址，先核对在途支付。
+3. **代理**　用户页面和用户 API 使用相同域名、协议和端口。保留浏览器的 Origin、Cookie 和回调查询参数，允许返回 Set-Cookie 和 303 重定向。安装器网关对回调单独设置 `Referrer-Policy: no-referrer`。外层代理须保留该响应头和 `Cache-Control: no-store`。不要缓存、重试或改写认证请求。在网关、负载均衡、观测平台中关闭该路径的查询串、Cookie、请求体及响应体记录。授权码不应出现在日志。全部用户节点使用相同 Redis 和部署密钥。用户 API 需能通过 HTTPS 访问 `api.weixin.qq.com`，浏览器需能访问 `open.weixin.qq.com`。出站代理和请求跟踪也要关闭换码地址的查询串和响应体记录。
+4. **后台**　先核对 SMTP 发件配置。新用户使用注册模板，已有账号绑定使用独立的中英文安全提示，二者共用发信通道和频率限制。按[管理员指南](../guide/admin.md#配置微信登录)在后台填写对应的 AppID 和 AppSecret。不要把应用密钥写入代码、命令行、部署模板或安装日志。登录配置不读取微信支付参数。
+5. **核验**　含 `wechat-login` 标记的发行版在用户网关执行 `GET /api/user/auth/wechat/options`。首次应用应返回 HTTP 200 且 `website` 和 `service` 均为 `false`。配置后逐台核对实际启用的渠道，所有节点的返回值应一致。此检查不创建授权状态，不请求微信。管理端匿名读取 `GET /api/admin/system-settings/wechat-login` 应返回 401。旧版本使用原清单检查。
+6. **真实联调**　仅在测试账号、应用和域名均已获准时开启。用电脑扫码和微信内浏览器分别验证确认、拒绝、超时、首次关联、再次登录与退出。普通手机应显示在微信打开的指引。已有账号用原密码及绑定专用邮件验证，确认不增加账号或奖励。仅在隔离站用新账号核对邀请入账、分享回跳和作品下架。若登录异常，先关闭微信登录并保留绑定，按[运行手册](runbook.md#微信登录异常)核对。不要以安装检查或隔离模拟替代真实联调。
+
+自定义代理若按路径放行，需覆盖 `/api/user/auth/wechat/` 下的 `options`、`start`、`callback`、`complete`、`binding-codes`、`bind`、`register`、`cancel`，以及现有拼图和注册发码接口。所有节点配套更新用户端与用户 API。单独升级页面可能导致服务端无法识别 `wechat_binding` 拼图或新接口。首次授权进入绑定时不应产生登录会话、注册或奖励。
 
 ### 签到与邀请奖励
 
@@ -278,12 +292,12 @@ git rev-parse HEAD
 
 ### 选择升级命令
 
-先升级原管理机（`admin`）或一体机（`all`）。安装器按旧版与目标版清单的 `migrations` 数组比较，版本号只用于辅助判断。以下以目标版本 V53、共 50 项为准。历史文件和顺序必须与原账本一致。
+先升级原管理机（`admin`）或一体机（`all`）。安装器按旧版与目标版清单的 `migrations` 数组比较，版本号只用于辅助判断。以下以目标版本 V54、共 51 项为准。历史文件和顺序必须与原账本一致。
 
 | 当前情况 | 在相应主机执行 | 预期结果 |
 | --- | --- | --- |
-| 原管理机或一体机 V50（47 项）、V51（48 项）或 V52（49 项），备份恢复验证与评审已通过 | `sudo ./install.sh upgrade --backup-confirmed` | V50 补三项，V51 补两项，V52 补一项，完成后均为 50 项 |
-| 原管理机或一体机已经是 V53，迁移清单不变 | `sudo ./install.sh upgrade` | 更新程序并核验账本，不重复执行迁移 |
+| 原管理机或一体机 V50（47 项）、V51（48 项）、V52（49 项）或 V53（50 项），备份恢复验证与评审已通过 | `sudo ./install.sh upgrade --backup-confirmed` | V50 补四项，V51 补三项，V52 补两项，V53 补一项，完成后均为 51 项 |
+| 原管理机或一体机已经是 V54，迁移清单不变 | `sudo ./install.sh upgrade` | 更新程序并核验账本，不重复执行迁移 |
 | 已安装的 `server`、`user`、`worker`，原管理机升级并核验成功后 | `sudo ./install.sh upgrade` | 逐台切换，只校验数据库，服务节点不执行迁移 |
 
 每台升级后执行 `sudo ./install.sh status`，核对实际运行的提交、角色和迁移数。用户端静态文件与用户 API 必须来自同一次构建。所有用户节点和 Worker 就绪后再开放流量。新节点走[加入流程](#多节点)。
@@ -297,7 +311,7 @@ git rev-parse HEAD
 
 首装和升级均可在不生图、不付款的情况下完成以下核验。
 
-1. **主机和数据库**　各机 `sudo ./install.sh status` 应显示已就绪并核对 50 项迁移。可由 DBA 用只读连接执行下列查询。此版本期望依次为 `50 / 53`、`false`、`0 或 1`、`5`，最后一行是奖励配置。首次应用 V53 默认为 `20 / 50 / 1`，有过调整则核对现场点数和版本。新库的启用数为 0，旧库应和原配置状态相符。五个基础标签不包含“推荐”。
+1. **主机和数据库**　各机 `sudo ./install.sh status` 应显示已就绪并核对 51 项迁移。可由 DBA 用只读连接执行下列查询。此版本前四行期望依次为 `51 / 54`、`false`、`0 或 1`、`5`。最后两行分别是奖励、微信登录的设置。微信登录首次应用 V54 时为 `false / 1`，已配置过的部署应与升级前一致。首次应用 V53 默认为 `20 / 50 / 1`，有过调整则核对现场点数和版本。新库的启用数为 0，旧库应和原配置状态相符。五个基础标签不包含“推荐”。
 
 ```sql
 SELECT count(*), max(version) FROM dreamspace_schema_history;
@@ -306,6 +320,7 @@ SELECT count(*) FROM ai_tag_model_configs WHERE status = 'active';
 SELECT count(*) FROM inspiration_tags WHERE status = 'active'
   AND slug IN ('design', 'portrait', 'anime', 'photography', 'illustration');
 SELECT checkin_points, invite_points, revision FROM system_reward_settings WHERE singleton;
+SELECT enabled, revision FROM system_wechat_login_settings WHERE singleton;
 ```
 
 2. **用户入口**　在 `all`、`server` 或 `user` 节点按实际监听地址检查。下例使用 Linux 默认端口 80。健康检查应返回 `ok`，两个接口均应返回 HTTP 200，分页结果含 `items`，标签建议为数组。新库允许空列表。历史作品未自动补标签，当前范围没有带标签的公开作品时，建议也会为空。
@@ -322,12 +337,13 @@ curl -fsS 'http://127.0.0.1/api/user/inspirations/tags?category=recommended&limi
 6. **用户认证**　按[用户端滑动验证](#用户端滑动验证)完成登录和发码检查。
 7. **公开分享**　按[公开作品分享](#公开作品分享)检查单图接口和访客回跳。
 8. **签到和邀请**　按[签到与邀请奖励](#签到与邀请奖励)核对匿名请求、后台点数和登录后的个人主页。升级后核对历史批次、余额和流水是否与停写备份一致。
+9. **微信登录**　按[微信登录](#微信登录)核对两个渠道、回调域名、关闭状态和匿名访问权限。不要在普通发布检查中发起微信授权。
 
 ### 失败与回退
 
 - **迁移事务未提交**　检查失败日志、旧版服务和账本。本批新增表和账本记录会一起回滚。若旧版安装器在 V52 报 `SQLSTATE 22001`，确认仍为 V51、原配置完整，且已完成备份恢复验证后，用含本修复的提交重试原管理机升级。无需手改厂商名。历史 SQL 漂移、无账本的存量库、环境或密钥不匹配、第二管理机都会被拒绝。
 - **已提交且旧版清单一致**　程序切换失败时安装器会尝试恢复。若因切换中断而提示恢复，执行 `sudo ./install.sh`。主动切回已验证的上一版可用 `sudo ./install.sh rollback`，前提是旧版能通过当前数据库、制品和依赖核验。保持用户端与用户 API 版本一致，沿用目标版本的检查项和原有 `GET /api/user/inspirations` 接口。
-- **已提交且旧版清单不同**　数据库提交先于服务切换。V53 已提交后，最高只识别 V52 的旧程序无法通过账本验证，手动回退和自动恢复均可能被阻止。保持停写，保存日志、版本、配置及账本，按[恢复方案](runbook.md#发布与回退)前向修复或一致性恢复。禁止手动删表、修改账本或强行切回旧程序。
+- **已提交且旧版清单不同**　数据库提交先于服务切换。V54 已提交后，最高只识别 V53 的旧程序无法通过账本验证，手动回退和自动恢复均可能被阻止。保持停写，保存日志、版本、配置及账本，按[恢复方案](runbook.md#发布与回退)前向修复或一致性恢复。禁止手动删表、修改账本或强行切回旧程序。
 - **首次管理员自检中断**　保留账号和 `/etc/dreamspace/initial-admin.pending` 中的临时标识。核对账本与切换状态后重试原安装或升级命令。仅当新账号仍匹配时才继续登录自检，成功后清除标识。`status`、`apply`、回退、已安装主机重跑默认命令和服务节点都不会补建管理员。
 
 安装器不会自动删除旧版本、历史配置和备份。注意磁盘余量和敏感文件保留期限，清理前核对当前版本、回退版本和审计要求。

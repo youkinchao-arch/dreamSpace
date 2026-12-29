@@ -146,6 +146,24 @@ export interface OwnCreation extends WorkImageInfo {
   createdAt: string; privateContent: boolean; published: boolean; imageUrl: string;
 }
 export interface OwnCreationsPage { items: OwnCreation[]; nextCursor: string | null; total: number; timeFiltered: boolean }
+interface WechatLoginBase {
+  version: number;
+  enabled: boolean;
+  websiteAppId: string;
+  serviceAppId: string;
+}
+export interface WechatLoginSettings extends WechatLoginBase {
+  websiteSecretConfigured: boolean;
+  serviceSecretConfigured: boolean;
+  callbackUrl: string;
+  updatedBy: string | null;
+  updatedAt: string;
+}
+export interface WechatLoginInput extends WechatLoginBase {
+  websiteSecret?: string;
+  serviceSecret?: string;
+}
+
 export interface RewardRates { checkinPoints: number; invitePoints: number }
 export interface RewardStatus extends RewardRates { businessDate: string; receivedToday: number; creditsRemaining: number }
 export interface RewardInvitation { code: string; invitePoints: number }
