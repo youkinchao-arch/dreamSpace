@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import * as i18n from '../src/i18n.js';
+import { detailLoginHash } from '../src/inspiration-share.js';
 
 // Exercise the same form handlers as the browser without sending mail or creating users.
 const source = readFileSync(new URL('../src/user-interface.js', import.meta.url), 'utf8');
@@ -25,7 +26,9 @@ function form(allow = true) {
   const state = { authMode: 'login', pendingIntent: { type: 'route', page: 'generate' } };
   const row = element('agreementRow');
   runInNewContext(source.slice(start, end), {
-    ...i18n, state, sessionsStorageKey: '', loginAttempt: 0, lifecycle: new AbortController(),
+    history: { replaceState(_, title, hash) { state.hash = hash; } },
+    loadSharedWork(id, action) { state.lookup = { id, action }; },
+    ...i18n, state, detailLoginHash, sessionsStorageKey: '', loginAttempt: 0, lifecycle: new AbortController(),
     slider: {
       cancel() {},
       async run(purpose, binding, send) {
@@ -102,6 +105,26 @@ test('switching modes clears registration consent and its prompt without blockin
   assert.equal(ui.requests.length, 1);
   assert.equal(ui.requests[0].path, '/api/user/auth/login');
   assert.ok(!('agreementAccepted' in ui.requests[0].body));
+});
+
+test('registering or logging in from a public work rechecks it instead of executing the pending action', async () => {
+  const id = '00845c18-b815-46dd-b8fc-b55c61c5aa11';
+  for (const mode of ['login', 'register']) {
+    for (const action of ['reference', 'recreate']) {
+      const ui = form();
+      ui.state.pendingIntent = { type:'artwork', id, action };
+      ui.select('register');
+      ui.select(mode);
+      assert.equal(ui.state.hash, '#' + mode + '/detail/' + id + '/' + action);
+      ui.agreement.checked = true;
+      await ui.submit();
+      assert.equal(ui.state.hash, '#detail/' + id);
+      assert.deepEqual(ui.state.lookup, { id, action });
+      assert.equal(ui.state.pendingIntent, null);
+      assert.equal(ui.state.page, undefined);
+      assert.deepEqual(ui.requests.map(call => call.path), ['/api/user/auth/' + mode]);
+    }
+  }
 });
 
 test('a cancelled login keeps credentials, focus and intent without submitting', async () => {

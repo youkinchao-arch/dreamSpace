@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import SliderChallenge from './SliderChallenge.vue';
+import ArtworkShare from './ArtworkShare.vue';
 import AccountCenter from './AccountCenter.vue';
 import MobileConversations from './MobileConversations.vue';
 import WorkspaceToolbar from './WorkspaceToolbar.vue';
@@ -12,9 +13,10 @@ import { mountUserInterface } from './user-interface.js';
 const { t } = useI18n({useScope:'global'});
 provideWorkspace();
 const slider = ref<InstanceType<typeof SliderChallenge>>();
+const artworkShare = ref<InstanceType<typeof ArtworkShare>>();
 const conversations = ref<InstanceType<typeof MobileConversations>>();
 let dispose: (() => void) | undefined;
-onMounted(() => { dispose = mountUserInterface(conversations.value!, slider.value!); });
+onMounted(() => { dispose = mountUserInterface(conversations.value!, slider.value!, artworkShare.value!); });
 onUnmounted(() => { dispose?.(); });
 </script>
 
@@ -118,6 +120,13 @@ onUnmounted(() => { dispose?.(); });
     </main>
 
     <main class="page hidden" id="detailPage">
+      <section class="shared-state hidden" id="sharedState">
+        <p id="sharedMessage" tabindex="-1" role="status" v-once></p>
+        <div>
+          <button type="button" class="action-btn" id="sharedBack">{{ t('navigation.backToExplore') }}</button>
+          <button type="button" class="action-btn primary hidden" id="sharedRetry">{{ t('common.retry') }}</button>
+        </div>
+      </section>
       <div class="detail-layout">
         <section class="detail-stage" :aria-label="t('explore.workPreview')">
           <img class="detail-image" id="detailImage" :alt="t('explore.inspirationPreview')">
@@ -128,15 +137,19 @@ onUnmounted(() => { dispose?.(); });
           </div>
         </section>
         <aside class="detail-panel">
-          <div class="author-line">
-            <a class="author-identity-link" id="detailAuthorLink" href="#inspiration" :aria-label="t('profile.viewAuthor')"><span class="avatar" id="detailAvatar"></span><strong id="detailAuthor" v-once><span data-message="profile.creator">{{ t('profile.creator') }}</span></strong><i data-lucide="chevron-right" aria-hidden="true"></i></a><button class="follow-btn" id="detailFollow" type="button" v-once><i data-lucide="user-plus" aria-hidden="true"></i><span><span data-message="social.follow">{{ t('social.follow') }}</span></span></button>
+          <header class="detail-heading">
+            <div class="author-line">
+              <a class="author-identity-link" id="detailAuthorLink" href="#inspiration" :aria-label="t('profile.viewAuthor')"><span class="avatar" id="detailAvatar"></span><strong id="detailAuthor" v-once><span data-message="profile.creator">{{ t('profile.creator') }}</span></strong><i data-lucide="chevron-right" aria-hidden="true"></i></a>
+              <button class="follow-btn" id="detailFollow" type="button" v-once><i data-lucide="user-plus" aria-hidden="true"></i><span><span data-message="social.follow">{{ t('social.follow') }}</span></span></button>
+            </div>
             <div class="panel-actions">
               <button class="icon-btn" id="likeButton" type="button" :aria-label="t('social.like')"><i data-lucide="heart" aria-hidden="true"></i></button><span id="likeCount" v-once>0</span>
               <button class="icon-btn" id="favoriteButton" type="button" :aria-label="t('social.favorite')"><i data-lucide="bookmark" aria-hidden="true"></i></button><span id="favoriteCount" v-once>0</span>
             </div>
-          </div>
-          <p class="detail-copy" id="detailTitle">{{ t('explore.initialWorkTitle') }}</p>
-          <p class="detail-date" id="detailDate" v-once><span data-message="explore.initialPublished">{{ t('explore.initialPublished') }}</span></p>
+            <p class="detail-copy" id="detailTitle">{{ t('explore.initialWorkTitle') }}</p>
+            <p class="detail-date" id="detailDate" v-once><span data-message="explore.initialPublished">{{ t('explore.initialPublished') }}</span></p>
+            <button type="button" id="shareArtwork" class="share-artwork"><i data-lucide="share-2" aria-hidden="true"></i>{{ t('share.open') }}</button>
+          </header>
           <section class="detail-tags hidden" id="detailTagsSection" :aria-label="t('explore.tags')"><div class="prompt-label">{{ t('explore.tags') }}</div><div class="detail-tags-list" id="detailTags"></div></section>
           <div class="prompt-label">{{ t('generation.imagePrompt') }}</div>
           <p class="prompt-text prompt-text-collapsed" id="detailPrompt"></p><button class="prompt-toggle hidden" id="detailPromptToggle" type="button" aria-expanded="false" v-once><span data-message="generation.expandPrompt">{{ t('generation.expandPrompt') }}</span></button>
@@ -273,6 +286,7 @@ onUnmounted(() => { dispose?.(); });
     </main>
 
     <SliderChallenge ref="slider" />
+    <ArtworkShare ref="artworkShare" />
 
     <div class="legal-backdrop hidden" id="legalBackdrop" role="presentation">
       <section class="legal-dialog" role="dialog" aria-modal="true" aria-labelledby="legalTitle">

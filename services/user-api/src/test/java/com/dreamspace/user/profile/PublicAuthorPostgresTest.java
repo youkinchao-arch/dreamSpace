@@ -41,6 +41,44 @@ class PublicAuthorPostgresTest {
   }
   UUID published(UUID uid) {return work(uid,false,"published","approved","approved",false,false);}
 
+  @Test void sharedDetailUsesInspirationIdAndFeedProjectionWithoutExposingStorageOrPersonalFields() {
+    var visible = published(owner);
+    var asset = jdbc.queryForObject("select asset_id from inspiration_items where id=?",UUID.class,visible);
+    var task = jdbc.queryForObject("select task_id from generation_assets where id=?",UUID.class,asset);
+    jdbc.update("insert into generation_task_tags(task_id,tag_id,position) select ?,id,1 from inspiration_tags where slug='design'",task);
+    var item = authors.inspirationDetail(visible,key -> key.equals("internal/"+asset));
+    assertEquals(authors.inspirationFeed("recommended",null,null,null,1).items().getFirst(),item);
+    assertEquals("PUBLIC PROMPT",item.get("public_prompt"));
+    assertTrue(item.get("tags").toString().contains("design"));
+    assertEquals("/api/user/inspirations/"+asset+"/image",item.get("image_url"));
+    assertFalse(item.toString().contains("SECRET"));
+    assertFalse(item.toString().contains("internal/"));
+    for (var field : List.of("object_key","email","user_id","task_id","sort_order","created_at","image_parameters"))
+      assertFalse(item.containsKey(field),field);
+    assertEquals(404,assertThrows(ResponseStatusException.class, () -> authors.inspirationDetail(visible,key -> false)).getStatusCode().value());
+    assertThrows(ResponseStatusException.class, () -> authors.inspirationDetail(asset,key -> true));
+    assertThrows(ResponseStatusException.class, () -> authors.inspirationDetail(task,key -> true));
+    jdbc.update("update inspiration_items set publish_status='off_shelf' where id=?",visible);
+    assertThrows(ResponseStatusException.class, () -> authors.inspirationDetail(visible,key -> true));
+    assertEquals(0,jdbc.queryForObject("select count(*) from credit_transactions",Integer.class));
+  }
+
+  @Test void sharedDetailRejectsAllHiddenStatesBeforeAnyStorageAccess() {
+    for (var id : List.of(UUID.randomUUID(),
+        work(owner,true,"published","approved","approved",false,false),
+        work(owner,false,"off_shelf","approved","approved",false,false),
+        work(owner,false,"draft","approved","approved",false,false),
+        work(owner,false,"published","pending","approved",false,false),
+        work(owner,false,"published","approved","rejected",false,false),
+        work(owner,false,"published","approved","approved",true,false))) {
+      var error = assertThrows(ResponseStatusException.class, () ->
+          authors.inspirationDetail(id, key -> fail("must not access storage")));
+      assertEquals(404,error.getStatusCode().value());
+    }
+    var retained = work(owner,false,"published","approved","approved",false,true);
+    assertEquals(retained,authors.inspirationDetail(retained,key -> true).get("id"));
+  }
+
   @Test void publicViewsUseOnlyRecordedSettingsAndPerImageMetadata() {
     UUID id=published(owner);
     assertNull(authors.feed().getFirst().get("quality"));

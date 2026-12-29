@@ -290,6 +290,25 @@ class Configuration(unittest.TestCase):
             self.assertTrue(system.ready("generation-worker", {}, self.folder))
             self.assertEqual(probe.call_count, 2)
 
+    def test_shared_detail_check_is_read_only_and_follows_the_selected_release(self):
+        dist = self.folder / "apps/user-web/dist"
+        dist.mkdir(parents=True)
+        (dist / "index.html").write_bytes(b'<div id="vue-root"></div>')
+        inventory = self.folder / "inventory.json"
+        cfg = {**self.cfg, "USER_BIND": "0.0.0.0", "USER_PORT": "8123",
+               "USER_PUBLIC_URL": "https://gallery.example.com"}
+        path = "/api/user/inspirations/bad-id"
+        for declared, available in ((True, True), (True, False), (False, False)):
+            with self.subTest(declared=declared, available=available), patch.object(system, "request") as probe:
+                inventory.write_text('{"features":["public-inspiration-detail"]}' if declared else '{}')
+                probe.side_effect = lambda port, url, *args, **kwargs: url != path or available
+                self.assertEqual(system.ready("user-api", cfg, self.folder), not declared or available)
+                if declared:
+                    probe.assert_any_call("8123", path, 400, "", "127.0.0.1",
+                                          origin=cfg["USER_PUBLIC_URL"], expected_body=b"")
+                else:
+                    self.assertFalse(any(call.args[1] == path for call in probe.call_args_list))
+
     def test_slider_checks_only_on_declared_user_nodes_without_credentials_or_recipients(self):
         dist = self.folder / "apps/user-web/dist"
         dist.mkdir(parents=True)

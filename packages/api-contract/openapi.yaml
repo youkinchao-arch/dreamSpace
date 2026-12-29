@@ -1118,6 +1118,19 @@ paths:
             image/jpeg: { schema: { type: string, format: binary } }
         '400': { description: Invalid UUID }
         '404': { description: Unknown author, missing avatar or missing file }
+  /api/user/inspirations/{inspirationId}:
+    get:
+      operationId: publicInspirationDetail
+      security: []
+      description: Look up one public work by its inspiration ID, independent of feed pages. Requires a nonprivate task, a published and approved work and a retained, approved, available file.
+      parameters: [{ in: path, name: inspirationId, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200':
+          description: The public projection used for discovery, including active tags
+          headers: { Cache-Control: { schema: { type: string, const: no-store } } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/DiscoveredInspiration' } } }
+        '400': { description: Invalid identifier }
+        '404': { description: Work missing or unavailable }
   /api/user/inspirations/{assetId}/image:
     get:
       operationId: userInspirationImage
@@ -1498,13 +1511,14 @@ components:
         items:
           type: array
           maxItems: 48
-          items:
-            $ref: '#/components/schemas/UserInspiration'
-            required: [category, tags]
-            properties:
-              category: { type: string }
-              tags: { type: array, maxItems: 5, items: { $ref: '#/components/schemas/PublicInspirationTag' } }
+          items: { $ref: '#/components/schemas/DiscoveredInspiration' }
         nextCursor: { type: [string, 'null'] }
+    DiscoveredInspiration:
+      $ref: '#/components/schemas/UserInspiration'
+      required: [category, tags]
+      properties:
+        category: { type: string }
+        tags: { type: array, maxItems: 5, items: { $ref: '#/components/schemas/PublicInspirationTag' } }
     PublicAuthor:
       type: object
       additionalProperties: false

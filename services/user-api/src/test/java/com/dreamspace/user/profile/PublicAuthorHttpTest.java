@@ -37,6 +37,22 @@ class PublicAuthorHttpTest {
     mvc.perform(get("/api/user/authors/"+id+"/avatar")).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store")).andExpect(header().string("X-Content-Type-Options","nosniff")).andExpect(content().contentType("image/png"));
   }
 
+  @Test void sharedInspirationIsPublicUncachedAndUnavailableResponsesAreIndistinguishable() throws Exception {
+    var service = mock(PublicAuthorService.class);
+    var id = UUID.randomUUID();
+    var mvc = MockMvcBuilders.standaloneSetup(new com.dreamspace.user.operations.InspirationController(
+        mock(org.springframework.jdbc.core.JdbcTemplate.class),mock(ObjectStorage.class),service))
+        .setControllerAdvice(new UserAuthErrorHandler()).build();
+    when(service.inspirationDetail(eq(id),any())).thenReturn(java.util.Map.of("id",id,"public_prompt","可见"))
+        .thenThrow(new ResponseStatusException(HttpStatus.NOT_FOUND,"hidden"));
+    String path = "/api/user/inspirations/" + id;
+    mvc.perform(get(path)).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+        .andExpect(jsonPath("$.public_prompt").value("可见")).andExpect(jsonPath("$.object_key").doesNotExist());
+    mvc.perform(get(path)).andExpect(status().isNotFound()).andExpect(content().string(""))
+        .andExpect(header().string("Cache-Control","no-store"));
+    mvc.perform(get("/api/user/inspirations/bad-id")).andExpect(status().isBadRequest());
+  }
+
   @Test void discoveryEndpointsExposeStablePageAndPublicTagSuggestions() throws Exception {
     var service=mock(PublicAuthorService.class); var id=UUID.randomUUID();
     when(service.inspirationFeed("design", "design", "poster", null, 24)).thenReturn(
