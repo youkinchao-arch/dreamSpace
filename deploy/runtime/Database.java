@@ -59,6 +59,23 @@ final class Database {
     return result;
   }
 
+  private static String executionSql(Migration migration) {
+    // V51 allows 128 characters before the display suffix. Keep the published V52 bytes
+    // and ledger digest intact; adapt only this exact statement when applying it.
+    String sql = migration.sql;
+    if (!migration.file.equals("V52__multi_ai_tag_models.sql")
+        || !migration.digest.equals("7c6c34150538db20039ea48bb5b6160568dc602daee03821204a2b53906da1b8")) {
+      return sql;
+    }
+    String display = "CASE WHEN trim(provider_name) <> '' THEN trim(provider_name) || ' 标签分析' ELSE 'AI 标签分析' END";
+    int index = sql.indexOf(display);
+    require(index >= 0 && index == sql.lastIndexOf(display), "V52 标签模型显示名称表达式异常");
+    return sql.replace(display, """
+        CASE WHEN trim(provider_name) = '' THEN 'AI 标签分析'
+             WHEN char_length(trim(provider_name) || ' 标签分析') > 128 THEN trim(provider_name)
+             ELSE trim(provider_name) || ' 标签分析' END""");
+  }
+
   private static boolean query(Connection db, String sql) throws SQLException {
     try (var s = db.createStatement(); var r = s.executeQuery(sql)) {
       return r.next() && r.getBoolean(1);
@@ -134,7 +151,7 @@ final class Database {
         require(applied == inventory.size() || !existing || mode.equals("upgrade"), "请在管理机按升级流程先执行新增迁移");
         for (var migration : inventory.subList(applied, inventory.size())) {
           stage = "数据库迁移 V" + migration.version;
-          s.execute(migration.sql);
+          s.execute(executionSql(migration));
           try (var row = db.prepareStatement("INSERT INTO public.dreamspace_schema_history(version,filename,sha256) VALUES (?,?,?)")) {
             row.setInt(1, migration.version);
             row.setString(2, migration.file);

@@ -1,6 +1,6 @@
 # PostgreSQL 备份运维说明
 
-本项目的备份脚本只读源数据库，备份文件写入配置的备份目录。默认目录是项目根目录下的 `.runtime/backups/postgres`；该目录属于运行时产物，不提交到仓库。
+`backup-postgres.sh` 只读源数据库，归档默认写入项目根目录的 `.runtime/backups/postgres`，不提交到仓库。**恢复演练会在指定实例建库和删库，只在隔离实例执行。** 安装器的 `--backup-confirmed` 仅表示操作者确认，不执行备份或恢复。
 
 ## 前置准备
 
@@ -30,13 +30,24 @@
 
 状态检查会校验每个归档的 sidecar 和 PostgreSQL 归档目录，并输出最近一次完整备份、异常数量和总大小。历史上没有 manifest 的完整归档会标记为“旧清单”，仍可被校验和恢复。
 
-恢复演练：
+## 在隔离实例演练恢复
+
+`verify-postgres-backup.sh` 通过**同一个 `PGHOST` 和 `PGPORT`** 查询比对库、创建临时库、恢复并清理临时库。脚本不会自动切换到另一台恢复服务器。请勿沿用生产连接变量。
+
+先将归档、`.sha256` 和 `.manifest` 一并复制到受保护的演练目录。显式指定隔离实例和可建库的演练账号，将 `PGDATABASE` 设为隔离实例中与归档同一时间点的参考库。没有可比的参考库时，应先按恢复方案在隔离环境还原并核对业务基线。先用下列只读命令确认目标，再单独执行演练。
+
+```bash
+psql -X -h "${PGHOST:?}" -p "${PGPORT:?}" -U "${PGUSER:?}" -d "${PGDATABASE:?}" \
+  -c 'SELECT current_database(), current_user, inet_server_addr(), inet_server_port()'
+```
 
 ```bash
 ./scripts/verify-postgres-backup.sh /path/to/backup.dump
 ```
 
-恢复目标是自动创建的临时数据库。脚本会校验 SHA-256、执行 `pg_restore --exit-on-error`，比较源库和恢复库的核心业务表计数，最后自动删除临时数据库。它不会覆盖源库。
+脚本按随附校验文件和清单验证归档，执行 `pg_restore --exit-on-error`，比较生成任务、点数流水、Outbox 和 Inbox 的行数。通过后在归档目录写入 `recovery-drill.properties`，退出时尝试删除临时库。计数差异也可能来自比对时间点不同。发布前还需核验安装账本、对象存储、共享密钥及配置备份，见[运行和故障恢复](operations/runbook.md#灾难恢复演练)。
+
+## 保留与清理
 
 预览过期备份清理：
 

@@ -16,11 +16,13 @@ case "${1:-}" in
   sudo ./install.sh apply --admin-bind 本机内网IPv4  修改管理站点监听地址，设为 127.0.0.1 可恢复
   sudo ./install.sh status          核对本机服务、入口、迁移和 Worker 消费
   sudo ./install.sh apply           应用 /etc/dreamspace/settings.env 的修改
-  sudo ./install.sh upgrade         从当前检出的 Git 提交构建并升级
-  sudo ./install.sh rollback        核验并回到上一版，保留数据库
+  sudo ./install.sh upgrade         迁移清单不变或升级服务节点时使用
+  sudo ./install.sh upgrade --backup-confirmed  原管理机有新增迁移时使用，须先验证备份恢复和兼容性
+  sudo ./install.sh rollback        上一版通过当前数据库账本核验后才可切回，不回退数据库
   sudo ./install.sh export --output /root/dreamspace.join
   sudo ./install.sh --role server --join /root/dreamspace.join
 可选的首装配置文件使用 --config /root/dreamspace.env，模板见 .env.example。
+升级从当前检出的 Git 提交构建。--backup-confirmed 仅表示确认，不会创建备份。
 管理机可在 /etc/dreamspace/settings.env 设置 ADMIN_BIND、ADMIN_PORT 和 ADMIN_PUBLIC_URL。
 远程访问请先限制安全组来源，生产登录使用 HTTPS。不要将管理端 HTTP 端口直接开放到公网。
 请参阅 docs/operations/deployment.md 了解独立管理机、用户节点和 Worker。
