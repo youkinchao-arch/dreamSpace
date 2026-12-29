@@ -133,6 +133,23 @@ class PaymentPostgresTest {
     configure("epay");UUID id=(UUID)create("refund").get("id");deliver(event(id,"refund-paid",1000));var request=service.requestRefund(user,id,"test refund");UUID refund=(UUID)request.get("id");assertEquals(0,balance());assertEquals(500,jdbc.queryForObject("select refund_held_points from credit_accounts where user_id=?",Long.class,user));assertEquals(refund,service.requestRefund(user,id,"repeat").get("id"));
     var ledger=new com.dreamspace.shared.payment.PaymentRefundLedger(jdbc);var tx=new org.springframework.transaction.support.TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()));tx.executeWithoutResult(status->ledger.complete(refund,"rejected","test"));assertEquals(500,balance());assertEquals(0,jdbc.queryForObject("select refund_held_points from credit_accounts where user_id=?",Long.class,user));assertEquals(0,jdbc.queryForObject("select refunded_points from credit_grants where user_id=?",Long.class,user));assertEquals(1,jdbc.queryForObject("select count(*) from credit_transactions where type='refund_release'",Integer.class));
   }
+  @Test void cashRefundOnlyReclaimsPurchasedPointsAndLeavesRewardsUntouched() throws Exception {
+    configure("epay");
+    var tx = new org.springframework.transaction.support.TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()));
+    var rewards = new com.dreamspace.user.entitlement.RewardService(jdbc);
+    tx.execute(s -> rewards.checkin(user));
+    UUID order = (UUID)create("with-reward").get("id");
+    deliver(event(order,"reward-and-purchase",1000));
+    assertEquals(520,balance());
+    UUID refund = (UUID)service.requestRefund(user,order,"test refund").get("id");
+    assertEquals(20,balance());
+    var ledger = new com.dreamspace.shared.payment.PaymentRefundLedger(jdbc);
+    tx.executeWithoutResult(s -> ledger.complete(refund,"refunded","test"));
+    assertEquals(20,balance());
+    assertEquals(1,jdbc.queryForObject("select count(*) from credit_grants where source='reward' and granted_points=20 and refunded_points=0 and refund_held_points=0 and subscription_id is null",Integer.class));
+    assertEquals(500,jdbc.queryForObject("select points from credit_transactions where type='payment_refund'",Integer.class));
+  }
+
   @Test void completedRefundIsRecordedAndCannotBeCreditedBackAsAvailablePoints()throws Exception{
     configure("epay");UUID id=(UUID)create("refund-complete").get("id");deliver(event(id,"refund-paid-complete",1000));UUID refund=(UUID)service.requestRefund(user,id,"test refund").get("id");var ledger=new com.dreamspace.shared.payment.PaymentRefundLedger(jdbc);var tx=new org.springframework.transaction.support.TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()));tx.executeWithoutResult(status->ledger.complete(refund,"refunded","test"));assertEquals(0,balance());assertEquals(0,jdbc.queryForObject("select refund_held_points from credit_accounts where user_id=?",Long.class,user));assertEquals(500,jdbc.queryForObject("select refunded_points from credit_grants where user_id=?",Long.class,user));assertEquals("refunded",service.order(user,id).get("status"));assertEquals(1,jdbc.queryForObject("select count(*) from credit_transactions where type='payment_refund'",Integer.class));
   }

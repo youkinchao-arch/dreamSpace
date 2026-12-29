@@ -70,6 +70,10 @@
 @media(prefers-reduced-motion:reduce) { #app .settings-spin { animation:none; } }
 
 #app .system-settings { --settings-accent:var(--console-accent,#168875); display:grid;gap:24px;max-width:1440px;margin:0 auto;min-width:0; }
+#app #settings-basic { display:grid;grid-template-columns:minmax(0,1fr);gap:24px;min-width:0; }
+#app .app-shell .reward-settings :is(input,button) { min-height:44px; }
+#app .reward-settings :is(input,button):focus-visible { outline:2px solid var(--settings-accent);outline-offset:2px; }
+@media(max-width:850px) { #app #settings-basic { gap:16px; } }
 #app .system-settings .settings-tabs { gap:8px;flex-wrap:wrap; }
 #app .system-settings .settings-tab { background:transparent;border-color:transparent;color:var(--muted);cursor:pointer;font-family:inherit; }
 #app .system-settings .settings-tab::after { display:none; }

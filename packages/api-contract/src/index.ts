@@ -146,6 +146,12 @@ export interface OwnCreation extends WorkImageInfo {
   createdAt: string; privateContent: boolean; published: boolean; imageUrl: string;
 }
 export interface OwnCreationsPage { items: OwnCreation[]; nextCursor: string | null; total: number; timeFiltered: boolean }
+export interface RewardRates { checkinPoints: number; invitePoints: number }
+export interface RewardStatus extends RewardRates { businessDate: string; receivedToday: number; creditsRemaining: number }
+export interface RewardInvitation { code: string; invitePoints: number }
+export interface RewardSettingsInput extends RewardRates { version: number }
+export interface RewardSettings extends RewardSettingsInput { updatedAt: string; updatedBy: string | null }
+
 export interface UserCreditHistoryEntry {
   id: string; type: string; points: number; note: string | null; created_at: string;
   task_id: string | null; prompt: string | null; aspect_ratio: string | null; resolution: string | null; image_count: number | null;

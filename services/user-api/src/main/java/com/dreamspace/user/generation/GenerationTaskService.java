@@ -219,7 +219,9 @@ public class GenerationTaskService {
           ),0) as available
         from credit_grants g
         left join subscriptions s on s.id=g.subscription_id
-        where g.user_id=? and (g.source in ('admin_recharge','refund') or s.status='active')
+        where g.user_id=? and (g.source in ('admin_recharge','refund') or s.status='active'
+          or (g.source='reward' and exists (select 1 from credit_rewards r
+              where r.grant_id=g.id and r.user_id=g.user_id and r.expires_at>now())))
         order by g.created_at,g.id
         """, (rs, row) -> new Grant(rs.getObject(1, UUID.class), rs.getLong(2)), userId);
     long remaining = requestedPoints;

@@ -629,6 +629,11 @@
     .code-row { display: grid; grid-template-columns: minmax(0, 1fr) 120px; gap: 8px; }
     .code-btn { min-width: 0; height: 44px; padding: 0 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); white-space: nowrap; }
     .code-btn:disabled { cursor: not-allowed; color: var(--muted); background: var(--disabled-bg); }
+    .invitation-input { position: relative; }
+    #invitationInput { padding-right: 46px; letter-spacing: .06em; text-transform: uppercase; }
+    #invitationInput[aria-invalid="true"] { border-color: var(--danger); }
+    #invitationClear { position: absolute; right: 0; top: 0; width: 44px; height: 44px; }
+    #invitationClear svg { width: 16px; height: 16px; }
     .password-help { margin: 7px 0 0; color: var(--muted); font-size: 12px; }
     .agreement { margin: 18px 0; display: flex; align-items: flex-start; gap: 8px; color: var(--muted); font-size: 12px; line-height: 1.6; }
     .agreement input { margin-top: 3px; accent-color: var(--primary); }

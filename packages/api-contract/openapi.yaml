@@ -59,7 +59,7 @@ paths:
         '200':
           description: Registered and signed in
           content: { application/json: { schema: { $ref: '#/components/schemas/UserRegisterResponse' } } }
-        '400': { description: Invalid input, agreement or verification code }
+        '400': { description: Invalid input, agreement, invitation or verification code }
         '409': { description: Email already registered }
         '429': { description: Too many verification attempts }
         '503': { description: Email service unavailable }
@@ -186,6 +186,36 @@ paths:
         - { in: query, name: from, schema: { type: string, format: date-time }, description: Inclusive start instant }
         - { in: query, name: to, schema: { type: string, format: date-time }, description: Exclusive end instant }
       responses: { '200': { description: Private list of the current user's published inspirations, content: { application/json: { schema: { $ref: '#/components/schemas/SavedPage' } } } }, '400': { description: 'Invalid cursor, page size or time range' }, '401': { description: Authentication required } }
+  /api/user/rewards:
+    get:
+      operationId: getAccountRewards
+      security: [{ bearerAuth: [] }]
+      description: Read the current Shanghai business date and rates. No invitation code is created.
+      responses:
+        '200':
+          description: Private no-store reward status
+          content: { application/json: { schema: { $ref: '#/components/schemas/RewardStatus' } } }
+        '401': { description: Authentication required }
+  /api/user/rewards/checkin:
+    post:
+      operationId: checkInForCredits
+      security: [{ bearerAuth: [] }]
+      description: Credits the session owner once per Shanghai day. A paused check-in consumes no opportunity. Repeating a successful check-in returns the original award.
+      responses:
+        '200':
+          description: Private no-store current status including actual points received today
+          content: { application/json: { schema: { $ref: '#/components/schemas/RewardStatus' } } }
+        '401': { description: Authentication required }
+  /api/user/rewards/invitation:
+    post:
+      operationId: getOrCreateInvitation
+      security: [{ bearerAuth: [] }]
+      description: Get or create this account's stable invitation code. The rate at verified registration applies.
+      responses:
+        '200':
+          description: Private no-store invitation
+          content: { application/json: { schema: { $ref: '#/components/schemas/RewardInvitation' } } }
+        '401': { description: Authentication required }
   /api/user/credits/history/page:
     get:
       operationId: userCreditHistoryPage
@@ -343,6 +373,32 @@ paths:
       responses:
         '204': { description: Session invalidated }
         '401': { description: Authentication required }
+  /api/admin/system-settings/rewards:
+    get:
+      operationId: getRewardSettings
+      security: [{ bearerAuth: [] }]
+      description: Requires system_settings.read.
+      responses:
+        '200':
+          description: Current reward rates
+          content: { application/json: { schema: { $ref: '#/components/schemas/RewardSettings' } } }
+        '401': { description: Authentication required }
+        '403': { description: Permission denied }
+    put:
+      operationId: saveRewardSettings
+      security: [{ bearerAuth: [] }]
+      description: Requires system_settings.write. Versioned update with audit. Identical retries return the saved values. Only future awards change.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/RewardSettingsInput' } } }
+      responses:
+        '200':
+          description: Saved reward rates
+          content: { application/json: { schema: { $ref: '#/components/schemas/RewardSettings' } } }
+        '400': { description: Invalid points or version }
+        '401': { description: Authentication required }
+        '403': { description: Permission denied }
+        '409': { description: Version conflict }
   /api/admin/system-settings/pricing/{type}:
     parameters:
       - in: path
@@ -1291,6 +1347,7 @@ components:
         total: { type: integer, format: int64, minimum: 0 }
         timeFiltered: { type: boolean, description: True when a time bound was applied to both the page and the total. Older servers omit this field and return the all-time total. }
     UserCreditHistoryEntry:
+      description: daily_checkin and invite_reward are positive non-cash entries without task or invited account details.
       type: object
       required: [id, type, points, created_at]
       properties:
@@ -1386,6 +1443,44 @@ components:
         password: { type: string, minLength: 8, maxLength: 256, writeOnly: true }
         verificationCode: { type: string, pattern: '^\\d{6}$' }
         agreementAccepted: { type: boolean, const: true }
+        invitationCode:
+          type: [string, 'null']
+          description: Optional. Empty or omitted skips attribution. Trimmed codes use 12 case-insensitive ASCII letters or digits. Invalid codes can be corrected before consuming the email proof.
+    RewardPoints:
+      type: integer
+      minimum: 0
+      maximum: 100000
+      description: A zero rate pauses this reward.
+    RewardSettingsInput:
+      type: object
+      required: [version, checkinPoints, invitePoints]
+      properties:
+        version: { type: integer, minimum: 1, format: int64 }
+        checkinPoints: { $ref: '#/components/schemas/RewardPoints' }
+        invitePoints: { $ref: '#/components/schemas/RewardPoints' }
+    RewardSettings:
+      allOf:
+        - $ref: '#/components/schemas/RewardSettingsInput'
+        - type: object
+          required: [updatedAt]
+          properties:
+            updatedBy: { type: [string, 'null'] }
+            updatedAt: { type: string, format: date-time }
+    RewardStatus:
+      type: object
+      required: [businessDate, checkinPoints, invitePoints, receivedToday, creditsRemaining]
+      properties:
+        businessDate: { type: string, format: date }
+        checkinPoints: { $ref: '#/components/schemas/RewardPoints' }
+        invitePoints: { $ref: '#/components/schemas/RewardPoints' }
+        receivedToday: { type: integer, minimum: 0, maximum: 100000, description: Actual check-in award today or zero if none }
+        creditsRemaining: { type: integer, format: int64, minimum: 0, description: Available balance of the current account including any new award }
+    RewardInvitation:
+      type: object
+      required: [code, invitePoints]
+      properties:
+        code: { type: string, pattern: '^[A-Z0-9]{12}$' }
+        invitePoints: { $ref: '#/components/schemas/RewardPoints' }
     UserRegisterResponse:
       type: object
       required: [userId, email, token, expiresAt, creditsRemaining, creditsTotal]

@@ -62,6 +62,7 @@ const collections = [
             <button id="quotaRetry" class="text-link hidden" type="button">{{ t('common.retry') }}</button>
           </div>
           <p class="hidden" id="quotaDescription">{{ t('account.quotaDescription') }} {{ t('credits.reservationHelp') }}</p>
+          <slot />
         </section>
         <nav class="account-sections" :aria-label="t('account.menu')">
           <button v-for="item in sections" :key="item.route" type="button" :data-route="item.route" :aria-label="t(item.title)">

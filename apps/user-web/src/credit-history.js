@@ -1,3 +1,4 @@
+import { dateRangeForPreset } from '../../../packages/ui/date-range-picker.js';
 import { t, bindText, getLocale, onLocaleChange, attrMessage, dateHtml, displayValue, h, numberHtml } from './i18n.js';
 
 export function creditHistoryDateRange(period, fromValue = '', toValue = '', now = new Date()) {
@@ -29,6 +30,7 @@ export function creditHistorySize(item) {
 
 const headings = ['common.time', 'common.type', 'credits.unit', 'billing.images', 'billing.size'];
 const types = {
+  daily_checkin: 'billing.checkin', invite_reward: 'billing.invitation',
   recharge: 'billing.recharge', adjustment: 'billing.adjustment', reserve: 'billing.reserve',
   charge: 'billing.charge', release: 'billing.release', refund: 'billing.refund',
   refund_hold: 'billing.refundHold', refund_release: 'billing.refundRelease', payment_refund: 'billing.paymentRefund'
@@ -44,7 +46,7 @@ export function creditHistoryRows(items, emptyKey = 'billing.noMatchingRecords')
   return items.map(item => {
     const type = typeof item.type === 'string' && Object.hasOwn(types, item.type) ? types[item.type] : 'billing.other';
     const sign = ['charge', 'reserve', 'refund_hold'].includes(item.type) ? '−'
-      : ['recharge', 'release', 'refund_release'].includes(item.type) ? '+' : '';
+      : ['recharge', 'release', 'refund_release', 'daily_checkin', 'invite_reward'].includes(item.type) ? '+' : '';
     const points = item.points;
     const count = item.image_count;
     const hasImages = Number.isSafeInteger(count) && count > 0;
@@ -73,7 +75,7 @@ export function creditHistoryTable(rows = '') {
 export function mountCreditHistory({ content, dateHost, state, request, onUnauthorized, mountPicker, signal }) {
   const find = selector => content.querySelector(selector);
   const locale = () => getLocale().startsWith('en') ? 'en' : 'zh';
-  let picker, range, version = 0, loading = false;
+  let picker, range, todayFilter, version = 0, loading = false;
   let cursors = [null], index = 0, next = null;
   const resetPages = () => { cursors = [null]; index = 0; next = null; };
   const cancel = () => { version++; loading = false; content.setAttribute('aria-busy', 'false'); };
@@ -90,6 +92,7 @@ export function mountCreditHistory({ content, dateHost, state, request, onUnauth
   }
 
   function initialize() {
+    todayFilter = true;
     range = creditHistoryDateRange('today');
     const today = new Date(range.from);
     const day = [today.getFullYear(), String(today.getMonth() + 1).padStart(2, '0'), String(today.getDate()).padStart(2, '0')].join('-');
@@ -108,11 +111,12 @@ export function mountCreditHistory({ content, dateHost, state, request, onUnauth
     picker = mountPicker(dateHost, {
       mode: 'date-range', locale: locale(), presets: ['today', '7d', '30d', 'all'],
       from: day, to: day, defaultToday: true, requireCompleteRange: true,
-      onApply: ({ from, to }) => {
+      onApply: ({ from, to, preset }) => {
         const applied = creditHistoryDateRange(from || to ? 'custom' : 'all', from, to);
         find('[data-date-error]').classList.toggle('hidden', Boolean(applied));
         if (!applied) return;
         cancel();
+        todayFilter = preset === 'today';
         range = applied;
         resetPages();
         find('tbody').innerHTML = creditHistoryNotice('billing.loadingRecords');
@@ -124,6 +128,13 @@ export function mountCreditHistory({ content, dateHost, state, request, onUnauth
   async function open() {
     if (!state.loggedIn || loading) return;
     if (!picker) initialize();
+    // A check-in refresh after midnight must follow Today without moving explicit dates.
+    if (todayFilter && Date.now() >= Date.parse(range.to)) {
+      range = creditHistoryDateRange('today');
+      picker.setRange({ ...dateRangeForPreset('today'), preset:'today' });
+      resetPages();
+      find('tbody').innerHTML = creditHistoryNotice('billing.loadingRecords');
+    }
     const token = state.authToken, generation = ++version;
     const current = () => generation === version && token === state.authToken && !signal.aborted;
     const body = find('tbody'), counter = find('[data-history-page]');
@@ -151,7 +162,7 @@ export function mountCreditHistory({ content, dateHost, state, request, onUnauth
       body.innerHTML = creditHistoryRows(page.items);
       next = page.nextCursor;
       cursors[index + 1] = next;
-      bindText(counter, () => t('billing.pageCount', { p0: pageNumber, p1: page.items.length }));
+      bindText(counter, () => t(page.items.length === 1 ? 'billing.oneRecord' : 'billing.pageCount', { p0: pageNumber, p1: page.items.length }));
     } catch {
       if (!current()) return;
       if (!body.querySelector?.('.credit-history-row')) body.innerHTML = creditHistoryNotice('errors.recordsRetry');

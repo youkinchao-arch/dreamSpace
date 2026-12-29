@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import * as i18n from '../src/i18n.js';
+import { invitationFromHash } from '../src/rewards.js';
 import { detailLoginHash } from '../src/inspiration-share.js';
 
 // Exercise the same form handlers as the browser without sending mail or creating users.
@@ -11,12 +12,13 @@ const template = readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8'
 const start = source.indexOf('const loginModeButton =');
 const end = source.indexOf("document.getElementById('timeline').addEventListener", start);
 
-function form(allow = true) {
+function form(allow = true, rejectCode = '') {
   const nodes = new Map();
   function element(id) {
     if (!nodes.has(id)) nodes.set(id, {
       value: '', checked: false, textContent: '', listeners: {}, focus() { this.focused = true; },
       classList: { toggle(name, active) { this[name] = active; } },
+      getAttribute(name) { return this[name]; },
       setAttribute(name, value) { this[name] = value; },
       addEventListener(name, listener) { this.listeners[name] = listener; }
     });
@@ -28,7 +30,7 @@ function form(allow = true) {
   runInNewContext(source.slice(start, end), {
     history: { replaceState(_, title, hash) { state.hash = hash; } },
     loadSharedWork(id, action) { state.lookup = { id, action }; },
-    ...i18n, state, detailLoginHash, sessionsStorageKey: '', loginAttempt: 0, lifecycle: new AbortController(),
+    ...i18n, state, detailLoginHash, invitationFromHash, location:{hash:'#login'}, sessionsStorageKey: '', loginAttempt: 0, lifecycle: new AbortController(),
     slider: {
       cancel() {},
       async run(purpose, binding, send) {
@@ -42,7 +44,11 @@ function form(allow = true) {
       querySelectorAll(selector) { assert.equal(selector, '#loginForm .register-only'); return [row]; }
     },
     window: { async fetch(path, options) {
-      requests.push({ path, body: JSON.parse(options.body) });
+      const body = JSON.parse(options.body);
+      requests.push({ path, body });
+      if (rejectCode && body.invitationCode === rejectCode) return {
+        status:400, ok:false, json:async()=>({messageKey:'errors.invalidInvitation'})
+      };
       return { status: path.endsWith('verification-codes') ? 204 : 200, ok: true, json: async () => ({ token: 'test', userId: 'user' }) };
     } },
     clearGenerationHistory() {}, syncAccountState() {},
@@ -163,6 +169,56 @@ test('email challenge follows local validation and sends only one request before
   address.value = 'TEST@example.org';
   address.listeners.input();
   assert.equal(send.disabled, true);
+});
+
+test('invitation code is optional, editable and sent only on registration', async () => {
+  const ui = form();
+  ui.select('register');
+  const input = ui.element('invitationInput');
+  input.value = ' abcdefgh2345 ';
+  input.listeners.input();
+  ui.select('login');
+  assert.equal(input.disabled,true);
+  ui.select('register');
+  assert.equal(input.disabled,false);
+  ui.agreement.checked = true;
+  await ui.submit();
+  assert.equal(ui.requests[0].body.invitationCode,'ABCDEFGH2345');
+  const existing = form();
+  existing.select('register');
+  existing.element('invitationInput').value = 'ABCDEFGH2345';
+  existing.select('login');
+  await existing.submit();
+  assert.equal(Object.hasOwn(existing.requests[0].body,'invitationCode'),false);
+});
+
+test('an invalid invitation can be cleared without losing the agreement or email proof',async()=>{
+  const ui = form(true,'Z'.repeat(12));
+  ui.select('register');
+  ui.agreement.checked = true;
+  const input = ui.element('invitationInput');
+  input.value = 'bad';
+  await ui.submit();
+  assert.equal(ui.requests.length,0);
+  assert.equal(input['aria-invalid'],'true');
+  assert.equal(input.focused,true);
+  input.value = 'Z'.repeat(12);
+  input.listeners.input();
+  await ui.submit();
+  assert.equal(ui.requests.length,1);
+  assert.equal(ui.error.textContent,i18n.t('errors.invalidInvitation'));
+  assert.equal(input.disabled,false);
+  assert.equal(input['aria-invalid'],'true');
+  ui.element('invitationClear').listeners.click();
+  assert.equal(input.value,'');
+  assert.equal(ui.error.textContent,'');
+  assert.equal(ui.element('verificationCodeInput').value,'123456');
+  assert.equal(ui.agreement.checked,true);
+  assert.equal(ui.element('passwordInput').value,'test-password');
+  await ui.element('loginForm').listeners.submit({preventDefault(){}});
+  assert.equal(Object.hasOwn(ui.requests[1].body,'invitationCode'),false);
+  assert.equal(ui.requests[1].body.verificationCode,'123456');
+  assert.equal(ui.state.page,'generate');
 });
 
 test('cancelled email verification does not start the countdown', async () => {

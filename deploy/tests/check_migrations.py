@@ -70,6 +70,55 @@ def check_v52_upgrade(work, sql, inventory, check):
         assert sql(db, """SELECT enabled,(SELECT count(*) FROM generation_tasks),
             (SELECT count(*) FROM credit_transactions) FROM system_tag_analysis_settings""") == "f|0|0"
     print("PASS V51 to V52: 123/124/128 characters, original settings and ledger, rollback, retry, idempotence")
+    return db
+
+
+def check_v53_upgrade(work, sql, inventory, check, db):
+    # Continue from a populated V52 fixture. Newer files are still outside the manifest.
+    migrations = work / "database/migrations"
+    v53 = migrations / "V53__account_rewards.sql"
+    target = {"DATABASE_URL": "jdbc:postgresql://127.0.0.1:55493/" + db}
+    ledger = "SELECT * FROM dreamspace_schema_history ORDER BY version"
+    before = sql(db, ledger)
+    sql(db, """WITH owner AS (INSERT INTO users(email,password_hash) VALUES('legacy@example.test','fixture') RETURNING id)
+        INSERT INTO credit_accounts(user_id,available_points) SELECT id,70 FROM owner;
+        INSERT INTO credit_transactions(user_id,type,points,idempotency_key)
+        SELECT id,'recharge',70,'fixture-recharge' FROM users WHERE email='legacy@example.test';
+        INSERT INTO credit_grants(user_id,granted_points,source,source_transaction_id)
+        SELECT user_id,points,'admin_recharge',id FROM credit_transactions WHERE idempotency_key='fixture-recharge'""")
+    tables = ["users", "credit_accounts", "credit_grants", "credit_transactions", "ai_tag_model_configs"]
+    def business():
+        return [sql(db, "SELECT * FROM " + name + " ORDER BY 1") for name in tables]
+    original = business()
+    (work / v53.name).rename(v53)
+    failure = migrations / "V999__failure.sql"
+    failure.write_text("SELECT 1/0;")
+    inventory()
+    assert "V999" in check("upgrade", target, fail=True)
+    assert sql(db, ledger) == before and business() == original
+    assert sql(db, "SELECT to_regclass('public.credit_rewards') IS NULL") == "t"
+    failure.unlink()
+    inventory()
+    check("upgrade", target)
+    assert sql(db, "SELECT * FROM dreamspace_schema_history WHERE version <= 52 ORDER BY version") == before
+    assert sql(db, "SELECT filename,sha256 FROM dreamspace_schema_history WHERE version=53") == (
+        v53.name + "|" + hashlib.sha256(v53.read_bytes()).hexdigest())
+    assert sql(db, """SELECT checkin_points,invite_points,revision,(SELECT count(*) FROM credit_rewards),
+        (SELECT count(*) FROM reward_setting_audits),(SELECT count(*) FROM invitation_codes)
+        FROM system_reward_settings""") == "20|50|1|0|0|0"
+    current = sql(db, ledger)
+    sql(db, "UPDATE system_reward_settings SET checkin_points=0,invite_points=100000,revision=2")
+    check("upgrade", target)
+    check("verify", target)
+    assert sql(db, "SELECT checkin_points,invite_points,revision FROM system_reward_settings") == "0|100000|2"
+    v53.rename(work / v53.name)
+    inventory()
+    check("verify", target, fail=True)
+    check("upgrade", target, fail=True)
+    assert sql(db, ledger) == current and business() == original
+    (work / v53.name).rename(v53)
+    inventory()
+    print("PASS V52 to V53: legacy balances, settings, failure rollback, retry, idempotence and downgrade refusal")
 
 
 def test(release, helper):
@@ -138,6 +187,7 @@ def test(release, helper):
         assert sql(db, """SELECT count(*) FROM ai_tag_model_configs WHERE model_code='AI_TAG_DEFAULT'
             AND display_name='AI 标签分析' AND status='disabled'""") == "1"
         assert sql(db, "SELECT count(*) FROM system_tag_analysis_settings WHERE id=1 AND enabled=false") == "1"
+        assert sql(db, "SELECT checkin_points,invite_points,revision FROM system_reward_settings") == "20|50|1"
         assert sql(db, """SELECT string_agg(name,',' ORDER BY CASE slug
             WHEN 'design' THEN 1 WHEN 'portrait' THEN 2 WHEN 'anime' THEN 3
             WHEN 'photography' THEN 4 WHEN 'illustration' THEN 5 ELSE 99 END)
@@ -232,7 +282,8 @@ def test(release, helper):
         assert sql(empty, audit).split("|")[2:] == ["SUPER_ADMIN"]
         assert sql(empty, "SELECT count(*) FROM dreamspace_schema_history") == str(expected)
         print("PASS migration rollback, serialized account bootstrap, manual RBAC preservation, admin transaction recovery, key/role guard, drift, upgrade, downgrade refusal and unmanaged DB")
-        check_v52_upgrade(work, sql, inventory, check)
+        v52_db = check_v52_upgrade(work, sql, inventory, check)
+        check_v53_upgrade(work, sql, inventory, check, v52_db)
 
 
 if __name__ == "__main__":

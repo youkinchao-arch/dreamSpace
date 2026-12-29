@@ -309,6 +309,25 @@ class Configuration(unittest.TestCase):
                 else:
                     self.assertFalse(any(call.args[1] == path for call in probe.call_args_list))
 
+    def test_rewards_probe_only_checks_auth_on_declared_releases(self):
+        dist = self.folder / "apps/user-web/dist"
+        dist.mkdir(parents=True)
+        (dist / "index.html").write_bytes(b'<div id="vue-root"></div>')
+        inventory = self.folder / "inventory.json"
+        cfg = {**self.cfg, "USER_BIND": "0.0.0.0", "USER_PORT": "8123",
+               "USER_PUBLIC_URL": "https://gallery.example.com"}
+        for declared, available in ((True, True), (True, False), (False, False)):
+            with self.subTest(declared=declared, available=available), patch.object(system, "request") as probe:
+                inventory.write_text('{"features":["account-rewards"]}' if declared else '{}')
+                probe.side_effect = lambda port, url, *args, **kwargs: "/rewards" not in url or available
+                self.assertEqual(system.ready("user-api", cfg, self.folder), not declared or available)
+                calls = [c for c in probe.call_args_list if "/rewards" in c.args[1]]
+                self.assertEqual(len(calls), int(declared))
+                if declared:
+                    self.assertEqual(calls[0].args, ("8123", "/api/user/rewards", 401,
+                                                     '"errors.sessionExpired"', "127.0.0.1"))
+                    self.assertEqual(calls[0].kwargs, {"origin": cfg["USER_PUBLIC_URL"]})
+
     def test_slider_checks_only_on_declared_user_nodes_without_credentials_or_recipients(self):
         dist = self.folder / "apps/user-web/dist"
         dist.mkdir(parents=True)

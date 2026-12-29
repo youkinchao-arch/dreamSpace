@@ -29,6 +29,30 @@ class PricingSettingsPostgresTest {
     service=new PricingSettingsService(jdbc,new ObjectMapper().findAndRegisterModules());
   }
   @AfterEach void cleanup() { if(schema!=null&&schema.matches("ds_pricing_admin_test_[0-9a-f]{32}"))root.execute("drop schema "+schema+" cascade"); }
+  @Test void rewardDefaultsZeroPauseRevisionAndAuditRollbackAreIndependentOfPricing() {
+    var rewards = new RewardSettingsAdminController(jdbc);
+    var first = rewards.get().getBody();
+    assertEquals(20,first.checkinPoints());
+    assertEquals(50,first.invitePoints());
+    var input = new RewardSettingsAdminController.Input(first.version(),0,100000);
+    var saved = tx.execute(s -> rewards.save(input,"staff").getBody());
+    assertEquals(0,saved.checkinPoints());
+    assertEquals(100000,saved.invitePoints());
+    assertEquals("staff",saved.updatedBy());
+    assertEquals(first.version()+1,saved.version());
+    assertEquals(saved,tx.execute(s -> rewards.save(input,"staff").getBody()));
+    var stale = new RewardSettingsAdminController.Input(first.version(),9,0);
+    assertEquals(409,assertThrows(ResponseStatusException.class,
+        () -> tx.execute(s -> rewards.save(stale,"staff"))).getStatusCode().value());
+    assertEquals(1,jdbc.queryForObject("select count(*) from reward_setting_audits where before_checkin=20 and after_checkin=0 and before_invite=50 and after_invite=100000 and changed_by='staff'",Integer.class));
+    jdbc.execute("alter table reward_setting_audits add constraint simulate_failure check (revision<=2)");
+    assertThrows(org.springframework.dao.DataIntegrityViolationException.class,
+        () -> tx.execute(s -> rewards.save(new RewardSettingsAdminController.Input(saved.version(),1,0),"other")));
+    assertEquals(saved,rewards.get().getBody());
+    assertEquals(0,service.get("image").version());
+    assertEquals(0,jdbc.queryForObject("select count(*) from credit_transactions",Integer.class));
+  }
+
   PricingSettingsService.Input image(long version,int rate) { return new PricingSettingsService.Input(version,rate,rate*2,null,null,null,null,null,null); }
   @Test void savesAreAtomicIdempotentAuditedAndRejectConflictingStaleEdits() {
     var saved=tx.execute(s->service.save("image",image(0,12),"staff-12"));

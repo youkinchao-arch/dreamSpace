@@ -4,6 +4,7 @@ import java.util.Map;
 public final class UserMessageKeys {
   private UserMessageKeys(){}
   private static final Map<String,String> REASONS=Map.ofEntries(
+      Map.entry("邀请码无效，请修改或清空后继续", "errors.invalidInvitation"),
       Map.entry("账号或密码错误", "errors.invalidCredentials"),
       Map.entry("请先阅读并同意相关协议", "errors.agreementRequired"),
       Map.entry("邮箱已存在", "errors.emailExists"),

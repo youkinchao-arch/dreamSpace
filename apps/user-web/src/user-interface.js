@@ -6,6 +6,7 @@ import { mountPersonalHome } from './personal-home.js';
 import { mountPublicAuthor, authorRouteId, isOwnAuthor, escapePublicText, pixelDimensions } from './public-author.js';
 import { createInspirationDiscovery } from './inspiration-discovery.js';
 import { detailId, detailLogin, detailLoginHash, publicWorkLoader } from './inspiration-share.js';
+import { invitationFromHash } from './rewards.js';
 import { mountCreditHistory } from './credit-history.js';
 import { accountSection, accountRoute, mountAccountCenter, mountAccountPicker } from './account-center.js';
 import { mountDateRangePicker } from '../../../packages/ui/date-range-picker.js';
@@ -62,7 +63,7 @@ function observeComposerSpace(timeline, composer, signal) {
 // Interaction controller migrated from the frozen Demo and the existing API integration.
 // Vue owns the compiled page shell; this controller preserves its DOM interactions.
 // Keep markup/classes aligned with prototype/demo-user/index.html.
-export function mountUserInterface(conversations, slider, artworkShare) {
+export function mountUserInterface(conversations, slider, artworkShare, rewards) {
   const lifecycle = new AbortController();
   const timers = new Set();
   const setTimeout = (callback, delay) => {
@@ -695,6 +696,7 @@ const demoArtworks = [
       if (previous === 'orders' && page !== 'orders') paymentUi.cancelBilling();
       if (previous === 'billing' && page !== 'billing') historyPanel.cancel();
       if (accountSection(previous) && !section) {
+        rewards.close();
         personalHome.leave();
         closeProfile(false);
       }
@@ -704,6 +706,7 @@ const demoArtworks = [
         document.getElementById('loginSubmit').disabled = false;
         bindText(document.getElementById('loginError'), () => '');
         if (!state.loggedIn) { paymentReturn = null; state.pendingIntent = null; }
+        resetInvitation();
         if (state.authMode === 'register' || page === 'detail') setAuthMode('login');
         document.getElementById('passwordInput').value = '';
         document.getElementById('verificationCodeInput').value = '';
@@ -717,6 +720,10 @@ const demoArtworks = [
       document.querySelectorAll('.nav-btn[data-route]').forEach(button => button.classList.toggle('active',
         button.dataset.route === page || (page === 'detail' && button.dataset.route === 'inspiration')));
       accountCenter.show(page, previous, options.source);
+      if (section && state.loggedIn) {
+        if (!accountSection(previous)) rewards.open(accountOptions);
+        else if (page !== previous) rewards.refresh();
+      }
       if (section && !accountSection(previous) && state.loggedIn && !options.freshSession) void refreshBalance({ refreshHistory: false });
       if (page === 'profile') personalHome.enter();
       if (page === 'recharge' && (previous !== page || paymentReturn)) {
@@ -753,7 +760,8 @@ const demoArtworks = [
       const workId = page === 'detail' && (sharedId || detailArtworks[state.selected]?.id);
       const nextHash = page === 'author' ? 'author/' + currentAuthorId : page === 'orders' ? 'billing/orders'
         : page === 'detail' && workId ? 'detail/' + workId
-        : page === 'login' && state.pendingIntent?.type === 'artwork' ? detailLoginHash(state.authMode, state.pendingIntent) || 'login' : page;
+        : page === 'login' && state.pendingIntent?.type === 'artwork' ? detailLoginHash(state.authMode, state.pendingIntent) || 'login'
+        : page === 'login' && state.authMode === 'register' && invitationFromHash(location.hash) ? location.hash.slice(1) : page;
       if (location.hash !== '#' + nextHash) window.location.hash = nextHash;
       if (!section) window.scrollTo(0, 0);
     }
@@ -1672,6 +1680,7 @@ const demoArtworks = [
       for (const id of ['profileEmail', 'profileStatus', 'profileCreatedAt', 'profileIdentityMessage']) {
         bindText(document.getElementById(id), () => '');
       }
+      rewards.close();
       accountCenter.reset();
       historyPanel.reset();
       paymentUi.reset();
@@ -2729,6 +2738,26 @@ const demoArtworks = [
     const registrationFields = document.querySelectorAll('#loginForm .register-only');
     const sendVerificationButton = document.getElementById('sendVerificationButton');
     const agreement = document.getElementById('agreement');
+    const invitationInput = document.getElementById('invitationInput');
+    const invitationClear = document.getElementById('invitationClear');
+    function resetInvitation(value = '') {
+      invitationInput.value = value;
+      invitationInput.setAttribute('aria-invalid', 'false');
+      invitationClear.classList.toggle('hidden', !value);
+    }
+    function editInvitation() {
+      if (invitationInput.getAttribute('aria-invalid') === 'true') {
+        bindText(document.getElementById('loginError'), () => '');
+      }
+      resetInvitation(invitationInput.value);
+      if (invitationFromHash(location.hash)) history.replaceState(history.state, '', '#login');
+    }
+    invitationInput.addEventListener('input', editInvitation);
+    invitationClear.addEventListener('click', () => {
+      invitationInput.value = '';
+      editInvitation();
+      invitationInput.focus();
+    });
     let mailAttempt = 0;
     // A different email can request a code without inheriting the previous cooldown.
     const recentCodes = new Map();
@@ -2756,6 +2785,7 @@ const demoArtworks = [
       loginAttempt += 1;
       mailAttempt += 1;
       slider.cancel();
+      if (state.authMode === 'register') invitationInput.disabled = invitationClear.disabled = false;
       updateCodeButton();
       document.getElementById('loginSubmit').disabled = false;
     }
@@ -2774,6 +2804,9 @@ const demoArtworks = [
       registerModeButton.setAttribute('aria-selected', String(registering));
       registrationFields.forEach(field => field.classList.toggle('hidden', !registering));
       agreement.disabled = !registering;
+      invitationInput.disabled = !registering;
+      invitationClear.disabled = !registering;
+      invitationInput.setAttribute('aria-invalid', 'false');
       agreement.checked = false;
       bindText(document.getElementById('loginTitle'), () => registering ? t("auth.registerTitle") : t("auth.loginTitle"));
       const returningToArt = state.pendingIntent?.type === 'artwork';
@@ -2794,6 +2827,7 @@ const demoArtworks = [
       setAuthMode(mode);
       const nextHash = detailLoginHash(mode, state.pendingIntent);
       if (nextHash) history.replaceState(history.state, '', '#' + nextHash);
+      else if (invitationFromHash(location.hash)) history.replaceState(history.state, '', '#login');
     }
     loginModeButton.addEventListener('click', () => selectAuthMode('login'));
     registerModeButton.addEventListener('click', () => selectAuthMode('register'));
@@ -2835,23 +2869,32 @@ const demoArtworks = [
       const password = document.getElementById('passwordInput').value;
       const registering = state.authMode === 'register';
       const verificationCode = document.getElementById('verificationCodeInput').value.trim();
+      const invitationCode = registering ? invitationInput.value.trim().toUpperCase() : '';
       if (!username) { bindText(error, () => registering ? t("errors.emailRequired") : t("errors.accountRequired")); return; }
       if (registering && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(username)) { bindText(error, () => t('errors.emailInvalid')); return; }
       if (registering && !/^\d{6}$/.test(verificationCode)) { bindText(error, () => t("errors.verificationRequired")); return; }
       if (!password) { bindText(error, () => t("errors.passwordRequired")); return; }
       if (registering && (password.length < 8 || password.length > 72)) { bindText(error, () => t("errors.passwordLength")); return; }
       if (registering && !agreement.checked) { bindText(error, () => t("errors.agreementRequired")); return; }
+      if (invitationCode && !/^[A-Z0-9]{12}$/.test(invitationCode)) {
+        invitationInput.setAttribute('aria-invalid', 'true');
+        bindText(error, () => t('errors.invalidInvitation'));
+        invitationInput.focus();
+        return;
+      }
       error.classList.toggle('notice', registering);
       bindText(error, () => registering ? t("auth.creatingAccount") : '');
       const submit = document.getElementById('loginSubmit');
       if (submit.disabled) return;
       submit.disabled = true;
+      if (registering) invitationInput.disabled = invitationClear.disabled = true;
       const attempt = ++loginAttempt;
       let loginResult;
       try {
         const response = registering
           ? await authRequest('/api/user/auth/register', {
-              email: username, password, verificationCode, agreementAccepted: agreement.checked
+              email: username, password, verificationCode, agreementAccepted: agreement.checked,
+              ...(invitationCode ? { invitationCode } : {})
             }, lifecycle.signal)
           : await slider.run('login', username, (proof, signal) =>
               authRequest('/api/user/auth/login', { username, password, ...proof }, signal));
@@ -2866,9 +2909,13 @@ const demoArtworks = [
         }
       } catch (loginFailure) {
         if (attempt !== loginAttempt || lifecycle.signal.aborted) return;
+        if (registering) invitationInput.disabled = invitationClear.disabled = false;
         submit.disabled = false;
         error.classList.toggle('notice', false);
-        submit.focus();
+        if (registering && loginFailure.messageKey === 'errors.invalidInvitation') {
+          invitationInput.setAttribute('aria-invalid', 'true');
+          invitationInput.focus();
+        } else submit.focus();
         bindText(error, () => errorText(loginFailure, registering ? 'errors.registerUnavailable' : 'errors.loginUnavailable'));
         return;
       }
@@ -3208,6 +3255,8 @@ const demoArtworks = [
         return;
       }
       if (id === recoveryId && !waiting.classList.contains('hidden')) {
+        const invitation = invitationFromHash(location.hash);
+        if (invitation) return openInvitation(invitation);
         const intent = detailLogin(location.hash);
         if (intent && valid) {
           state.pendingIntent = null;
@@ -3215,6 +3264,7 @@ const demoArtworks = [
           return loadSharedWork(intent.id, intent.action);
         }
         if (intent) {
+          resetInvitation();
           state.pendingIntent = intent;
           setAuthMode(intent.mode);
         }
@@ -3231,12 +3281,27 @@ const demoArtworks = [
       url.hash = 'recharge';
       history.replaceState(history.state, '', url);
     }
+    function openInvitation(code) {
+      state.pendingIntent = null;
+      if (state.loggedIn) {
+        history.replaceState(history.state, '', '#profile');
+        return route('profile');
+      }
+      setAuthMode('register');
+      resetInvitation(code);
+      route('login');
+    }
     function readRoute(initial = false) {
       let hash = location.hash.slice(1);
       const target = accountRoute(hash);
       if (target === 'recharge' || (initial && !hash)) {
         captureReturn();
         if (paymentReturn) hash = 'recharge';
+      }
+      const invitation = invitationFromHash(hash);
+      if (invitation) {
+        if (!state.loggedIn && state.authToken) return recoverSession('login');
+        return openInvitation(invitation);
       }
       const workId = detailId(hash);
       const intent = detailLogin(hash);
@@ -3252,6 +3317,7 @@ const demoArtworks = [
         } else if (state.authToken) {
           void recoverSession('login');
         } else if (state.page !== 'login' || detailLoginHash(state.authMode,state.pendingIntent) !== hash) {
+          resetInvitation();
           state.pendingIntent = intent;
           setAuthMode(intent.mode);
           route('login');
@@ -3296,7 +3362,7 @@ const demoArtworks = [
     window.addEventListener('pageshow', event => {
       if (event.persisted) {
         checkSharedAccount();
-        if (state.loggedIn && accountSection(state.page)) void refreshBalance();
+        if (state.loggedIn && accountSection(state.page)) { rewards.refresh(); void refreshBalance(); }
         if (state.page === 'detail' && sharedId && !previousDraft) loadSharedWork(sharedId);
       }
     }, { signal: lifecycle.signal });

@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import SliderChallenge from './SliderChallenge.vue';
 import ArtworkShare from './ArtworkShare.vue';
+import RewardActions from './RewardActions.vue';
 import AccountCenter from './AccountCenter.vue';
 import MobileConversations from './MobileConversations.vue';
 import WorkspaceToolbar from './WorkspaceToolbar.vue';
 import { provideWorkspace, ToolIcon } from './workspace';
-import { ChevronDown, SquarePen } from 'lucide';
+import { ChevronDown, SquarePen, X } from 'lucide';
 import { useI18n } from 'vue-i18n';
 import { onMounted, onUnmounted, ref } from 'vue';
 import { mountUserInterface } from './user-interface.js';
@@ -14,9 +15,10 @@ const { t } = useI18n({useScope:'global'});
 provideWorkspace();
 const slider = ref<InstanceType<typeof SliderChallenge>>();
 const artworkShare = ref<InstanceType<typeof ArtworkShare>>();
+const rewards = ref<InstanceType<typeof RewardActions>>();
 const conversations = ref<InstanceType<typeof MobileConversations>>();
 let dispose: (() => void) | undefined;
-onMounted(() => { dispose = mountUserInterface(conversations.value!, slider.value!, artworkShare.value!); });
+onMounted(() => { dispose = mountUserInterface(conversations.value!, slider.value!, artworkShare.value!, rewards.value!); });
 onUnmounted(() => { dispose?.(); });
 </script>
 
@@ -88,7 +90,7 @@ onUnmounted(() => { dispose?.(); });
       </section>
     </main>
 
-    <AccountCenter />
+    <AccountCenter><RewardActions ref="rewards" /></AccountCenter>
     <div class="legal-backdrop hidden" id="creationDetailBackdrop" role="dialog" aria-modal="true" aria-labelledby="creationDetailTitle"><section class="legal-dialog creation-detail-dialog"><header class="legal-header"><h2 id="creationDetailTitle">{{ t('profile.workDetails') }}</h2><button class="icon-btn" id="creationDetailClose" type="button" :aria-label="t('profile.closeWork')"><i data-lucide="x" aria-hidden="true"></i></button></header><div class="creation-detail-layout"><div class="creation-detail-stage"><img id="creationDetailImage" :alt="t('profile.workPreview')"></div><section class="creation-detail-info"><div class="home-work-status" id="creationDetailStatus"></div><h3>{{ t('generation.imagePrompt') }}</h3><p class="creation-detail-prompt" id="creationDetailPrompt" v-once></p><dl class="creation-detail-parameters">
         <div><dt>{{ t('generation.aspectRatio') }}</dt><dd id="creationDetailRatio" v-once>—</dd></div>
         <div><dt>{{ t('generation.resolution') }}</dt><dd id="creationDetailResolution" v-once>—</dd></div>
@@ -275,6 +277,16 @@ onUnmounted(() => { dispose?.(); });
           <label class="form-label" for="passwordInput" id="passwordLabel" v-once><span data-message="auth.password">{{ t('auth.password') }}</span></label>
           <input class="form-input" id="passwordInput" type="password" autocomplete="current-password">
           <p class="password-help register-only hidden" id="passwordHelp">{{ t('auth.passwordHintPeriod') }}</p>
+          <div class="register-only hidden" id="invitationRow">
+            <label class="form-label" for="invitationInput">{{ t('auth.invitationCode') }}</label>
+            <div class="invitation-input">
+              <input class="form-input" id="invitationInput" type="text" autocomplete="off" autocapitalize="characters"
+                     spellcheck="false" maxlength="64" aria-describedby="loginError" disabled>
+              <button class="icon-btn hidden" id="invitationClear" type="button" :aria-label="t('auth.clearInvitation')">
+                <ToolIcon :icon="X" />
+              </button>
+            </div>
+          </div>
           <label class="agreement register-only hidden">
             <input id="agreement" type="checkbox" autocomplete="off" disabled>
             <span>{{ t('legal.acceptPrefix') }}<button class="agreement-link" type="button" data-legal="legal.terms">{{ t('legal.terms') }}</button>{{ t('legal.comma') }}<button class="agreement-link" type="button" data-legal="legal.privacy">{{ t('legal.privacy') }}</button>{{ t('common.and') }}<button class="agreement-link" type="button" data-legal="legal.aiTerms">{{ t('legal.aiTerms') }}</button>{{ t('legal.period') }}</span>
