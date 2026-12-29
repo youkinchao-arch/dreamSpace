@@ -61,7 +61,7 @@ function observeComposerSpace(timeline, composer, signal) {
 // Interaction controller migrated from the frozen Demo and the existing API integration.
 // Vue owns the compiled page shell; this controller preserves its DOM interactions.
 // Keep markup/classes aligned with prototype/demo-user/index.html.
-export function mountUserInterface(conversations) {
+export function mountUserInterface(conversations, slider) {
   const lifecycle = new AbortController();
   const timers = new Set();
   const setTimeout = (callback, delay) => {
@@ -613,7 +613,7 @@ const demoArtworks = [
       }
       if (previous === 'author' && page !== 'author') publicAuthor?.leave();
       if (previous === 'login' && page !== 'login') {
-        loginAttempt += 1;
+        cancelAuthRequests();
         document.getElementById('loginSubmit').disabled = false;
         bindText(document.getElementById('loginError'), () => '');
         if (!state.loggedIn) paymentReturn = null;
@@ -2598,8 +2598,43 @@ const demoArtworks = [
     const registrationFields = document.querySelectorAll('#loginForm .register-only');
     const sendVerificationButton = document.getElementById('sendVerificationButton');
     const agreement = document.getElementById('agreement');
-    let verificationCountdown = 0;
+    let mailAttempt = 0;
+    // A different email can request a code without inheriting the previous cooldown.
+    const recentCodes = new Map();
+    let countdownTimer;
+    function updateCodeButton() {
+      clearTimeout(countdownTimer);
+      const now = Date.now();
+      const email = document.getElementById('usernameInput').value.trim().toLowerCase();
+      const sentUntil = recentCodes.get(email);
+      const seconds = Math.ceil(((sentUntil || 0) - now) / 1000);
+      sendVerificationButton.disabled = seconds > 0;
+      if (seconds > 0) {
+        sendVerificationButton.textContent = seconds + 's';
+        countdownTimer = setTimeout(updateCodeButton, 1000);
+      } else {
+        bindText(sendVerificationButton, () => t(sentUntil ? 'auth.resendCode' : 'auth.sendCode'));
+      }
+    }
+    function authRequest(url, body, signal) {
+      return window.fetch(url, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal
+      });
+    }
+    function cancelAuthRequests() {
+      loginAttempt += 1;
+      mailAttempt += 1;
+      slider.cancel();
+      updateCodeButton();
+      document.getElementById('loginSubmit').disabled = false;
+    }
+    document.getElementById('usernameInput').addEventListener('input', () => {
+      cancelAuthRequests();
+      document.getElementById('verificationCodeInput').value = '';
+      bindText(document.getElementById('loginError'), () => '');
+    });
     function setAuthMode(mode) {
+      cancelAuthRequests();
       state.authMode = mode;
       const registering = mode === 'register';
       loginModeButton.classList.toggle('active', !registering);
@@ -2616,40 +2651,47 @@ const demoArtworks = [
       bindText(document.getElementById('loginSubmit'), () => registering ? t("auth.register") : t("auth.signIn"));
       document.getElementById('usernameInput').value = '';
       document.getElementById('passwordInput').value = '';
-      document.getElementById('loginError').textContent = '';
+      document.getElementById('verificationCodeInput').value = '';
+      document.getElementById('passwordInput').autocomplete = registering ? 'new-password' : 'current-password';
+      updateCodeButton();
+      bindText(document.getElementById('loginError'), () => '');
     }
     loginModeButton.addEventListener('click', () => setAuthMode('login'));
     registerModeButton.addEventListener('click', () => setAuthMode('register'));
     sendVerificationButton.addEventListener('click', async () => {
       const email = document.getElementById('usernameInput').value.trim();
       const error = document.getElementById('loginError');
+      error.classList.toggle('notice', false);
       if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { bindText(error, () => t("errors.emailInvalid")); return; }
-      if (verificationCountdown > 0) return;
+      if (sendVerificationButton.disabled || state.authMode !== 'register') return;
       sendVerificationButton.disabled = true;
-      bindText(error, () => t("auth.sendingCode"));
+      const attempt = ++mailAttempt;
+      bindText(error, () => '');
       try {
-        const response = await fetch('/api/user/auth/verification-codes', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email })
-        });
+        const response = await slider.run('verification_code', email, (proof, signal) =>
+          authRequest('/api/user/auth/verification-codes', { email, ...proof }, signal));
+        if (attempt !== mailAttempt || lifecycle.signal.aborted) return;
+        if (!response) { sendVerificationButton.disabled = false; sendVerificationButton.focus(); return; }
         const result = response.status === 204 ? {} : await response.json();
+        if (attempt !== mailAttempt || lifecycle.signal.aborted) return;
         if (!response.ok) throw apiError(result, "errors.verificationSend");
+        document.getElementById('verificationCodeInput').focus();
+        error.classList.toggle('notice', true);
         bindText(error, () => t("auth.codeSent"));
-        verificationCountdown = 60;
-        const tick = () => {
-          if (verificationCountdown <= 0) { sendVerificationButton.disabled = false; bindText(sendVerificationButton, () => t("auth.resendCode")); return; }
-          sendVerificationButton.textContent = `${verificationCountdown}s`;
-          verificationCountdown -= 1;
-          setTimeout(tick, 1000);
-        };
-        tick();
+        for (const [key, until] of recentCodes) if (until <= Date.now()) recentCodes.delete(key);
+        recentCodes.set(email.toLowerCase(), Date.now() + 60000);
+        updateCodeButton();
       } catch (failure) {
+        if (attempt !== mailAttempt || lifecycle.signal.aborted) return;
         sendVerificationButton.disabled = false;
+        sendVerificationButton.focus();
         bindText(error, () => errorText(failure, 'errors.verificationSend'));
       }
     });
     document.getElementById('loginForm').addEventListener('submit', async event => {
       event.preventDefault();
       const error = document.getElementById('loginError');
+      error.classList.toggle('notice', false);
       const username = document.getElementById('usernameInput').value.trim();
       const password = document.getElementById('passwordInput').value;
       const registering = state.authMode === 'register';
@@ -2660,20 +2702,22 @@ const demoArtworks = [
       if (!password) { bindText(error, () => t("errors.passwordRequired")); return; }
       if (registering && (password.length < 8 || password.length > 72)) { bindText(error, () => t("errors.passwordLength")); return; }
       if (registering && !agreement.checked) { bindText(error, () => t("errors.agreementRequired")); return; }
-      bindText(error, () => registering ? t("auth.creatingAccount") : t("auth.signingIn"));
+      error.classList.toggle('notice', registering);
+      bindText(error, () => registering ? t("auth.creatingAccount") : '');
       const submit = document.getElementById('loginSubmit');
       if (submit.disabled) return;
       submit.disabled = true;
       const attempt = ++loginAttempt;
       let loginResult;
       try {
-        const response = await fetch(registering ? '/api/user/auth/register' : '/api/user/auth/login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(registering
-            ? { email: username, password, verificationCode, agreementAccepted: agreement.checked }
-            : { username, password })
-        });
+        const response = registering
+          ? await authRequest('/api/user/auth/register', {
+              email: username, password, verificationCode, agreementAccepted: agreement.checked
+            }, lifecycle.signal)
+          : await slider.run('login', username, (proof, signal) =>
+              authRequest('/api/user/auth/login', { username, password, ...proof }, signal));
+        if (attempt !== loginAttempt || lifecycle.signal.aborted) return;
+        if (!response) { submit.disabled = false; submit.focus(); return; }
         loginResult = await response.json();
         if (attempt !== loginAttempt || lifecycle.signal.aborted) return;
         if (!response.ok) {
@@ -2684,6 +2728,8 @@ const demoArtworks = [
       } catch (loginFailure) {
         if (attempt !== loginAttempt || lifecycle.signal.aborted) return;
         submit.disabled = false;
+        error.classList.toggle('notice', false);
+        submit.focus();
         bindText(error, () => errorText(loginFailure, registering ? 'errors.registerUnavailable' : 'errors.loginUnavailable'));
         return;
       }
@@ -3080,6 +3126,7 @@ const demoArtworks = [
     if (window.lucide) lucide.createIcons({ attrs: { width: 18, height: 18, 'stroke-width': 1.8 } });
 
   return () => {
+    slider.cancel();
     lifecycle.abort();
     upload.reset();
     for (const key of referencePreviewUrls.keys()) disposePreview(key);

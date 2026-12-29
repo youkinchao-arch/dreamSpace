@@ -290,6 +290,37 @@ class Configuration(unittest.TestCase):
             self.assertTrue(system.ready("generation-worker", {}, self.folder))
             self.assertEqual(probe.call_count, 2)
 
+    def test_slider_checks_only_on_declared_user_nodes_without_credentials_or_recipients(self):
+        dist = self.folder / "apps/user-web/dist"
+        dist.mkdir(parents=True)
+        (dist / "index.html").write_bytes(b'<div id="vue-root"></div>')
+        inventory = self.folder / "inventory.json"
+        cfg = {**self.cfg, "USER_BIND": "127.0.0.1", "USER_PORT": "8123",
+               "USER_PUBLIC_URL": "https://gallery.example.com"}
+        inventory.write_text('{"features":["user-slider"]}')
+        for failing in ("slider-challenges", "login", "verification-codes", None):
+            with self.subTest(failing=failing), patch.object(system, "request") as probe:
+                probe.side_effect = lambda port, path, *args, **kwargs: not failing or not path.endswith("/" + failing)
+                self.assertEqual(system.ready("user-api", cfg, self.folder), failing is None)
+                calls = [call for call in probe.call_args_list if "payload" in call.kwargs]
+                self.assertEqual(calls[0].args, ("8123", "/api/user/auth/slider-challenges", 200,
+                                                '"challengeId"', "127.0.0.1"))
+                body = calls[0].kwargs["payload"]
+                self.assertEqual(set(body), {"binding", "purpose"})
+                self.assertEqual(body["purpose"], "login")
+                self.assertRegex(body["binding"], "^install-[a-f0-9]{32}$")
+                for call in calls:
+                    self.assertEqual(call.kwargs["origin"], cfg["USER_PUBLIC_URL"])
+                if not failing:
+                    self.assertEqual(len(calls), 3)
+                    for endpoint in ("login", "verification-codes"):
+                        probe.assert_any_call("8123", "/api/user/auth/" + endpoint, 400, '"errors.sliderInvalid"',
+                                              "127.0.0.1", origin=cfg["USER_PUBLIC_URL"], payload={})
+        inventory.write_text('{"features":["inspiration-discovery"]}')
+        with patch.object(system, "request", return_value=True) as probe:
+            self.assertTrue(system.ready("user-api", cfg, self.folder))
+            self.assertFalse(any("payload" in call.kwargs for call in probe.call_args_list))
+
     def test_both_sites_keep_origin_and_infer_only_same_authority_https(self):
         for role in ("admin", "user", "server", "all"):
             with self.subTest(role=role):

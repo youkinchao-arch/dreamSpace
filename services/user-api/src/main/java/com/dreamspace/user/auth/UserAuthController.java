@@ -29,12 +29,29 @@ public class UserAuthController {
   private final UserAuthService auth;
   private final EmailVerificationService verification;
   private final ObjectStorage storage;
+  private final SliderChallengeService slider;
 
-  public UserAuthController(UserAuthService auth, EmailVerificationService verification, ObjectStorage storage) { this.auth = auth; this.verification = verification; this.storage = storage; }
+  public UserAuthController(UserAuthService auth, EmailVerificationService verification, ObjectStorage storage, SliderChallengeService slider) {
+    this.auth = auth; this.verification = verification; this.storage = storage; this.slider = slider;
+  }
+
+  @org.springframework.web.bind.annotation.ExceptionHandler(org.springframework.http.converter.HttpMessageNotReadableException.class)
+  public ResponseEntity<com.dreamspace.shared.api.ApiError> malformedBody(HttpServletRequest request) {
+    var id = request.getAttribute("requestId");
+    return ResponseEntity.badRequest().body(new com.dreamspace.shared.api.ApiError(
+        "INVALID_REQUEST", "请求参数无效", id == null ? "" : id.toString(), "errors.invalidRequest", java.util.Map.of()));
+  }
 
   @PostMapping("/login")
   public UserAuthService.LoginResult login(@RequestBody LoginRequest request) {
+    slider.verify("login", request.username(), request.sliderChallengeId(), request.sliderX());
     return auth.login(request.username(), request.password());
+  }
+
+  @PostMapping("/slider-challenges")
+  public ResponseEntity<SliderChallengeService.Challenge> sliderChallenge(@RequestBody SliderChallengeRequest request, HttpServletRequest http) {
+    return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL, "no-store")
+        .body(slider.create(request.purpose(), request.binding(), http.getRemoteAddr()));
   }
 
   @GetMapping("/me")
@@ -55,6 +72,7 @@ public class UserAuthController {
 
   @PostMapping("/verification-codes")
   public ResponseEntity<Void> sendVerificationCode(@RequestBody VerificationCodeRequest request, HttpServletRequest http) {
+    slider.verify("verification_code", request.email(), request.sliderChallengeId(), request.sliderX());
     verification.send(request.email(), http.getRemoteAddr());
     return ResponseEntity.noContent().build();
   }
@@ -135,9 +153,10 @@ public class UserAuthController {
   }
 
   @JsonIgnoreProperties("agreementAccepted")
-  public record LoginRequest(String username, String password) {}
+  public record LoginRequest(String username, String password, String sliderChallengeId, Integer sliderX) {}
   public record RegisterRequest(String email, String password, String verificationCode, boolean agreementAccepted) {}
-  public record VerificationCodeRequest(String email) {}
+  public record VerificationCodeRequest(String email, String sliderChallengeId, Integer sliderX) {}
+  public record SliderChallengeRequest(String purpose, String binding) {}
   public record ProfileRequest(String email, String password, String currentPassword) {}
   public record IdentityRequest(String nickname, String biography) {}
   public record PasswordRequest(String currentPassword, String newPassword) {}

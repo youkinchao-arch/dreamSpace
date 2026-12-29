@@ -244,7 +244,7 @@ def build(commit, role, log):
     inventory = {"commit": commit, "role": role, "files": release_files(release),
                  "java": str(tool("jdk") / "bin/java"), "gateway": str(tool("caddy") / "caddy")}
     if "user-api" in ROLES[role]:
-        inventory["features"] = ["inspiration-discovery"]
+        inventory["features"] = ["inspiration-discovery", "user-slider"]
     atomic(release / "inventory.json", json.dumps(inventory, indent=2) + "\n", 0o644)
     release.chmod(0o755)
     verify_release(release)

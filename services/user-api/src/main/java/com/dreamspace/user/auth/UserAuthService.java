@@ -230,6 +230,13 @@ public class UserAuthService {
   public static class InvalidProfileException extends RuntimeException {}
   public static class CurrentPasswordInvalidException extends RuntimeException {}
   public static class VerificationCodeInvalidException extends RuntimeException {}
+  public static class SliderUnavailableException extends RuntimeException {}
+  public static class SliderInvalidException extends RuntimeException {}
+  public static class SliderRateLimitException extends RuntimeException {
+    private final long retryAfterSeconds;
+    public SliderRateLimitException(long retryAfterSeconds) { this.retryAfterSeconds = Math.max(1, retryAfterSeconds); }
+    public long retryAfterSeconds() { return retryAfterSeconds; }
+  }
   public static class VerificationRateLimitException extends RuntimeException {
     private final long retryAfterSeconds;
     public VerificationRateLimitException(long retryAfterSeconds) { this.retryAfterSeconds = Math.max(1, retryAfterSeconds); }

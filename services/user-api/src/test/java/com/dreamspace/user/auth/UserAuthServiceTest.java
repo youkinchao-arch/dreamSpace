@@ -69,13 +69,16 @@ class UserAuthServiceTest {
       "{\"username\":\"demo-user\",\"password\":\"demo-pass\",\"agreementAccepted\":false}",
       "{\"username\":\"demo-user\",\"password\":\"demo-pass\",\"agreementAccepted\":true}"
   })
-  void loginAcceptsCredentialsAloneAndIgnoresLegacyAgreement(String body) throws Exception {
-    var controller = new UserAuthController(service, mock(EmailVerificationService.class), mock(ObjectStorage.class));
+  void loginWithSliderStillIgnoresLegacyAgreement(String body) throws Exception {
+    var slider = mock(SliderChallengeService.class);
+    body = body.substring(0,body.length()-1) + ",\"sliderChallengeId\":\"proof\",\"sliderX\":123}";
+    var controller = new UserAuthController(service, mock(EmailVerificationService.class), mock(ObjectStorage.class), slider);
     MockMvcBuilders.standaloneSetup(controller).setControllerAdvice(new UserAuthErrorHandler()).build()
         .perform(post("/api/user/auth/login").contentType("application/json").content(body))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.username").value("demo-user"))
         .andExpect(jsonPath("$.token").isNotEmpty());
+    verify(slider).verify("login","demo-user","proof",123);
     verify(hashes, never()).put(any(), eq("agreementVersion"), any());
   }
 

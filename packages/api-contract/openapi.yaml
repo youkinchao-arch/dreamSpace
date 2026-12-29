@@ -14,7 +14,25 @@ paths:
             schema: { $ref: '#/components/schemas/UserLoginRequest' }
       responses:
         '200': { description: Login success, content: { application/json: { schema: { $ref: '#/components/schemas/UserLoginResponse' } } } }
+        '400': { description: Invalid, missing or expired slider proof }
         '401': { description: Invalid credentials }
+        '503': { description: Challenge service unavailable }
+  /api/user/auth/slider-challenges:
+    post:
+      operationId: createUserSliderChallenge
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UserSliderChallengeRequest' }
+      responses:
+        '200':
+          description: Single-use slider challenge, expires after 120 seconds
+          headers: { Cache-Control: { schema: { type: string, const: no-store } } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/UserSliderChallenge' } } }
+        '400': { description: Invalid challenge request }
+        '503': { description: Challenge service unavailable }
+        '429': { description: Too many challenge requests }
   /api/user/auth/verification-codes:
     post:
       operationId: sendUserRegistrationVerificationCode
@@ -25,10 +43,10 @@ paths:
             schema: { $ref: '#/components/schemas/UserVerificationCodeRequest' }
       responses:
         '204': { description: Verification email accepted for delivery }
-        '400': { description: Invalid email }
+        '400': { description: Invalid email, missing, invalid or expired slider proof }
         '409': { description: Email already registered }
         '429': { description: Too many verification requests }
-        '503': { description: Email service unavailable }
+        '503': { description: Email or challenge service unavailable }
   /api/user/auth/register:
     post:
       operationId: userRegisterWithEmailVerification
@@ -1326,11 +1344,27 @@ components:
         recipient: { type: string, format: email }
         language: { type: string, enum: [zh-CN, en] }
         template: { $ref: '#/components/schemas/AdminMailTemplateRequest' }
+    UserSliderChallengeRequest:
+      type: object
+      required: [purpose, binding]
+      properties:
+        purpose: { type: string, enum: [login, verification_code] }
+        binding: { type: string, minLength: 1, maxLength: 320 }
+    UserSliderChallenge:
+      type: object
+      required: [challengeId, background, piece, maxX]
+      properties:
+        challengeId: { type: string, format: uuid }
+        background: { type: string, contentEncoding: base64, contentMediaType: image/png }
+        piece: { type: string, contentEncoding: base64, contentMediaType: image/png }
+        maxX: { type: integer, const: 268 }
     UserVerificationCodeRequest:
       type: object
-      required: [email]
+      required: [email, sliderChallengeId, sliderX]
       properties:
         email: { type: string, format: email, maxLength: 320 }
+        sliderChallengeId: { type: string, format: uuid }
+        sliderX: { type: integer, minimum: 0, maximum: 268 }
     UserRegisterRequest:
       type: object
       required: [email, password, verificationCode, agreementAccepted]
@@ -1682,11 +1716,13 @@ components:
         credential_configured: { type: boolean, description: Active credential matching the current provider exists; does not expose its value or verify connectivity. }
     UserLoginRequest:
       type: object
-      description: Sign in with account credentials. The legacy agreementAccepted field is ignored. Only registration requires acceptance.
-      required: [username, password]
+      description: Submit credentials with one login challenge bound to this account. The legacy agreementAccepted field is ignored. Only registration requires acceptance.
+      required: [username, password, sliderChallengeId, sliderX]
       properties:
         username: { type: string, minLength: 1 }
         password: { type: string, minLength: 1 }
+        sliderChallengeId: { type: string, format: uuid }
+        sliderX: { type: integer, minimum: 0, maximum: 268 }
     UserLoginResponse:
       type: object
       required: [token, username, expiresAt, creditsRemaining, creditsTotal]
