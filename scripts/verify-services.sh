@@ -13,6 +13,8 @@ check() {
 }
 check '用户端页面' 'http://127.0.0.1:5173/' '<div id="vue-root"'
 check '管理端页面' 'http://127.0.0.1:5174/' '<div id="app"'
+check '公开灵感分页接口' 'http://127.0.0.1:5173/api/user/inspirations/feed?category=recommended&limit=1' '"items"'
+check '公开灵感标签接口' 'http://127.0.0.1:5173/api/user/inspirations/tags?limit=1' '^\['
 for port in 8081 8082 8083; do
   check '后端健康（含数据库/Redis）' "http://127.0.0.1:$port/actuator/health" '"status"[[:space:]]*:[[:space:]]*"UP"'
   check '后端标识' "http://127.0.0.1:$port/actuator/info" '"service"[[:space:]]*:[[:space:]]*"dream-space"'

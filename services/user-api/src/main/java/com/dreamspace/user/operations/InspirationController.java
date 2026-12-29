@@ -24,15 +24,43 @@ import org.springframework.web.server.ResponseStatusException;
 public class InspirationController {
   private final JdbcTemplate jdbc;
   private final ObjectStorage storage;
+  private final PublicAuthorService inspirations;
 
   public InspirationController(JdbcTemplate jdbc, ObjectStorage storage) {
     this.jdbc = jdbc;
     this.storage = storage;
+    this.inspirations = new PublicAuthorService(jdbc);
+  }
+
+  @org.springframework.beans.factory.annotation.Autowired
+  public InspirationController(JdbcTemplate jdbc, ObjectStorage storage, PublicAuthorService inspirations) {
+    this.jdbc = jdbc;
+    this.storage = storage;
+    this.inspirations = inspirations;
   }
 
   @GetMapping
   public ResponseEntity<List<Map<String, Object>>> list() {
-    return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL,"no-store").body(new PublicAuthorService(jdbc).feed());
+    return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL,"no-store").body(inspirations.feed());
+  }
+
+  @GetMapping("/feed")
+  public ResponseEntity<PublicAuthorService.InspirationPage> discovery(
+      @org.springframework.web.bind.annotation.RequestParam(required=false) String category,
+      @org.springframework.web.bind.annotation.RequestParam(required=false) String tag,
+      @org.springframework.web.bind.annotation.RequestParam(required=false, name="q") String query,
+      @org.springframework.web.bind.annotation.RequestParam(required=false) String cursor,
+      @org.springframework.web.bind.annotation.RequestParam(defaultValue="24") int limit) {
+    return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL,"no-store")
+        .body(inspirations.inspirationFeed(category, tag, query, cursor, limit));
+  }
+
+  @GetMapping("/tags")
+  public ResponseEntity<List<Map<String,Object>>> tags(
+      @org.springframework.web.bind.annotation.RequestParam(defaultValue="") String q,
+      @org.springframework.web.bind.annotation.RequestParam(defaultValue="12") int limit) {
+    return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL,"no-store")
+        .body(inspirations.inspirationTagSuggestions(q, limit));
   }
 
   @GetMapping("/{assetId}/image")

@@ -48,21 +48,37 @@ onUnmounted(() => { dispose?.(); });
 
     <main class="page" id="inspirationPage">
       <header class="toolbar">
-        <div class="search-wrap">
-          <i data-lucide="search" aria-hidden="true"></i>
-          <input class="search-input" id="inspirationSearch" enterkeyhint="search" :aria-label="t('explore.searchLabel')" :placeholder="t('explore.searchPlaceholder')">
-          <span class="search-hint" aria-hidden="true"><span>{{ t('explore.searchPlaceholder') }}</span></span>
-          <button class="icon-btn search-clear hidden" id="searchClear" type="button" :aria-label="t('explore.clearSearch')"><i data-lucide="x" aria-hidden="true"></i></button>
-          <section class="search-history-panel hidden" id="searchHistoryPanel" :aria-label="t('explore.searchHistory')">
-            <div class="search-history-header"><strong id="searchHistoryTitle">{{ t('explore.searchHistory') }}</strong><button class="action-btn search-history-clear" id="searchHistoryClear" type="button"><i data-lucide="trash-2" aria-hidden="true"></i><span id="searchHistoryClearLabel">{{ t('common.clear') }}</span></button></div>
-            <div class="search-history-list" id="searchHistoryList"></div>
-          </section>
+        <div class="inspiration-toolbar-controls">
+          <nav class="inspiration-categories" id="inspirationCategories" :aria-label="t('explore.categories')">
+            <button class="inspiration-category active" type="button" data-category="recommended" aria-pressed="true">{{ t('explore.recommended') }}</button>
+            <button class="inspiration-category" type="button" data-category="design" aria-pressed="false">{{ t('explore.design') }}</button>
+            <button class="inspiration-category" type="button" data-category="portrait" aria-pressed="false">{{ t('explore.portrait') }}</button>
+            <button class="inspiration-category" type="button" data-category="anime" aria-pressed="false">{{ t('explore.anime') }}</button>
+            <button class="inspiration-category" type="button" data-category="photography" aria-pressed="false">{{ t('explore.photography') }}</button>
+            <button class="inspiration-category" type="button" data-category="illustration" aria-pressed="false">{{ t('explore.illustration') }}</button>
+          </nav>
+          <div class="search-wrap">
+            <i data-lucide="search" aria-hidden="true"></i>
+            <input class="search-input" id="inspirationSearch" enterkeyhint="search" :aria-label="t('explore.searchLabel')" :placeholder="t('explore.searchPlaceholder')">
+            <span class="search-hint" aria-hidden="true"><span>{{ t('explore.searchPlaceholder') }}</span></span>
+            <button class="icon-btn search-clear hidden" id="searchClear" type="button" :aria-label="t('explore.clearSearch')"><i data-lucide="x" aria-hidden="true"></i></button>
+            <section class="search-history-panel hidden" id="searchHistoryPanel" :aria-label="t('explore.searchHistory')">
+              <div class="search-history-header"><strong id="searchHistoryTitle">{{ t('explore.searchHistory') }}</strong><button class="action-btn search-history-clear" id="searchHistoryClear" type="button"><i data-lucide="trash-2" aria-hidden="true"></i><span id="searchHistoryClearLabel">{{ t('common.clear') }}</span></button></div>
+              <div class="search-history-list" id="searchHistoryList"></div>
+              <div class="search-tag-suggestions hidden" id="searchTagSuggestions" aria-live="polite"><div class="search-suggestion-label">{{ t('explore.tagSuggestions') }}</div><div class="search-tag-list" id="searchTagList"></div></div>
+            </section>
+          </div>
         </div>
         <WorkspaceToolbar />
       </header>
       <section class="masonry" id="masonry" :aria-label="t('explore.gallery')"></section>
       <section class="empty-state hidden" id="emptyState">
         <div><strong id="emptyTitle" v-once><span data-message="explore.noResults">{{ t('explore.noResults') }}</span></strong><span id="emptyCopy" v-once><span data-message="explore.noResultsHelp">{{ t('explore.noResultsHelp') }}</span></span><br><br><button class="action-btn" id="resetSearch" type="button">{{ t('explore.backToRecommended') }}</button></div>
+      </section>
+      <section class="inspiration-feed-footer" id="inspirationFeedFooter" aria-live="polite">
+        <button class="action-btn hidden" id="inspirationLoadMore" type="button">{{ t('common.loadMore') }}</button>
+        <button class="action-btn hidden" id="inspirationRetry" type="button">{{ t('common.retry') }}</button>
+        <p class="hidden" id="inspirationFeedEnd">{{ t('explore.inspirationEnd') }}</p>
       </section>
     </main>
 
@@ -117,6 +133,7 @@ onUnmounted(() => { dispose?.(); });
           </div>
           <p class="detail-copy" id="detailTitle">{{ t('explore.initialWorkTitle') }}</p>
           <p class="detail-date" id="detailDate" v-once><span data-message="explore.initialPublished">{{ t('explore.initialPublished') }}</span></p>
+          <section class="detail-tags hidden" id="detailTagsSection" :aria-label="t('explore.tags')"><div class="prompt-label">{{ t('explore.tags') }}</div><div class="detail-tags-list" id="detailTags"></div></section>
           <div class="prompt-label">{{ t('generation.imagePrompt') }}</div>
           <p class="prompt-text prompt-text-collapsed" id="detailPrompt"></p><button class="prompt-toggle hidden" id="detailPromptToggle" type="button" aria-expanded="false" v-once><span data-message="generation.expandPrompt">{{ t('generation.expandPrompt') }}</span></button>
           <section class="work-spec" :aria-label="t('generation.parameters')">

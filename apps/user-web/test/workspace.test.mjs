@@ -20,6 +20,20 @@ test('the three page headers share tools in the same order and registration keep
   assert.match(app, /id="watermarkSwitch"/);
 });
 
+test('inspiration categories stay before search in one responsive horizontal control row', () => {
+  const app = read('App.vue'), desktop = read('style.css'), mobile = read('mobile-workspace.css');
+  const rowStart = app.indexOf('<div class="inspiration-toolbar-controls">');
+  const rowEnd = app.indexOf('</div>', app.indexOf('id="inspirationSearch"', rowStart));
+  const categories = app.indexOf('id="inspirationCategories"', rowStart);
+  const search = app.indexOf('id="inspirationSearch"', rowStart);
+  assert.ok(rowStart >= 0 && rowEnd > search && categories > rowStart && categories < search);
+  assert.match(app.slice(rowStart, rowEnd), /data-category="recommended"[\s\S]*data-category="design"[\s\S]*data-category="portrait"[\s\S]*data-category="anime"[\s\S]*data-category="photography"[\s\S]*data-category="illustration"/);
+  assert.match(desktop, /\.inspiration-toolbar-controls\s*\{[^}]*display:\s*flex/);
+  assert.match(desktop, /\.inspiration-toolbar-controls \.inspiration-categories\s*\{[^}]*overflow-x:\s*auto/);
+  assert.match(mobile, /\.phone-workspace \.toolbar \.inspiration-toolbar-controls\s*\{[^}]*display:\s*flex/);
+  assert.match(mobile, /\.phone-workspace \.toolbar \.inspiration-toolbar-controls \.search-wrap\s*\{[^}]*min-width:\s*0/);
+});
+
 test('the bundled GeoNames data has unique IDs, valid coordinates and no placeholder names', () => {
   assert.match(data.source, /GeoNames.*CC BY/);
   assert.ok(data.cities.length > 30000);
