@@ -300,6 +300,16 @@
     .prompt-length-hint { margin-left: auto; color: var(--account-subtle); font-variant-numeric: tabular-nums; visibility: hidden; }
     .prompt-length-hint.visible { visibility: visible; }
     .prompt-length-hint.over-limit { color: var(--danger, #c0392b); font-weight: 500; }
+    .generation-tag-picker { position: relative; margin-top: 4px; }
+    .generation-tag-chips { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .generation-tag-chip { display: inline-flex; align-items: center; gap: 4px; min-height: 25px; padding: 2px 6px 2px 9px; border: 1px solid color-mix(in srgb, var(--primary) 28%, var(--border)); border-radius: 999px; background: var(--primary-soft); color: var(--primary); font-size: 11px; line-height: 1.3; }
+    .generation-tag-remove { width: 24px; height: 24px; border: 0; border-radius: 50%; background: transparent; color: inherit; cursor: pointer; font-size: 17px; line-height: 1; }
+    .generation-tag-remove:hover { background: color-mix(in srgb, var(--primary) 12%, transparent); }
+    .generation-tag-menu { position: absolute; z-index: 30; left: 0; top: calc(100% + 6px); display: flex; flex-direction: column; gap: 3px; width: min(320px, 100%); max-height: min(240px, 40vh); overflow: auto; padding: 7px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--text); box-shadow: 0 10px 32px rgba(20,30,35,.16); }
+    .generation-tag-option { min-height: 38px; padding: 8px 10px; border: 0; border-radius: 7px; background: transparent; color: inherit; text-align: left; cursor: pointer; }
+    .generation-tag-option:hover:not(:disabled), .generation-tag-option:focus-visible { background: var(--primary-soft); color: var(--primary); }
+    .generation-tag-option:disabled { opacity: .55; cursor: not-allowed; }
+    .generation-tag-menu-message { padding: 8px 10px; color: var(--muted); line-height: 1.5; }
     .composer-footer { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
     .field-btn { border-color: var(--border); background: var(--surface); padding: 0 10px; }
     .field-btn.active { border-color: var(--text); background: var(--surface-strong); }

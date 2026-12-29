@@ -2,7 +2,7 @@
 
 [核心数据关系](er-diagram.md) · [迁移执行说明](../../database/README.md) · [按表查看字段与外键](schema.md)
 
-本说明按活动迁移 V1 至 V50 整理。版本号允许有间隔。当前结构和数据约束由[活动 SQL](../../database/migrations)定义，归档目录只用于历史核对。
+本说明按活动迁移 V1 至 V51 整理。版本号允许有间隔。当前结构和数据约束由[活动 SQL](../../database/migrations)定义，归档目录只用于历史核对。
 
 | 领域 | 关键表 | 含义 |
 | --- | --- | --- |
@@ -11,12 +11,13 @@
 | 套餐与兑换 | `plans`、`plan_versions`、`subscriptions`、`redemption_batches`、`redemption_codes`、`redemption_records` | 已发布版本、批次、分配与核销。以版本快照复核权益 |
 | 点数 | `credit_accounts`、`credit_grants`、`credit_transactions`、`credit_allocations` | 可用与冻结汇总、FIFO 批次、业务动作和按批次分摊 |
 | 付款 | `payment_orders`、`payment_events`、`payment_refunds`、`paypal_payment_operations`、`refund_orders` | 直接支付使用最小货币单位，订单、通知、发放与退款分开记。保留原兑换退款流程 |
-| 生成 | `generation_sessions`、`generation_tasks`、`generation_reference_uploads`、`task_attempts`、`generation_reconciliations` | 归属、输入、参考图、价格、画面参数、预占、领取、上游尝试、核对期限与处置依据 |
+| 生成 | `generation_sessions`、`generation_tasks`、`generation_reference_uploads`、`generation_task_tags`、`task_attempts`、`generation_reconciliations` | 归属、原始输入、参考图、结构化标签、价格、画面参数、预占、领取、上游尝试、核对期限与处置依据 |
 | 结果 | `generation_assets`、`generation_review_policy`、`generation_privacy_audits` | 逐张审核、对象键与清理进度，私密切换留有审计 |
 | 公开内容 | `inspiration_items`、`inspiration_favorites`、`inspiration_likes`、`author_follows`、`announcements` | 已发布快照、互动和平台公告 |
-| 模型 | `model_providers`、`models`、`model_endpoints`、`provider_credentials` | 厂商、当前单启用模型、主备节点和加密凭据 |
-| 系统 | `image_pricing_config`、`video_pricing_config`、`system_mail_settings`、`system_email_templates`、`system_payment_settings` | 资费、邮件和支付配置。存在配置记录不等于对应功能已开放 |
-| 追溯 | `admin_operation_audits`、`model_configuration_audits`、`pricing_configuration_audits`、`credential_rotation_audits` | 管理动作、配置变更和密钥轮换记录 |
+| 模型 | `model_providers`、`models`、`model_endpoints`、`provider_credentials`、`ai_tag_model_config` | 图片生成模型路由与隔离的标签分析模型配置。两种用途的数据不共用节点表 |
+| 标签 | `inspiration_tags`、`inspiration_tag_aliases`、`generation_task_tags` | 系统标签字典、搜索别名及任务级结构化标签 |
+| 系统 | `image_pricing_config`、`video_pricing_config`、`system_mail_settings`、`system_email_templates`、`system_payment_settings`、`system_tag_analysis_settings` | 资费、邮件、支付及默认关闭的标签分析设置。存在配置记录不等于对应功能已开放 |
+| 追溯 | `admin_operation_audits`、`model_configuration_audits`、`ai_tag_model_configuration_audits`、`system_tag_analysis_setting_audits`、`pricing_configuration_audits`、`credential_rotation_audits` | 管理动作、配置变更和密钥轮换记录。不记录标签模型密钥明文 |
 | 消息 | `outbox_events`、`inbox_events` | 发布尝试、发布时间和消费者完成时间。通过逻辑消费者与事件 ID 唯一识别 |
 | 运行 | `operations_instance_metric_samples`、`operations_job_runs`、`generation_task_lifecycle_events`、`operations_alerts`、`operations_alert_deliveries` | 实例采样、作业、任务事件及告警投递 |
 

@@ -10,7 +10,7 @@ import org.springframework.web.method.annotation.MethodArgumentTypeMismatchExcep
 import org.springframework.web.server.ResponseStatusException;
 
 /** Never return binding, SQL or SMTP exception text: they can contain credentials. */
-@RestControllerAdvice(assignableTypes = {SystemSettingsAdminController.class, PricingSettingsAdminController.class})
+@RestControllerAdvice(assignableTypes = {SystemSettingsAdminController.class, PricingSettingsAdminController.class, TagAnalysisSettingsAdminController.class})
 public class SystemSettingsErrorHandler {
   @ExceptionHandler(ResponseStatusException.class)
   public ResponseEntity<ApiError> business(ResponseStatusException error, HttpServletRequest request) {

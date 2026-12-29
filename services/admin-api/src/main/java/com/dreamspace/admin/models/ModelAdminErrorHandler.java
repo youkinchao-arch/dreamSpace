@@ -15,7 +15,7 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.server.ResponseStatusException;
 
-@RestControllerAdvice(assignableTypes = {ModelAdminController.class, GenerationReviewController.class,
+@RestControllerAdvice(assignableTypes = {ModelAdminController.class, AiTagModelAdminController.class, GenerationReviewController.class,
     UserAdminController.class, DashboardAdminController.class, RefundAdminController.class,
     OperationsAdminController.class})
 public class ModelAdminErrorHandler {

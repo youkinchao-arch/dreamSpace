@@ -4,6 +4,9 @@ export interface MailSettings { host:string; port:number; username:string; passw
 export interface MailSettingsInput { host:string; port:number; username:string; password:string; fromEmail:string; fromName:string; tlsMode:'none'|'starttls'|'ssl' }
 export interface MailTemplateInput { subject:string; htmlBody:string }
 export interface MailTemplate extends MailTemplateInput { event:'verification_code'; language:'zh-CN'|'en'; updatedBy:string; updatedAt:string }
+export interface AiTagModelSettings { providerCode:string;providerName:string;providerModelId:string;protocol:'openai_chat'|'custom';baseUrl:string;keyConfigured:boolean;configured:boolean;timeoutMs:number;maxRetries:number;version:number;updatedBy:string;updatedAt:string }
+export interface AiTagModelSettingsInput { providerCode:string;providerName:string;providerModelId:string;protocol:'openai_chat'|'custom';baseUrl:string;apiKey:string;timeoutMs:number;maxRetries:number;expectedVersion:number }
+export interface TagAnalysisSettings { enabled:boolean;available:boolean;modelConfigured:boolean;reason:string;version:number;updatedBy:string;updatedAt:string }
 export interface MailTestResult { success:boolean; message:string }
 export type PaymentGateway = 'epay'|'stripe'|'creem'|'waffo_pancake'|'waffo'|'airwallex'|'paypal'|'wechat'|'alipay';
 export interface PaymentSettings { version:number; enabled:boolean; provider:PaymentGateway; testMode:boolean; merchantRegion:string; currency:'CNY'; stripeSecretConfigured:boolean; stripeWebhookSecretConfigured:boolean; airwallexClientIdConfigured:boolean; airwallexClientSecretConfigured:boolean; airwallexWebhookSecretConfigured:boolean; successUrl:string; cancelUrl:string; updatedBy:string; updatedAt:string; wechatEnabled:boolean; alipayEnabled:boolean; unionpayEnabled:boolean; visaEnabled:boolean; mastercardEnabled:boolean; gatewayConfigs:Record<string,Record<string,unknown>>; paymentMethods:Array<{name:string;type:string;icon?:string;provider?:string;minAmountMinor?:number;payMethodName?:string}> }
@@ -191,6 +194,10 @@ export function createAdminApi(options: {
       if (!Array.isArray(result)) throw new AdminApiError(0, '模型列表响应格式异常，请稍后重试。');
       return result;
     },
+    aiTagModelSettings: () => request<AiTagModelSettings>('/models/ai-tag-analysis'),
+    saveAiTagModelSettings: (body:AiTagModelSettingsInput) => request<AiTagModelSettings>('/models/ai-tag-analysis','PUT',body),
+    tagAnalysisSettings: () => request<TagAnalysisSettings>('/system-settings/tag-analysis'),
+    saveTagAnalysisSettings: (body:{enabled:boolean;expectedVersion:number}) => request<TagAnalysisSettings>('/system-settings/tag-analysis','PUT',body),
     saveModel: (code: string, body: ModelConfigurationRequest) =>
       request<ModelSavedResponse>(`/models/configurations/${encodeURIComponent(code)}`, 'PUT', body),
     modelConfigurationAudits: () => request<AdminModelConfigurationAuditRow[]>('/models/configuration-audits?limit=50'),

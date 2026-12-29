@@ -15,6 +15,7 @@ import { legacyGroups, tasksByConversation } from './conversation-history.js';
 import * as submissionCard from './submission-card.js';
 import { pastedImages } from './reference-image.js';
 import { createReferenceUpload, referenceUploadHint } from './reference-upload.js';
+import { addGenerationTag, generationTagIds, tagQueryAt } from './generation-tags.js';
 
 const MAX_PROMPT_LENGTH = 8000;
 
@@ -933,6 +934,7 @@ const demoArtworks = [
       bindText(privacyHint, () => t("generation.inheritedPrivacy"));
       updatePromptLengthHint();
       refreshReferences();
+      if (typeof renderGenerationTags === 'function') renderGenerationTags();
       updateQuota();
     }
 
@@ -949,6 +951,75 @@ const demoArtworks = [
     let referenceImportRequest = null;
     let draftContextVersion = 0;
     let submitting = false;
+    const tagMenu = document.getElementById('generationTagMenu');
+    const tagChips = document.getElementById('generationTagChips');
+    let tagQuerySequence = 0;
+    let tagQueryTimer = null;
+    function renderGenerationTags() {
+      tagChips.replaceChildren();
+      const tags = Array.isArray(state.draft.tags) ? state.draft.tags : [];
+      for (const tag of tags) {
+        const chip = document.createElement('span'); chip.className = 'generation-tag-chip'; chip.setAttribute('role', 'listitem');
+        const label = document.createElement('span'); label.textContent = `#${tag.name || '标签'}`;
+        const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'generation-tag-remove';
+        remove.dataset.removeTag = tag.id; remove.setAttribute('aria-label', `移除标签 ${tag.name || '标签'}`);
+        remove.textContent = '×'; remove.disabled = submitting; chip.append(label, remove); tagChips.append(chip);
+      }
+      tagChips.classList.toggle('hidden', !tags.length);
+    }
+    function closeTagMenu() {
+      tagQuerySequence++;
+      if (tagQueryTimer) clearTimeout(tagQueryTimer);
+      tagQueryTimer = null; tagMenu.classList.add('hidden'); tagMenu.replaceChildren();
+    }
+    function renderTagMenu(items, failed = false) {
+      tagMenu.replaceChildren();
+      if (failed) {
+        const message = document.createElement('span'); message.className = 'generation-tag-menu-message';
+        message.setAttribute('role', 'status'); message.textContent = '标签读取失败。';
+        const retry = document.createElement('button'); retry.type = 'button'; retry.className = 'generation-tag-option'; retry.textContent = '重试';
+        retry.addEventListener('click', () => { const field=document.getElementById('generatePrompt'); void searchGenerationTags(field,field.selectionStart); }, {once:true});
+        tagMenu.append(message,retry);
+      } else if (!items.length) {
+        const empty=document.createElement('span');empty.className='generation-tag-menu-message';empty.setAttribute('role','status');empty.textContent='没有匹配的系统标签';tagMenu.append(empty);
+      } else {
+        const selected=new Set(generationTagIds(state.draft.tags));
+        for(const item of items){
+          const option=document.createElement('button');option.type='button';option.className='generation-tag-option';option.setAttribute('role','option');
+          option.setAttribute('aria-selected',selected.has(item.id)?'true':'false');option.textContent=`#${item.name}`;option.disabled=selected.has(item.id)||selected.size>=5;
+          option.addEventListener('click',()=>selectGenerationTag(item));
+          option.addEventListener('keydown',event=>{
+            if(event.key==='Escape'){event.preventDefault();closeTagMenu();document.getElementById('generatePrompt').focus();}
+            else if(event.key==='ArrowDown'||event.key==='ArrowUp'){event.preventDefault();const options=[...tagMenu.querySelectorAll('.generation-tag-option:not(:disabled)')];const at=options.indexOf(option);options[(at+(event.key==='ArrowDown'?1:options.length-1))%options.length]?.focus();}
+          });tagMenu.append(option);
+        }
+      }
+      tagMenu.classList.remove('hidden');
+    }
+    async function searchGenerationTags(promptField, caret) {
+      const query=tagQueryAt(promptField.value,caret);
+      if(query===null||!state.authToken){closeTagMenu();return;}
+      const sequence=++tagQuerySequence;
+      try{
+        const response=await fetch(`/api/user/generation/tags?q=${encodeURIComponent(query)}&limit=20`,{headers:{Authorization:`Bearer ${state.authToken}`}});
+        if(!response.ok)throw new Error('tag-query-failed');
+        const result=await response.json();
+        if(sequence!==tagQuerySequence||query!==tagQueryAt(promptField.value,promptField.selectionStart))return;
+        renderTagMenu(Array.isArray(result)?result.filter(row=>row&&typeof row.id==='string'&&typeof row.name==='string'):[]);
+      }catch{if(sequence===tagQuerySequence)renderTagMenu([],true);}
+    }
+    function scheduleTagSearch() {
+      const prompt=document.getElementById('generatePrompt');
+      if(tagQueryAt(prompt.value,prompt.selectionStart)===null){closeTagMenu();return;}
+      if(tagQueryTimer)clearTimeout(tagQueryTimer);
+      tagQueryTimer=setTimeout(()=>{tagQueryTimer=null;void searchGenerationTags(prompt,prompt.selectionStart);},120);
+    }
+    function selectGenerationTag(tag) {
+      const added=addGenerationTag(state.draft.tags,tag);
+      if(!added.added){if(added.reason==='limit')showToast(()=> '每个生成任务最多选择 5 个标签。');return;}
+      state.draft.tags=added.tags;renderGenerationTags();closeTagMenu();updateSubmitState();
+      document.getElementById('generatePrompt').focus({preventScroll:true});
+    }
     const workspace = mountMobileWorkspace(lifecycle.signal);
     observeComposerSpace(document.getElementById('timeline'), document.getElementById('generateComposer'), lifecycle.signal);
     const picker = mountGenerationPicker(document.getElementById('parameterBar'), (key, value) => {
@@ -1977,7 +2048,10 @@ const demoArtworks = [
             sourceTaskId: draft.sourceTaskId || null,
             quality: draft.quality || 'auto', outputFormat: draft.outputFormat || 'png',
             outputCompression: draft.outputFormat === 'png' ? null : draft.outputCompression,
-            background: draft.background || 'opaque'
+            background: draft.background || 'opaque',
+            ...(Array.isArray(draft.tags) && draft.tags.length ? {
+              tagIds: [...new Set(draft.tags.map(tag => tag?.id).filter(id => typeof id === 'string' && id))].sort()
+            } : {})
           })
         });
         const result = await response.json();
@@ -2103,8 +2177,20 @@ const demoArtworks = [
     const promptField = document.getElementById('generatePrompt');
     promptField.addEventListener('input', () => {
       state.draft.prompt = promptField.value;
+      scheduleTagSearch();
       updateSubmitState();
       updatePromptLengthHint();
+    });
+    promptField.addEventListener('click', scheduleTagSearch);
+    promptField.addEventListener('keyup', event => {
+      if (['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) scheduleTagSearch();
+    });
+    promptField.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && !tagMenu.classList.contains('hidden')) { event.preventDefault(); closeTagMenu(); return; }
+      if (event.key === 'ArrowDown' && !tagMenu.classList.contains('hidden')) {
+        const first = tagMenu.querySelector('.generation-tag-option:not(:disabled)');
+        if (first) { event.preventDefault(); first.focus(); }
+      }
     });
     promptField.addEventListener('paste', event => {
       const images = pastedImages(event.clipboardData);
@@ -2115,6 +2201,12 @@ const demoArtworks = [
     });
     document.getElementById('generateComposer').addEventListener('click', event => {
       if (event.target.closest('[data-remove-reference]')) removeReferenceImage();
+      const removeTag = event.target.closest('[data-remove-tag]');
+      if (removeTag && !submitting) {
+        state.draft.tags = (state.draft.tags || []).filter(tag => tag.id !== removeTag.dataset.removeTag);
+        renderGenerationTags();
+        updateSubmitState();
+      }
     });
     document.getElementById('generateSubmit').addEventListener('click', () =>
       state.page === 'detail' ? submitDetailGeneration() : submitGeneration());
