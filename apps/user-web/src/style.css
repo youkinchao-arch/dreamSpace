@@ -181,10 +181,38 @@
     .action-btn.danger { color: var(--danger); }
     .icon-btn { width: 36px; padding: 0; }
     .icon-btn.round { border-radius: 50%; }
-    .inspiration-toolbar-controls { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1 1 auto; overflow: hidden; }
-    .inspiration-toolbar-controls .inspiration-categories { flex: 0 1 auto; min-width: 0; padding: 0; overflow-x: auto; }
-    .search-wrap { position: relative; margin-left: 0; width: min(380px, 32vw); flex: 0 1 380px; min-width: 220px; }
-    .search-wrap > svg { position: absolute; left: 13px; top: 10px; color: var(--muted); }
+    /* Only the categories scroll. Search needs to paint its panel below the sticky row. */
+    .inspiration-toolbar-controls {
+      display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1 1 0;
+      container: discovery / inline-size;
+    }
+    .inspiration-toolbar-controls .inspiration-categories {
+      display: flex; flex: 0 1 auto; gap: 6px; min-width: 0; overflow-x: auto; scrollbar-width: none;
+      overscroll-behavior-x: contain; scroll-snap-type: x proximity;
+    }
+    .inspiration-categories::-webkit-scrollbar { display: none; }
+    .inspiration-category {
+      flex: none; min-width: 44px; height: 34px; padding: 0 13px; border: 1px solid transparent;
+      border-radius: 999px; background: transparent; color: var(--muted); cursor: pointer;
+      font-size: 13px; white-space: nowrap; scroll-snap-align: start;
+    }
+    .inspiration-category:focus-visible { outline-offset: -2px; }
+    .inspiration-category:hover { color: var(--text); background: var(--surface-strong); }
+    .inspiration-category.active { color: var(--text); background: var(--surface-strong); border-color: var(--border); font-weight: 600; }
+    .search-wrap { position: relative; flex: 1 0 216px; max-width: 380px; min-width: 0; }
+    @container discovery (max-width: 760px) {
+      .toolbar .inspiration-categories:lang(en) { gap: 2px; }
+      .inspiration-category:lang(en) { padding-inline: 7px; }
+      .search-wrap:lang(en) { flex-basis: 172px; }
+    }
+    @container discovery (max-width: 606px) {
+      .toolbar .inspiration-category:lang(en) { flex-basis: 98px; padding-inline: 3px; }
+      .toolbar .inspiration-categories:lang(en) { flex: 0 0 298px; scroll-snap-type: x mandatory; }
+    }
+    @container discovery (max-width: 490px) {
+      .toolbar .inspiration-categories:lang(en) { flex-basis: 198px; }
+    }
+    .search-wrap > svg { position: absolute; left: 13px; top: 10px; color: var(--muted); pointer-events: none; }
     .search-input {
       width: 100%;
       height: 40px;
@@ -193,9 +221,13 @@
       background: var(--surface);
       padding: 0 40px;
       color: var(--text);
+      text-overflow: ellipsis;
     }
+    .search-input:placeholder-shown { padding-right: 12px; }
+    .search-input::placeholder { text-overflow: ellipsis; }
+    .search-input:focus { text-overflow: clip; }
     .search-clear { position: absolute; right: 5px; top: 2px; }
-    .search-history-panel { position: absolute; z-index: 80; top: calc(100% + 8px); left: 0; width: max(100%, 360px); max-width: calc(100vw - 24px); min-height: 132px; padding: 16px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); box-shadow: 0 16px 44px rgba(20,24,28,.14); }
+    .search-history-panel { position: absolute; z-index: 80; top: calc(100% + 8px); left: 0; width: max(100%, 360px); max-width: calc(100vw - 24px); max-height: calc(100dvh - 84px); overflow-y: auto; overscroll-behavior: contain; padding: 16px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); box-shadow: 0 16px 44px rgba(20,24,28,.14); }
     .search-history-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
     .search-history-header strong { font-size: 13px; font-weight: 600; }
     .search-history-clear { height: 32px; padding: 0 9px; color: var(--muted); font-size: 12px; }
@@ -207,13 +239,8 @@
     .search-tag-suggestions { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); }
     .search-suggestion-label { color: var(--muted); font-size: 12px; margin-bottom: 8px; }
     .search-tag-list { display: flex; flex-wrap: wrap; gap: 8px; }
-    .search-tag-chip, .detail-tag-chip { height: 30px; border: 1px solid var(--border); border-radius: 999px; padding: 0 11px; background: var(--surface); color: var(--text); cursor: pointer; font-size: 12px; }
+    .search-tag-chip, .detail-tag-chip { height: 32px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border: 1px solid var(--border); border-radius: 999px; padding: 0 11px; background: var(--surface); color: var(--text); cursor: pointer; font-size: 12px; }
     .search-tag-chip:hover, .search-tag-chip:focus-visible, .detail-tag-chip:hover, .detail-tag-chip:focus-visible { background: var(--primary-soft); border-color: var(--primary); color: var(--primary); }
-    .inspiration-categories { display: flex; gap: 8px; padding: 10px 16px 14px; overflow-x: auto; scrollbar-width: none; }
-    .inspiration-categories::-webkit-scrollbar { display: none; }
-    .inspiration-category { flex: 0 0 auto; height: 34px; border: 1px solid transparent; border-radius: 999px; padding: 0 15px; background: transparent; color: var(--muted); cursor: pointer; font-size: 13px; }
-    .inspiration-category:hover { color: var(--text); background: var(--surface-strong); }
-    .inspiration-category.active { color: var(--text); background: var(--surface-strong); border-color: var(--border); font-weight: 600; }
     .masonry { columns: 6 260px; column-gap: 4px; padding: 0 16px 48px; }
     .art-card {
       width: 100%;
@@ -247,11 +274,14 @@
     .art-author { font-size: 12px; font-weight: 500; opacity: .95; }
     .art-size { display: block; margin-top: 3px; font-size: 11px; opacity: .8; }
     .same-chip { background: rgba(255,255,255,.94); color: #191b1e; padding: 7px 9px; border-radius: 6px; font-size: 12px; white-space: nowrap; }
-    .empty-state { min-height: 55vh; display: grid; place-items: center; text-align: center; color: var(--muted); }
+    .empty-state { min-height: 55vh; display: grid; padding: 16px; place-items: center; text-align: center; color: var(--muted); }
     .empty-state strong { color: var(--text); display: block; margin-bottom: 8px; }
-    .inspiration-feed-footer { min-height: 70px; display: grid; place-items: center; padding: 4px 16px 40px; color: var(--muted); }
+    .inspiration-feed-footer { min-height: 70px; display: grid; place-items: center; align-content: center; gap: 12px; padding: 4px 16px 40px; color: var(--muted); }
+    .masonry.hidden + .empty-state.hidden + .inspiration-feed-footer { min-height: 55vh; }
+    .inspiration-feed-footer button:disabled, .search-history-clear:disabled { opacity: .6; cursor: default; }
+    .inspiration-feed-footer button { color: var(--text); }
     .inspiration-feed-footer p { margin: 0; font-size: 12px; }
-    .detail-tags { margin: 20px 0; }
+    .detail-tags { min-width: 0; margin: 20px 0; }
     .detail-tags-list { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 
     .detail-layout { min-height: 100vh; display: grid; grid-template-columns: minmax(440px, 1fr) 460px; }
@@ -655,7 +685,9 @@
 
     @media (max-width: 1199px) {
       :root { --session-width: 240px; }
-      .search-wrap { width: min(280px, 26vw); flex-basis: min(280px, 26vw); }
+      .inspiration-toolbar-controls, .inspiration-toolbar-controls .inspiration-categories { gap: 4px; }
+      .inspiration-category { padding-inline: 9px; }
+      .search-wrap { flex-basis: 200px; margin-left: 6px; }
       .detail-layout { grid-template-columns: 1fr 390px; }
       .detail-stage { padding-inline: 48px; }
       .detail-image { max-width: 78%; }
@@ -679,10 +711,7 @@
       .nav-stack { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
       .nav-btn { min-height: 54px; }
       .toolbar { height: auto; min-height: 64px; padding: 10px 12px; flex-wrap: wrap; }
-      .inspiration-toolbar-controls { order: 0; width: 100%; flex: 1 1 100%; overflow-x: auto; }
-      .inspiration-toolbar-controls .inspiration-categories { overflow: visible; flex: 0 0 auto; }
-      .search-wrap { order: 0; width: min(300px, 76vw); flex: 0 0 min(300px, 76vw); min-width: 240px; }
-      .inspiration-categories { padding: 0; }
+      .inspiration-toolbar-controls { width: 100%; flex-basis: 100%; }
       .masonry { columns: 2; padding: 0 4px 20px; }
       .art-overlay { opacity: 1; padding: 30px 8px 8px; }
       .same-chip { display: none; }

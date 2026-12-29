@@ -59,7 +59,7 @@ onUnmounted(() => { dispose?.(); });
           </nav>
           <div class="search-wrap">
             <i data-lucide="search" aria-hidden="true"></i>
-            <input class="search-input" id="inspirationSearch" enterkeyhint="search" :aria-label="t('explore.searchLabel')" :placeholder="t('explore.searchPlaceholder')">
+            <input class="search-input" id="inspirationSearch" maxlength="120" autocomplete="off" enterkeyhint="search" aria-controls="searchHistoryPanel" :aria-label="t('explore.searchLabel')" :placeholder="t('explore.searchPlaceholder')">
             <span class="search-hint" aria-hidden="true"><span>{{ t('explore.searchPlaceholder') }}</span></span>
             <button class="icon-btn search-clear hidden" id="searchClear" type="button" :aria-label="t('explore.clearSearch')"><i data-lucide="x" aria-hidden="true"></i></button>
             <section class="search-history-panel hidden" id="searchHistoryPanel" :aria-label="t('explore.searchHistory')">
@@ -72,10 +72,12 @@ onUnmounted(() => { dispose?.(); });
         <WorkspaceToolbar />
       </header>
       <section class="masonry" id="masonry" :aria-label="t('explore.gallery')"></section>
-      <section class="empty-state hidden" id="emptyState">
+      <section class="empty-state hidden" id="emptyState" role="status">
         <div><strong id="emptyTitle" v-once><span data-message="explore.noResults">{{ t('explore.noResults') }}</span></strong><span id="emptyCopy" v-once><span data-message="explore.noResultsHelp">{{ t('explore.noResultsHelp') }}</span></span><br><br><button class="action-btn" id="resetSearch" type="button">{{ t('explore.backToRecommended') }}</button></div>
       </section>
       <section class="inspiration-feed-footer" id="inspirationFeedFooter" aria-live="polite">
+        <p class="hidden" id="inspirationLoading">{{ t('common.loading') }}</p>
+        <p class="hidden" id="inspirationError">{{ t('errors.inspirationUnavailable') }}</p>
         <button class="action-btn hidden" id="inspirationLoadMore" type="button">{{ t('common.loadMore') }}</button>
         <button class="action-btn hidden" id="inspirationRetry" type="button">{{ t('common.retry') }}</button>
         <p class="hidden" id="inspirationFeedEnd">{{ t('explore.inspirationEnd') }}</p>

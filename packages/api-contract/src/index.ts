@@ -165,11 +165,13 @@ export interface CityWeather {
 export interface PublicAuthor {
   id: string; nickname: string; biography: string; avatarUrl: string | null; publishedCount: number; followerCount: number; followingCount: number;
 }
-export interface PublicAuthorWork extends WorkImageInfo {
+export interface PublicInspirationTag { id: string; slug: string; name: string }
+export interface PublicWorkFields extends WorkImageInfo {
   id: string; title: string; publicPrompt: string;
   aspectRatio: string | null; resolution: string | null; imageCount: number | null;
   publishedAt: string; imageUrl: string;
 }
+export interface PublicAuthorWork extends PublicWorkFields { category: string; tags: PublicInspirationTag[] }
 export interface PublicAuthorWorksPage { items: PublicAuthorWork[]; nextCursor: string | null; total: number }
 /** Existing feed keeps snake_case; author_id is the original task owner, never the publisher. */
 export interface UserInspiration extends ImageSettingsRow, ImageFileInfo {
@@ -177,9 +179,11 @@ export interface UserInspiration extends ImageSettingsRow, ImageFileInfo {
   aspect_ratio: string | null; resolution: string | null; image_count: number | null; published_at: string | null;
   author_id: string; author_nickname: string; author_avatar_url: string | null; like_count: number; favorite_count: number;
 }
+export interface DiscoveryInspiration extends UserInspiration { category: string; tags: PublicInspirationTag[] }
+export interface InspirationPage { items: DiscoveryInspiration[]; nextCursor: string | null }
 export interface SocialStatus { inspirationId: string; likeCount: number; favoriteCount: number; liked: boolean; favorited: boolean }
 export interface FollowStatus { authorId: string; followerCount: number; followingCount: number; following: boolean }
-export interface SavedWork extends PublicAuthorWork { authorId: string; authorNickname: string; authorAvatarUrl: string | null; likeCount: number; favoriteCount: number; liked: boolean; favorited: boolean }
+export interface SavedWork extends PublicWorkFields { authorId: string; authorNickname: string; authorAvatarUrl: string | null; likeCount: number; favoriteCount: number; liked: boolean; favorited: boolean }
 export interface SavedPage { items: SavedWork[]; nextCursor: string | null; total: number }
 export interface FollowedAuthor { id: string; nickname: string; biography: string; avatarUrl: string | null; followedAt: string }
 export interface FollowPage { items: FollowedAuthor[]; nextCursor: string | null }

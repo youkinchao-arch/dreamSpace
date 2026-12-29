@@ -116,8 +116,21 @@
   .generation-filter .filter-label { white-space: normal; text-wrap: balance; max-width: 90px; line-height: 1.25; }
   .generation-filters .field-btn { padding: 0 8px; gap: 4px; }
 }
+.toolbar .workspace-tools { flex: none; }
+.toolbar .thought-excerpt { max-width: clamp(80px, 100vw - 1140px, 350px); }
+@media (min-width: 768px) and (max-width: 1199px) {
+  .toolbar { padding-inline: 16px; }
+  .toolbar .thought-excerpt, .toolbar .weather-city.chosen { display: none; }
+}
+@media (min-width: 768px) and (max-width: 1119px) {
+  .toolbar :is(.language-trigger svg, .theme-trigger svg:last-child, .workspace-divider, .weather-city) { display: none; }
+  .toolbar .workspace-trigger { padding-inline: 6px; gap: 4px; }
+  .toolbar .workspace-tools { gap: 2px; }
+  .toolbar .inspiration-category { padding-inline: 7px; }
+  .toolbar .inspiration-categories { gap: 2px; }
+  .toolbar .search-wrap { flex-basis: 146px; }
+}
 @media (max-width: 960px) {
-  .toolbar .thought-excerpt { max-width: 16vw; }
   .generation-top .thought-excerpt { display: none; }
 }
 @media (max-width: 899px) {

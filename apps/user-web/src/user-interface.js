@@ -3,7 +3,8 @@ import { dateHtml, errorText, t, h, bindText, bindAttr, getLocale, onLocaleChang
 import { createPaymentUi, paymentReturnOrder, paypalReturnContext } from './payment-ui.js';
 import { mountRechargeRedeem } from './recharge-redeem.js';
 import { mountPersonalHome } from './personal-home.js';
-import { mountPublicAuthor, publicInspiration, authorRouteId, isOwnAuthor, escapePublicText, pixelDimensions } from './public-author.js';
+import { mountPublicAuthor, authorRouteId, isOwnAuthor, escapePublicText, pixelDimensions } from './public-author.js';
+import { createInspirationDiscovery } from './inspiration-discovery.js';
 import { mountCreditHistory } from './credit-history.js';
 import { accountSection, accountRoute, mountAccountCenter, mountAccountPicker } from './account-center.js';
 import { mountDateRangePicker } from '../../../packages/ui/date-range-picker.js';
@@ -283,12 +284,12 @@ const demoArtworks = [
       }
     ];
 
-    let artworks = [];
+    const filters = { category: 'recommended', query: '', tag: null };
     const authStorageKey = 'dream-space-user-token';
     let sessionsStorageKey = '';
     const initialAuthToken = (() => { try { return localStorage.getItem(authStorageKey) || ''; } catch (error) { return ''; } })();
     const initialToday = (() => { const date = new Date(); return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`; })();
-    const state = { page: 'inspiration', previousPage: 'inspiration', query: '', inspirationCategory: 'recommended', selected: 0, loggedIn: false, authToken: initialAuthToken, userId: null, pendingIntent: null, currentSessionId: null, creditsRemaining: null, creditsTotal: null, frozenPoints: null, authMode: 'login', generationFilters: { query: '', time: 'all', timeFrom: '', timeTo: '', mode: 'all', operation: 'all' }, draft: newGenerationDraft() };
+    const state = { page: 'inspiration', previousPage: 'inspiration', selected: 0, loggedIn: false, authToken: initialAuthToken, userId: null, pendingIntent: null, currentSessionId: null, creditsRemaining: null, creditsTotal: null, frozenPoints: null, authMode: 'login', generationFilters: { query: '', time: 'all', timeFrom: '', timeTo: '', mode: 'all', operation: 'all' }, draft: newGenerationDraft() };
     const pages = { inspiration: document.getElementById('inspirationPage'), detail: document.getElementById('detailPage'), generate: document.getElementById('generatePage'), profile: document.getElementById('profilePage'), session: document.getElementById('sessionPage'), author: document.getElementById('authorPage'), login: document.getElementById('loginPage') };
     const protectedRoutes = new Set(['generate', 'profile', 'recharge', 'redeem', 'billing', 'orders']);
     let personalHome, publicAuthor, currentAuthorId = null, sessionIdentityReady = Promise.resolve();
@@ -301,7 +302,9 @@ const demoArtworks = [
     const taskRequests = new Map();
     const assetUrls = new Map();
     const assetTypes = new Map();
-    let inspirationFeed = [], inspirationCursor = null, inspirationLoading = false, inspirationEpoch = 0, inspirationLoadMore = false, inspirationLoadError = false;
+    const discovery = createInspirationDiscovery({
+      signal: lifecycle.signal, onFeed: renderInspirationFeedState, onSuggestions: renderSearchTagSuggestions
+    });
 
     async function socialRequest(url, options = {}) {
       if (!state.loggedIn || !state.authToken) {
@@ -343,65 +346,40 @@ const demoArtworks = [
       button.setAttribute('aria-pressed', String(Boolean(following))); bindText(button.querySelector('span'), () => following ? t("social.following") : t("social.follow")); button.querySelector('svg')?.setAttribute('data-lucide', following ? 'user-minus' : 'user-plus'); if (window.lucide) lucide.createIcons();
     }
 
-    function inspirationFeedUrl(cursor = null) {
-      const params = new URLSearchParams({ category: state.inspirationCategory, limit: '24' });
-      const query = state.query.trim();
-      if (query) params.set('q', query);
-      if (cursor) params.set('cursor', cursor);
-      return `/api/user/inspirations/feed?${params}`;
+    async function restoreInspiration(work) {
+      const browsing = () => state.page === 'inspiration' && !lifecycle.signal.aborted;
+      const index = await discovery.restore(filters, work.id, browsing);
+      if (index < 0 || !browsing()) return;
+      const card = document.getElementById('masonry').children[index];
+      if (!card || discovery.feed.items[index]?.id !== work.id) return;
+      card.focus({ preventScroll: true });
+      card.scrollIntoView({ block: 'center', inline: 'nearest' });
     }
 
-    function renderInspirationFeedState() {
+    function renderInspirationFeedState({ items, cursor, loading, failed }) {
+      const grid = document.getElementById('masonry');
+      grid.setAttribute('aria-busy', String(loading));
+      if (!items.length) grid.replaceChildren();
+      else if (items.length > grid.childElementCount) renderMasonry(grid.childElementCount);
+      grid.classList.toggle('hidden', !items.length);
+      const empty = !items.length && !loading && !failed;
+      document.getElementById('emptyState').classList.toggle('hidden', !empty);
+      if (empty) {
+        const searching = Boolean(filters.query.trim() || filters.tag);
+        const firstVisit = !searching && filters.category === 'recommended';
+        bindText(document.getElementById('emptyTitle'), () => t(searching ? 'explore.noResults' : 'explore.emptyFeed'));
+        bindText(document.getElementById('emptyCopy'), () => firstVisit ? '' : t(searching ? 'explore.noResultsHelp' : 'explore.categoryEmpty'));
+        document.getElementById('resetSearch').classList.toggle('hidden', firstVisit);
+      }
       const loadMore = document.getElementById('inspirationLoadMore');
-      const retry = document.getElementById('inspirationRetry');
-      const end = document.getElementById('inspirationFeedEnd');
-      loadMore.classList.toggle('hidden', !inspirationCursor || inspirationLoadError);
-      loadMore.disabled = inspirationLoading;
-      bindText(loadMore, () => inspirationLoading && inspirationLoadMore ? t('common.loadingMore') : t('common.loadMore'));
-      retry.classList.toggle('hidden', !inspirationLoadError);
-      end.classList.toggle('hidden', inspirationLoading || inspirationLoadError || !inspirationFeed.length || Boolean(inspirationCursor));
+      loadMore.classList.toggle('hidden', !cursor || failed);
+      loadMore.disabled = loading;
+      bindText(loadMore, () => t(loading && cursor ? 'common.loadingMore' : 'common.loadMore'));
+      document.getElementById('inspirationLoading').classList.toggle('hidden', !loading || Boolean(cursor));
+      document.getElementById('inspirationError').classList.toggle('hidden', !failed);
+      document.getElementById('inspirationRetry').classList.toggle('hidden', !failed);
+      document.getElementById('inspirationFeedEnd').classList.toggle('hidden', loading || failed || !items.length || Boolean(cursor));
     }
-
-    async function loadInspirationFeed({ more = false, retry = false } = {}) {
-      if (inspirationLoading && more && !retry) return;
-      if (!more) {
-        inspirationEpoch += 1;
-        inspirationCursor = null;
-        inspirationFeed = [];
-        artworks = [];
-        inspirationLoadError = false;
-        renderMasonry();
-      }
-      const epoch = inspirationEpoch;
-      inspirationLoading = true;
-      inspirationLoadMore = more;
-      renderInspirationFeedState();
-      try {
-        const response = await fetch(inspirationFeedUrl(more ? inspirationCursor : null), { cache: 'no-store' });
-        if (!response.ok) throw new UiError('errors.inspirationLoad');
-        const page = await response.json();
-        if (epoch !== inspirationEpoch || !page || !Array.isArray(page.items)) return;
-        const existing = new Set(inspirationFeed.map(item => item.id));
-        const added = page.items.map(item => publicInspiration(item)).filter(item => !existing.has(item.id));
-        inspirationFeed.push(...added);
-        artworks = [...inspirationFeed];
-        inspirationCursor = page.nextCursor || null;
-        inspirationLoadError = false;
-        renderMasonry();
-      } catch (error) {
-        if (epoch !== inspirationEpoch) return;
-        inspirationLoadError = true;
-        if (!more) { inspirationFeed = []; artworks = []; renderMasonry(); }
-        if (!retry) showToast(() => t('errors.inspirationUnavailable'));
-      } finally {
-        if (epoch === inspirationEpoch) {
-          inspirationLoading = false;
-          inspirationLoadMore = false;
-          renderInspirationFeedState();
-        }
-      }
-    }
-
     function showToast(message) {
       bindText(toast, () => typeof message === 'function' ? message() : message);
       toast.classList.add('show');
@@ -506,7 +484,10 @@ const demoArtworks = [
         return [];
       }
     })();
-    let searchTagEpoch = 0, searchTagTimer = null;
+    const searchInput = document.getElementById('inspirationSearch');
+    const searchPanel = document.getElementById('searchHistoryPanel');
+    const searchWrap = document.querySelector('.search-wrap');
+    let composingSearch = false;
 
     function saveSearchHistory() {
       try { localStorage.setItem(searchHistoryStorageKey, JSON.stringify(searchHistory)); } catch (error) { /* File previews may disable storage. */ }
@@ -529,62 +510,71 @@ const demoArtworks = [
         chip.type = 'button';
         chip.textContent = value;
         chip.title = value;
-        chip.addEventListener('click', () => {
-          commitInspirationSearch(value);
-          if (workspace.compact) document.getElementById('inspirationSearch').blur();
-        });
+        chip.addEventListener('click', () => commitInspirationSearch(value));
         list.appendChild(chip);
       });
     }
 
-    async function loadSearchTagSuggestions(value = '') {
+    function renderSearchTagSuggestions(tags) {
       const host = document.getElementById('searchTagSuggestions'), list = document.getElementById('searchTagList');
-      const query = value.trim();
-      if (!query) { host.classList.add('hidden'); list.replaceChildren(); return; }
-      const epoch = ++searchTagEpoch;
-      try {
-        const response = await fetch(`/api/user/inspirations/tags?q=${encodeURIComponent(query)}&limit=8`, { cache: 'no-store' });
-        if (epoch !== searchTagEpoch || !response.ok) return;
-        const tags = await response.json();
-        if (!Array.isArray(tags) || !tags.length) { host.classList.add('hidden'); list.replaceChildren(); return; }
-        list.replaceChildren();
-        for (const tag of tags) {
-          const button = document.createElement('button');
-          button.type = 'button'; button.className = 'search-tag-chip'; button.textContent = `#${tag.name || tag.slug}`;
-          button.dataset.tagSlug = tag.slug || '';
-          button.addEventListener('click', () => {
-            const value = tag.name || tag.slug || '';
-            commitInspirationSearch(value);
-            document.getElementById('searchHistoryPanel').classList.add('hidden');
-          });
-          list.append(button);
-        }
-        host.classList.remove('hidden');
-      } catch { if (epoch === searchTagEpoch) host.classList.add('hidden'); }
+      host.classList.toggle('hidden', !tags.length);
+      list.replaceChildren();
+      for (const tag of tags) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'search-tag-chip';
+        button.title = button.textContent = '#' + (tag.name || tag.slug);
+        button.addEventListener('click', () => selectInspirationTag(tag));
+        list.append(button);
+      }
+    }
+
+    function closeSearchPanel() {
+      searchPanel.classList.add('hidden');
+      discovery.cancelSuggestions();
+    }
+
+    function updateInspirationSearch(query, tag = null) {
+      filters.tag = tag;
+      filters.query = tag ? '' : query;
+      searchInput.value = tag ? '#' + (tag.name || tag.slug) : query;
+      document.getElementById('searchClear').classList.toggle('hidden', !searchInput.value);
     }
 
     function commitInspirationSearch(value) {
-      const query = value.trim();
-      if (!query) return;
-      state.query = query;
-      document.getElementById('inspirationSearch').value = query;
-      document.getElementById('searchClear').classList.remove('hidden');
-      searchHistory = [query, ...searchHistory.filter(item => item !== query)].slice(0, 8);
-      saveSearchHistory();
+      const query = value.trim().slice(0, searchInput.maxLength);
+      updateInspirationSearch(query);
+      if (query) {
+        searchHistory = [query, ...searchHistory.filter(item => item !== query)].slice(0, 8);
+        saveSearchHistory();
+      }
+      closeSearchPanel();
+      if (workspace.compact) searchInput.blur();
       renderSearchHistory();
-      document.getElementById('searchHistoryPanel').classList.add('hidden');
-      void loadInspirationFeed();
+      void discovery.load(filters);
     }
 
-    function setInspirationCategory(category) {
-      if (!category || category === state.inspirationCategory) return;
-      state.inspirationCategory = category;
+    function syncInspirationCategory(category) {
+      filters.category = category;
       document.querySelectorAll('.inspiration-category').forEach(button => {
         const active = button.dataset.category === category;
         button.classList.toggle('active', active);
         button.setAttribute('aria-pressed', String(active));
+        if (active) button.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       });
-      void loadInspirationFeed();
+    }
+
+    function selectInspirationTag(tag, fromDetail = false) {
+      updateInspirationSearch('', tag);
+      closeSearchPanel();
+      if (fromDetail) {
+        filters.category = 'recommended';
+        route('inspiration', { skipAuth: true, newSearch: true });
+        syncInspirationCategory(filters.category);
+      } else {
+        if (workspace.compact) searchInput.blur();
+        void discovery.load(filters);
+      }
     }
 
     function route(page, options = {}) {
@@ -656,7 +646,9 @@ const demoArtworks = [
         if (currentAuthorId) void publicAuthor?.enter(currentAuthorId, { focusWorkId: options.focusWorkId });
       }
       if (page === 'inspiration') {
-        void loadInspirationFeed();
+        const returning = previous === 'detail' && !detailReturnAuthor && !options.newSearch && detailArtworks[state.selected];
+        if (returning) void restoreInspiration(returning);
+        else void discovery.load(filters, { refresh: true });
       }
       if (page === 'generate' && state.loggedIn) {
         // On a phone, returning from the account or gallery must not move a
@@ -698,20 +690,25 @@ const demoArtworks = [
       route('author', { ...options, authorId });
     }
 
-    function renderMasonry() {
+    function renderMasonry(start = 0) {
       const grid = document.getElementById('masonry');
-      const visible = inspirationFeed;
-      grid.innerHTML = visible.map(item => {
-        const index = artworks.indexOf(item), safe = escapePublicText;
+      if (!start) grid.replaceChildren();
+      const { items } = discovery.feed;
+      const cards = items.slice(start).map((item, offset) => {
+        const index = start + offset, safe = escapePublicText;
         const author = safe(item.authorIsDefault ? t('profile.creator') : item.author);
         const size = safe(item.pixelSize || '—');
         return `<button class="art-card" type="button" data-art-index="${index}" aria-label="${t("explore.openArtwork")}：${author} · ${size}"><img src="${safe(item.image)}" alt="${author} · ${size}"><span class="art-overlay"><span class="art-meta"><span class="art-author">${author}</span><span class="art-size">${size}</span></span><span class="same-chip">${h("explore.recreate")}</span></span></button>`;
       }).join('');
-      grid.querySelectorAll('img').forEach(image => {
+      grid.insertAdjacentHTML('beforeend', cards);
+      for (let index = start; index < items.length; index++) {
+        const card = grid.children[index], image = card.querySelector('img'), artwork = items[index];
+        if (artwork.pixelWidth > 0 && artwork.pixelHeight > 0) {
+          image.width = artwork.pixelWidth;
+          image.height = artwork.pixelHeight;
+        }
+        card.addEventListener('click', () => openDetail(index, discovery.feed.items, null));
         const updateSize = () => {
-          const card = image.closest('.art-card');
-          const artwork = artworks[Number(card?.dataset.artIndex)];
-          if (!card || !artwork) return;
           artwork.pixelSize = pixelDimensions(image.naturalWidth, image.naturalHeight);
           const author = artwork.authorIsDefault ? t('profile.creator') : artwork.author;
           const label = `${author} · ${artwork.pixelSize}`;
@@ -722,13 +719,7 @@ const demoArtworks = [
         };
         if (image.complete) updateSize(); else image.addEventListener('load', updateSize, { once: true });
         image.addEventListener('error', updateSize, { once: true });
-      });
-      document.getElementById('emptyState').classList.toggle('hidden', visible.length > 0);
-      grid.classList.toggle('hidden', visible.length === 0);
-      bindText(document.getElementById('emptyTitle'), () => t("explore.noResults"));
-      bindText(document.getElementById('emptyCopy'), () => t("explore.noResultsHelp"));
-      grid.querySelectorAll('[data-art-index]').forEach(card => card.addEventListener('click', () => openDetail(Number(card.dataset.artIndex), artworks, null)));
-      renderInspirationFeedState();
+      }
     }
 
     function closePublicDetail() {
@@ -773,14 +764,8 @@ const demoArtworks = [
       for (const tag of tags) {
         const chip = document.createElement('button');
         chip.type = 'button'; chip.className = 'detail-tag-chip'; chip.textContent = `#${tag.name || tag.slug}`;
-        chip.addEventListener('click', () => {
-          detailTagsSection.classList.add('hidden');
-          state.query = tag.name || tag.slug || '';
-          document.getElementById('inspirationSearch').value = state.query;
-          document.getElementById('searchClear').classList.remove('hidden');
-          route('inspiration', { skipAuth: true });
-          void loadInspirationFeed();
-        });
+        chip.title = chip.textContent;
+        chip.addEventListener('click', () => selectInspirationTag(tag, true));
         detailTags.append(chip);
       }
       document.getElementById('detailPrompt').textContent = item.prompt;
@@ -2193,51 +2178,77 @@ const demoArtworks = [
       if (button.dataset.route === 'login' && state.loggedIn) return showToast(() => t("auth.alreadySignedIn"));
       route(button.dataset.route, { source: button });
     }));
-    document.getElementById('inspirationSearch').addEventListener('input', event => {
-      state.query = event.target.value;
-      document.getElementById('searchClear').classList.toggle('hidden', !state.query);
-      loadSearchTagSuggestions(state.query);
-      clearTimeout(searchTagTimer);
-      searchTagTimer = setTimeout(() => void loadInspirationFeed(), 260);
-    });
-    document.getElementById('inspirationSearch').addEventListener('focus', () => {
+    function editInspirationSearch(event) {
+      filters.tag = null;
+      filters.query = searchInput.value;
+      document.getElementById('searchClear').classList.toggle('hidden', !filters.query);
+      searchPanel.classList.remove('hidden');
+      discovery.schedule(filters, composingSearch || event.isComposing);
+    }
+    function openSearchPanel() {
+      if (!searchPanel.classList.contains('hidden')) return;
       renderSearchHistory();
-      loadSearchTagSuggestions(document.getElementById('inspirationSearch').value);
-      document.getElementById('searchHistoryPanel').classList.remove('hidden');
+      searchPanel.classList.remove('hidden');
+      void discovery.suggest(filters);
+    }
+    searchInput.addEventListener('compositionstart', () => {
+      composingSearch = true;
+      discovery.schedule(filters, true);
     });
-    document.querySelector('.search-wrap').addEventListener('keydown', event => {
-      if (event.isComposing) return;
-      const enter = event.key === 'Enter' && event.target.id === 'inspirationSearch';
-      if (enter) {
+    searchInput.addEventListener('compositionend', event => {
+      composingSearch = false;
+      editInspirationSearch(event);
+    });
+    searchInput.addEventListener('input', editInspirationSearch);
+    searchInput.addEventListener('focus', openSearchPanel);
+    searchInput.addEventListener('click', openSearchPanel);
+    searchWrap.addEventListener('focusout', event => {
+      if (!searchWrap.contains(event.relatedTarget)) closeSearchPanel();
+    });
+    searchWrap.addEventListener('keydown', event => {
+      if (event.isComposing || composingSearch || event.keyCode === 229) return;
+      if (event.key === 'Enter' && event.target === searchInput) {
         event.preventDefault();
-        commitInspirationSearch(event.target.value);
+        if (!filters.tag) commitInspirationSearch(searchInput.value);
+        else {
+          closeSearchPanel();
+          if (workspace.compact) searchInput.blur();
+        }
       }
-      if (event.key === 'Escape' || (workspace.compact && enter)) {
-        document.getElementById('searchHistoryPanel').classList.add('hidden');
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        if (!workspace.compact) searchInput.focus({ preventScroll: true });
+        closeSearchPanel();
         if (workspace.compact) event.target.blur();
       }
     });
-    document.getElementById('searchHistoryPanel').addEventListener('click', event => event.stopPropagation());
+    searchPanel.addEventListener('click', event => event.stopPropagation());
     document.getElementById('searchHistoryClear').addEventListener('click', () => {
       searchHistory = [];
       saveSearchHistory();
       renderSearchHistory();
     });
-    document.getElementById('searchClear').addEventListener('click', event => {
-      state.query = '';
-      const input = document.getElementById('inspirationSearch');
-      input.value = '';
-      if (workspace.compact) input.focus();
-      event.currentTarget.classList.add('hidden');
-      loadSearchTagSuggestions('');
-      void loadInspirationFeed();
+    document.getElementById('searchClear').addEventListener('click', () => {
+      updateInspirationSearch('');
+      searchInput.focus({ preventScroll: true });
+      searchPanel.classList.remove('hidden');
+      void discovery.suggest(filters);
+      void discovery.load(filters);
     });
-    document.querySelectorAll('.inspiration-category').forEach(button => button.addEventListener('click', () => setInspirationCategory(button.dataset.category)));
-    document.getElementById('inspirationLoadMore').addEventListener('click', () => void loadInspirationFeed({ more: true }));
-    document.getElementById('inspirationRetry').addEventListener('click', () => void loadInspirationFeed({ more: Boolean(inspirationFeed.length), retry: true }));
+    document.querySelectorAll('.inspiration-category').forEach(button => button.addEventListener('click', () => {
+      if (filters.category === button.dataset.category) return;
+      syncInspirationCategory(button.dataset.category);
+      void discovery.load(filters);
+    }));
+    document.getElementById('inspirationLoadMore').addEventListener('click', () => void discovery.load(filters, { more: true }));
+    document.getElementById('inspirationRetry').addEventListener('click', () => {
+      if (discovery.feed.failed) void discovery.load(filters, { more: Boolean(discovery.feed.cursor) });
+    });
     document.getElementById('resetSearch').addEventListener('click', () => {
-      state.query = ''; document.getElementById('inspirationSearch').value = ''; document.getElementById('searchClear').classList.add('hidden');
-      void loadInspirationFeed();
+      updateInspirationSearch('');
+      syncInspirationCategory('recommended');
+      document.querySelector('.inspiration-category.active').focus({ preventScroll: true });
+      void discovery.load(filters);
     });
     document.getElementById('detailClose').addEventListener('click', closePublicDetail);
     document.getElementById('detailPromptToggle').addEventListener('click', () => {
@@ -2368,7 +2379,7 @@ const demoArtworks = [
       if (!event.target.closest('.generation-filter, .generation-filter-menu')) closeGenerationMenu();
       if (!event.target.closest('#generationSearchControl')) collapseGenerationSearch();
 
-      if (!event.target.closest('.search-wrap')) document.getElementById('searchHistoryPanel').classList.add('hidden');
+      if (!searchWrap.contains(event.target) && !searchPanel.classList.contains('hidden')) closeSearchPanel();
     });
     function updateGenerationFilterLabels() {
       const baseLabels = { time: t("common.time"), mode: t("generation.mode"), operation: t("generation.status") };
@@ -2982,8 +2993,7 @@ const demoArtworks = [
       if (event.key === 'ArrowDown' && state.selected < detailArtworks.length - 1) openDetail(state.selected + 1);
     });
 
-    renderMasonry();
-    loadInspirationFeed();
+    void discovery.load(filters);
     renderSearchHistory();
     applyDraft();
     renderNewConversationState();

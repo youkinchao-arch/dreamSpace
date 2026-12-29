@@ -33,7 +33,7 @@ public class PublicAuthorService {
   private final ObjectMapper json;
   private static final TypeReference<List<Map<String,Object>>> TAG_LIST = new TypeReference<>() {};
   private static final Map<String,String> CATEGORY_NAMES = Map.of(
-      "recommended", "推荐", "design", "设计", "portrait", "人像", "anime", "动漫",
+      "design", "设计", "portrait", "人像", "anime", "动漫",
       "photography", "摄影", "illustration", "插画");
 
   public PublicAuthorService(JdbcTemplate jdbc) { this(jdbc, new ObjectMapper()); }
@@ -66,23 +66,49 @@ public class PublicAuthorService {
     }
     if (tag != null && !tag.isBlank() && tagId == null) return new InspirationPage(List.of(), null);
     if (tagId != null) {
-      where.append(" and exists (select 1 from generation_task_tags filter_tt where filter_tt.task_id=t.id and filter_tt.tag_id=?)");
+      where.append("""
+           and exists (select 1 from generation_task_tags filter_tt
+             join inspiration_tags tag on tag.id=filter_tt.tag_id and tag.status='active'
+             where filter_tt.task_id=t.id and filter_tt.tag_id=?)
+          """);
       args.add(tagId);
     }
     if (!term.isBlank()) {
       String pattern = "%" + escapeLike(term) + "%";
       where.append(" and (i.title ilike ? escape '\\' or i.public_prompt ilike ? escape '\\' or ")
-          .append(NAME).append(" ilike ? escape '\\' or exists (select 1 from generation_task_tags search_tt join inspiration_tags search_tag on search_tag.id=search_tt.tag_id left join inspiration_tag_aliases search_alias on search_alias.tag_id=search_tag.id where search_tt.task_id=t.id and (search_tag.name ilike ? escape '\\' or search_tag.slug ilike ? escape '\\' or search_alias.alias ilike ? escape '\\' or search_alias.normalized_alias ilike ? escape '\\')))");
-      args.add(pattern); args.add(pattern); args.add(pattern); args.add(pattern); args.add(pattern); args.add(pattern); args.add(pattern);
+          .append(NAME).append("""
+               ilike ? escape '\\' or exists (
+                 select 1 from generation_task_tags search_tt
+                 join inspiration_tags search_tag on search_tag.id=search_tt.tag_id and search_tag.status='active'
+                 left join inspiration_tag_aliases search_alias on search_alias.tag_id=search_tag.id
+                 where search_tt.task_id=t.id and (search_tag.name ilike ? escape '\\'
+                   or search_tag.slug ilike ? escape '\\' or search_alias.alias ilike ? escape '\\'
+                   or search_alias.normalized_alias ilike ? escape '\\')))
+              """);
+      args.addAll(java.util.Collections.nCopies(7, pattern));
     }
+    // Continue an in-flight two-field cursor using its original order, including further pages.
+    boolean legacyCursor = false;
     if (cursor != null && !cursor.isBlank()) {
       try {
         if (cursor.length() > 180) throw new IllegalArgumentException();
         String[] parts = new String(Base64.getUrlDecoder().decode(cursor), StandardCharsets.UTF_8).split(",", -1);
-        if (parts.length != 2) throw new IllegalArgumentException();
-        args.add(Timestamp.from(Instant.parse(parts[0])));
-        args.add(UUID.fromString(parts[1]));
-        where.append(" and (coalesce(i.published_at,i.created_at),i.id)<(?,?)");
+        legacyCursor = parts.length == 2;
+        if (legacyCursor) {
+          args.add(Timestamp.from(Instant.parse(parts[0])));
+          args.add(UUID.fromString(parts[1]));
+          where.append(" and (coalesce(i.published_at,i.created_at),i.id)<(?,?)");
+        } else {
+          if (parts.length != 4) throw new IllegalArgumentException();
+          args.add(Integer.parseInt(parts[0]));
+          args.add(parts[1].isEmpty() ? null : Timestamp.from(Instant.parse(parts[1])));
+          args.add(Timestamp.from(Instant.parse(parts[2])));
+          args.add(UUID.fromString(parts[3]));
+          where.append("""
+               and (i.sort_order,coalesce(i.published_at,'-infinity'::timestamptz),i.created_at,i.id)
+                 < (?,coalesce(?::timestamptz,'-infinity'::timestamptz),?,?)
+              """);
+        }
       } catch (RuntimeException invalid) {
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "灵感分页标记无效");
       }
@@ -94,8 +120,10 @@ public class PublicAuthorService {
         + "(select count(*) from inspiration_likes x where x.inspiration_id=i.id) as like_count,(select count(*) from inspiration_favorites x where x.inspiration_id=i.id) as favorite_count,"
         + "coalesce((select jsonb_agg(jsonb_build_object('id',tag.id,'slug',tag.slug,'name',tag.name) order by task_tag.position,tag.name) "
         + "from generation_task_tags task_tag join inspiration_tags tag on tag.id=task_tag.tag_id and tag.status='active' where task_tag.task_id=t.id),'[]'::jsonb)::text as tags_json,"
-        + "coalesce(i.published_at,i.created_at) as feed_time " + FROM + where
-        + " order by coalesce(i.published_at,i.created_at) desc,i.id desc limit ?";
+        + "i.sort_order,i.created_at " + FROM + where
+        + (legacyCursor ? " order by coalesce(i.published_at,i.created_at) desc,i.id desc"
+            : " order by i.sort_order desc,i.published_at desc nulls last,i.created_at desc,i.id desc")
+        + " limit ?";
     var rows = jdbc.queryForList(sql, args.toArray());
     boolean more = rows.size() > limit;
     List<Map<String,Object>> items = new ArrayList<>();
@@ -103,28 +131,42 @@ public class PublicAuthorService {
     String next = null;
     if (more) {
       Map<String,Object> last = rows.get(limit - 1);
-      Instant time = ((Timestamp) last.get("feed_time")).toInstant();
-      next = Base64.getUrlEncoder().withoutPadding().encodeToString((time + "," + last.get("id")).getBytes(StandardCharsets.UTF_8));
+      Timestamp published = (Timestamp) last.get("published_at");
+      Instant created = ((Timestamp) last.get("created_at")).toInstant();
+      String key = legacyCursor ? (published == null ? created : published.toInstant()) + "," + last.get("id")
+          : last.get("sort_order") + "," + (published == null ? "" : published.toInstant()) + "," + created + "," + last.get("id");
+      next = Base64.getUrlEncoder().withoutPadding().encodeToString(key.getBytes(StandardCharsets.UTF_8));
     }
     return new InspirationPage(List.copyOf(items), next);
   }
 
-  public List<Map<String,Object>> inspirationTagSuggestions(String query, int requestedLimit) {
+  public List<Map<String,Object>> inspirationTagSuggestions(String category, String query, int requestedLimit) {
     int limit = Math.max(1, Math.min(requestedLimit, 20));
+    String categoryName = normalizeCategory(category);
     String term = query == null ? "" : query.trim();
-    if (term.length() > 64) term = term.substring(0, 64);
+    if (term.length() > 120) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "搜索内容过长");
     String pattern = "%" + escapeLike(term) + "%";
+    var args = new ArrayList<Object>(java.util.Collections.nCopies(4, pattern));
+    String scope = "";
+    if (categoryName != null) {
+      scope = " and i.category=?";
+      args.add(categoryName);
+    }
+    args.add(limit);
     return jdbc.queryForList("""
-        select distinct t.id,t.slug,t.name
-        from inspiration_tags t left join inspiration_tag_aliases a on a.tag_id=t.id
-        where t.status='active' and (?='' or t.name ilike ? escape '\\' or t.slug ilike ? escape '\\' or a.alias ilike ? escape '\\' or a.normalized_alias ilike ? escape '\\')
-        order by t.name,t.id limit ?
-        """, term, pattern, pattern, pattern, pattern, limit);
+        select tag.id,tag.slug,tag.name from inspiration_tags tag
+        where tag.status='active' and (tag.name ilike ? escape '\\' or tag.slug ilike ? escape '\\'
+          or exists (select 1 from inspiration_tag_aliases al where al.tag_id=tag.id
+            and (al.alias ilike ? escape '\\' or al.normalized_alias ilike ? escape '\\')))
+          and exists (select 1
+        """ + FROM + " join generation_task_tags tt on tt.task_id=t.id and tt.tag_id=tag.id "
+        + VISIBLE + scope + ") order by tag.name,tag.id limit ?", args.toArray());
   }
 
   private Map<String,Object> publicFeedItem(Map<String,Object> row) {
     var item = new LinkedHashMap<String,Object>(row);
-    item.remove("feed_time");
+    item.remove("sort_order");
+    item.remove("created_at");
     Object raw = item.remove("tags_json");
     try { item.put("tags", raw == null ? List.of() : json.readValue(String.valueOf(raw), TAG_LIST)); }
     catch (Exception ignored) { item.put("tags", List.of()); }
@@ -137,8 +179,9 @@ public class PublicAuthorService {
   }
 
   private String normalizeCategory(String category) {
-    if (category == null || category.isBlank() || "all".equalsIgnoreCase(category)) return null;
+    if (category == null || category.isBlank()) return null;
     String value = category.trim().toLowerCase(java.util.Locale.ROOT);
+    if (value.equals("all") || value.equals("recommended") || value.equals("推荐")) return null;
     String mapped = CATEGORY_NAMES.get(value);
     if (mapped != null) return mapped;
     if (CATEGORY_NAMES.containsValue(category.trim())) return category.trim();
@@ -149,8 +192,7 @@ public class PublicAuthorService {
     if (tag == null || tag.isBlank()) return null;
     String value = tag.trim();
     try {
-      UUID id = UUID.fromString(value);
-      return jdbc.query("select id from inspiration_tags where id=? and status='active'", rs -> rs.next() ? rs.getObject(1, UUID.class) : null, id);
+      return UUID.fromString(value);
     } catch (IllegalArgumentException ignored) {
       return jdbc.query("""
           select distinct t.id from inspiration_tags t left join inspiration_tag_aliases a on a.tag_id=t.id
