@@ -1,6 +1,6 @@
 # PostgreSQL 字段和外键索引
 
-以下结构来自 PostgreSQL 17 空库执行 52 个活动迁移后的 public 模式。共 66 张业务与运维表、585 个字段、64 条外键。未采集行数据。非空指数据库 NOT NULL 标记，写入时还应核对默认值、索引和检查约束。安装器自己的 `dreamspace_deployment` 与 `dreamspace_schema_history` 不列入下方业务表清单。
+以下结构来自 PostgreSQL 17 空库执行 50 个活动迁移（最高 V53）后的 public 模式。共 70 张业务与运维表、613 个字段、69 条外键。未采集行数据。非空指数据库 NOT NULL 标记，写入时还应核对默认值、索引和检查约束。安装器自己的 `dreamspace_deployment` 与 `dreamspace_schema_history` 不列入下方业务表清单。
 
 [业务含义](data-dictionary.md) · [索引和约束原文](../../database/migrations)
 
@@ -53,16 +53,16 @@ V51 保留的单条标签分析配置，V52 迁移后由当前启用的多模型
 | 字段 | 类型 | 非空 |
 | --- | --- | --- |
 | `id` | smallint | 是 |
-| `provider_code` | character varying | 是 |
-| `provider_name` | character varying | 是 |
-| `provider_model_id` | character varying | 是 |
-| `protocol` | character varying | 是 |
+| `provider_code` | character varying(64) | 是 |
+| `provider_name` | character varying(128) | 是 |
+| `provider_model_id` | character varying(128) | 是 |
+| `protocol` | character varying(32) | 是 |
 | `base_url` | text | 是 |
 | `encrypted_api_key` | text | 否 |
 | `timeout_ms` | integer | 是 |
 | `max_retries` | integer | 是 |
 | `version` | bigint | 是 |
-| `updated_by` | character varying | 否 |
+| `updated_by` | character varying(128) | 否 |
 | `updated_at` | timestamp with time zone | 是 |
 
 </details>
@@ -74,20 +74,20 @@ V52 的多模型标签分析配置。`status='active'` 通过部分唯一索引�
 | 字段 | 类型 | 非空 |
 | --- | --- | --- |
 | `id` | uuid | 是 |
-| `display_name` | character varying | 是 |
-| `model_code` | character varying | 是 |
-| `provider_code` | character varying | 是 |
-| `provider_name` | character varying | 是 |
-| `provider_model_id` | character varying | 是 |
-| `protocol` | character varying | 是 |
+| `display_name` | character varying(128) | 是 |
+| `model_code` | character varying(64) | 是 |
+| `provider_code` | character varying(64) | 是 |
+| `provider_name` | character varying(128) | 是 |
+| `provider_model_id` | character varying(128) | 是 |
+| `protocol` | character varying(32) | 是 |
 | `base_url` | text | 是 |
 | `encrypted_api_key` | text | 否 |
 | `timeout_ms` | integer | 是 |
 | `max_retries` | integer | 是 |
-| `status` | character varying | 是 |
+| `status` | character varying(16) | 是 |
 | `version` | bigint | 是 |
 | `created_at` | timestamp with time zone | 是 |
-| `updated_by` | character varying | 否 |
+| `updated_by` | character varying(128) | 否 |
 | `updated_at` | timestamp with time zone | 是 |
 
 </details>
@@ -98,13 +98,13 @@ V52 的多模型标签分析配置。`status='active'` 通过部分唯一索引�
 | --- | --- | --- |
 | `id` | uuid | 是 |
 | `model_id` | uuid | 否 |
-| `model_code` | character varying | 是 |
-| `changed_by` | character varying | 否 |
+| `model_code` | character varying(64) | 是 |
+| `changed_by` | character varying(128) | 否 |
 | `before_state` | jsonb | 否 |
 | `after_state` | jsonb | 是 |
 | `created_at` | timestamp with time zone | 是 |
 
-- `FOREIGN KEY (model_id) REFERENCES ai_tag_model_configs(id)`
+- `FOREIGN KEY (model_id) REFERENCES ai_tag_model_configs(id) ON DELETE SET NULL`
 
 </details>
 
@@ -115,7 +115,7 @@ V51 的旧单条配置审计表，保留用于回退和历史核对。
 | 字段 | 类型 | 非空 |
 | --- | --- | --- |
 | `id` | uuid | 是 |
-| `changed_by` | character varying | 否 |
+| `changed_by` | character varying(128) | 否 |
 | `before_state` | jsonb | 否 |
 | `after_state` | jsonb | 是 |
 | `created_at` | timestamp with time zone | 是 |
@@ -222,6 +222,29 @@ V51 的旧单条配置审计表，保留用于回退和历史核对。
 
 - `FOREIGN KEY (source_transaction_id) REFERENCES credit_transactions(id)`
 - `FOREIGN KEY (subscription_id) REFERENCES subscriptions(id)`
+- `FOREIGN KEY (user_id) REFERENCES users(id)`
+
+</details>
+
+<details><summary>credit_rewards · 11 个字段</summary>
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `id` | uuid | 是 |
+| `user_id` | uuid | 是 |
+| `kind` | character varying(16) | 是 |
+| `business_date` | date | 是 |
+| `invited_user_id` | uuid | 否 |
+| `settings_revision` | bigint | 是 |
+| `points` | integer | 是 |
+| `transaction_id` | uuid | 否 |
+| `grant_id` | uuid | 否 |
+| `created_at` | timestamp with time zone | 是 |
+| `expires_at` | timestamp with time zone | 是 |
+
+- `FOREIGN KEY (grant_id) REFERENCES credit_grants(id)`
+- `FOREIGN KEY (invited_user_id) REFERENCES users(id)`
+- `FOREIGN KEY (transaction_id) REFERENCES credit_transactions(id)`
 - `FOREIGN KEY (user_id) REFERENCES users(id)`
 
 </details>
@@ -504,8 +527,8 @@ V51 的旧单条配置审计表，保留用于回退和历史核对。
 | 字段 | 类型 | 非空 |
 | --- | --- | --- |
 | `tag_id` | uuid | 是 |
-| `alias` | character varying | 是 |
-| `normalized_alias` | character varying | 是 |
+| `alias` | character varying(64) | 是 |
+| `normalized_alias` | character varying(64) | 是 |
 
 - `FOREIGN KEY (tag_id) REFERENCES inspiration_tags(id)`
 
@@ -516,12 +539,24 @@ V51 的旧单条配置审计表，保留用于回退和历史核对。
 | 字段 | 类型 | 非空 |
 | --- | --- | --- |
 | `id` | uuid | 是 |
-| `slug` | character varying | 是 |
-| `name` | character varying | 是 |
-| `status` | character varying | 是 |
-| `source` | character varying | 是 |
+| `slug` | character varying(64) | 是 |
+| `name` | character varying(64) | 是 |
+| `status` | character varying(16) | 是 |
+| `source` | character varying(16) | 是 |
 | `created_at` | timestamp with time zone | 是 |
 | `updated_at` | timestamp with time zone | 是 |
+
+</details>
+
+<details><summary>invitation_codes · 3 个字段</summary>
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `user_id` | uuid | 是 |
+| `code` | character varying(12) | 是 |
+| `created_at` | timestamp with time zone | 是 |
+
+- `FOREIGN KEY (user_id) REFERENCES users(id)`
 
 </details>
 
@@ -943,6 +978,21 @@ V51 的旧单条配置审计表，保留用于回退和历史核对。
 
 </details>
 
+<details><summary>reward_setting_audits · 8 个字段</summary>
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `id` | uuid | 是 |
+| `revision` | bigint | 是 |
+| `changed_by` | character varying(64) | 是 |
+| `before_checkin` | integer | 是 |
+| `after_checkin` | integer | 是 |
+| `before_invite` | integer | 是 |
+| `after_invite` | integer | 是 |
+| `created_at` | timestamp with time zone | 是 |
+
+</details>
+
 <details><summary>role_permissions · 2 个字段</summary>
 
 | 字段 | 类型 | 非空 |
@@ -1046,12 +1096,25 @@ V51 的旧单条配置审计表，保留用于回退和历史核对。
 
 </details>
 
+<details><summary>system_reward_settings · 6 个字段</summary>
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `singleton` | boolean | 是 |
+| `checkin_points` | integer | 是 |
+| `invite_points` | integer | 是 |
+| `revision` | bigint | 是 |
+| `updated_by` | character varying(64) | 否 |
+| `updated_at` | timestamp with time zone | 是 |
+
+</details>
+
 <details><summary>system_tag_analysis_setting_audits · 5 个字段</summary>
 
 | 字段 | 类型 | 非空 |
 | --- | --- | --- |
 | `id` | uuid | 是 |
-| `changed_by` | character varying | 否 |
+| `changed_by` | character varying(128) | 否 |
 | `before_state` | jsonb | 否 |
 | `after_state` | jsonb | 是 |
 | `created_at` | timestamp with time zone | 是 |
@@ -1067,7 +1130,7 @@ V51 的旧单条配置审计表，保留用于回退和历史核对。
 | `id` | smallint | 是 |
 | `enabled` | boolean | 是 |
 | `version` | bigint | 是 |
-| `updated_by` | character varying | 否 |
+| `updated_by` | character varying(128) | 否 |
 | `updated_at` | timestamp with time zone | 是 |
 
 </details>

@@ -32,6 +32,11 @@ erDiagram
     USERS ||--o{ SUBSCRIPTIONS : owns
     PLAN_VERSIONS ||--o{ SUBSCRIPTIONS : snapshots
     SUBSCRIPTIONS ||--o| REDEMPTION_RECORDS : created_by
+    USERS ||--o| INVITATION_CODES : shares
+    USERS ||--o{ CREDIT_REWARDS : receives
+    USERS o|--o| CREDIT_REWARDS : invited_user
+    CREDIT_REWARDS o|--o| CREDIT_TRANSACTIONS : credited
+    CREDIT_REWARDS o|--o| CREDIT_GRANTS : awards
     USERS ||--o| CREDIT_ACCOUNTS : balance
     USERS ||--o{ CREDIT_GRANTS : receives
     USERS ||--o{ CREDIT_TRANSACTIONS : records
@@ -43,6 +48,8 @@ erDiagram
     PAYMENT_ORDERS ||--o{ PAYMENT_REFUNDS : refunds
     PAYMENT_ORDERS ||--o{ PAYPAL_PAYMENT_OPERATIONS : tracks
 ```
+
+签到与邀请按 `system_reward_settings` 的当期版本发放，设置变更保留在 `reward_setting_audits`。邀请奖励暂停时仍可记录受邀账号，只有正额奖励关联流水和批次。
 
 点数账户是汇总。复核时需关联发放批次、流水和分摊。兑换码退款与直接支付退款使用不同业务记录，不能根据相同金额合并。
 

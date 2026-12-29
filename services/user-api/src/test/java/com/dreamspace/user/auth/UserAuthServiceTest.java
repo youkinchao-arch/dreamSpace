@@ -49,7 +49,7 @@ class UserAuthServiceTest {
           return extractor.extractData(resultSet);
         });
     service = new UserAuthService("demo-user", "demo-pass",
-        java.util.UUID.fromString("00000000-0000-0000-0000-000000000001"), 28800, redis, jdbc);
+        java.util.UUID.fromString("00000000-0000-0000-0000-000000000001"), 28800, redis, jdbc, new com.dreamspace.user.entitlement.RewardService(jdbc));
   }
 
   @Test
@@ -133,8 +133,9 @@ class UserAuthServiceTest {
     when(jdbc.queryForObject(eq("insert into users(email,password_hash,status) values(?,?, 'active') returning id"),
         eq(java.util.UUID.class), eq("new@example.com"), org.mockito.ArgumentMatchers.anyString())).thenReturn(registeredId);
 
+    when(redis.expire(any(),any(Duration.class))).thenReturn(true);
     UserAuthService.RegistrationResult result = service.register(
-        "New@Example.com", "strong-password", "123456", true, verification);
+        "New@Example.com", "strong-password", "123456", true, verification, null);
 
     assertEquals(registeredId, result.userId());
     assertEquals("new@example.com", result.email());
@@ -148,7 +149,7 @@ class UserAuthServiceTest {
   void verifiedRegistrationRejectsMissingAgreementBeforeConsumingCode() {
     EmailVerificationService verification = mock(EmailVerificationService.class);
     assertThrows(UserAuthService.AgreementRequiredException.class,
-        () -> service.register("new@example.com", "strong-password", "123456", false, verification));
+        () -> service.register("new@example.com", "strong-password", "123456", false, verification, null));
     verifyNoInteractions(verification, jdbc, hashes);
   }
 }

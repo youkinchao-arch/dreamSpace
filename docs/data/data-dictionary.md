@@ -2,7 +2,7 @@
 
 [核心数据关系](er-diagram.md) · [迁移执行说明](../../database/README.md) · [按表查看字段与外键](schema.md)
 
-本说明按活动迁移 V1 至 V52 整理。版本号允许有间隔。当前结构和数据约束由[活动 SQL](../../database/migrations)定义，归档目录只用于历史核对。
+本说明按活动迁移 V1 至 V53 整理。版本号允许有间隔。当前结构和数据约束由[活动 SQL](../../database/migrations)定义，归档目录只用于历史核对。
 
 | 领域 | 关键表 | 含义 |
 | --- | --- | --- |
@@ -10,6 +10,7 @@
 | 授权 | `admin_users`、`roles`、`permissions`、`admin_user_roles`、`role_permissions` | 管理人员、角色、权限点与关联 |
 | 套餐与兑换 | `plans`、`plan_versions`、`subscriptions`、`redemption_batches`、`redemption_codes`、`redemption_records` | 已发布版本、批次、分配与核销。以版本快照复核权益 |
 | 点数 | `credit_accounts`、`credit_grants`、`credit_transactions`、`credit_allocations` | 可用与冻结汇总、FIFO 批次、业务动作和按批次分摊 |
+| 签到与邀请 | `system_reward_settings`、`reward_setting_audits`、`invitation_codes`、`credit_rewards` | 当前奖励金额及修订号、变更前后快照、用户专属邀请码、按业务动作保存的发放或归属凭证 |
 | 付款 | `payment_orders`、`payment_events`、`payment_refunds`、`paypal_payment_operations`、`refund_orders` | 直接支付使用最小货币单位，订单、通知、发放与退款分开记。保留原兑换退款流程 |
 | 生成 | `generation_sessions`、`generation_tasks`、`generation_reference_uploads`、`generation_task_tags`、`task_attempts`、`generation_reconciliations` | 归属、原始输入、参考图、结构化标签、价格、画面参数、预占、领取、上游尝试、核对期限与处置依据 |
 | 结果 | `generation_assets`、`generation_review_policy`、`generation_privacy_audits` | 逐张审核、对象键与清理进度，私密切换留有审计 |
@@ -24,6 +25,9 @@
 ## 账务和生命周期
 
 预占把可用点数转为冻结。只有成功且审核通过的结果实扣，明确失败或未通过的部分释放。`reconciliation_required` 表示上游副作用或持久化结果需要核对，不能只凭队列状态释放。查询流水时同时核对任务、支付或核销标识以及分摊明细。任务记录不接受用户指定模型字段。
+
+- `daily_checkin` 按用户和北京时间业务日唯一。配置为 0 时不写签到凭证。`invite_reward` 的受益人是邀请人，每位新用户最多归属一次，不允许自邀。暂停邀请奖励时仅保留零点归属，不生成流水或批次。
+- `credit_rewards.settings_revision` 与点数保留发放快照。正数凭证一一关联奖励流水和 `source='reward'` 的额度批次，截止时间为 `2099-12-31 23:59:59+08`。奖励无需订阅，不计入现金收入或可退额度。旧账和已发点数不因配置更新而改变。
 
 ## 公开、隐私和删除
 

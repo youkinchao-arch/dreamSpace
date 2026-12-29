@@ -67,7 +67,7 @@ function ledgerHarness() {
   const state = { loggedIn: true, authToken: 'test-token' };
   const history = mountCreditHistory({
     state, content: element('creditHistoryContent'), dateHost: element('dateHost'),
-    mountPicker(host, options) { applyDateRange = options.onApply; return { setLocale() {}, destroy() {} }; },
+    mountPicker(host, options) { applyDateRange = options.onApply; return { setLocale() {}, setRange(value) { state.filter=value; }, destroy() {} }; },
     signal: new AbortController().signal,
     request: async url => { requests.push(new URL(url, 'http://localhost')); return nextResponse(); },
     onUnauthorized() { state.loggedIn = false; }
@@ -150,6 +150,22 @@ test('today is the default, pagination keeps dates, changing range or selecting 
   const all = ui.requests.at(-1).searchParams;
   for (const key of ['from', 'to', 'cursor']) assert.equal(all.has(key), false, key);
   assert.equal(ui.element('[data-history-page]').textContent, '第 1 页 · 0 条');
+});
+
+test('check-in refresh at midnight advances Today and resets the cursor, preserving explicit dates',async ctx=>{
+  ctx.mock.timers.enable({apis:['Date'],now:new Date(2026,11,31,23,59,59)});
+  const ui=ledgerHarness();
+  await ui.open();
+  await ui.click('[data-history-next]');
+  ctx.mock.timers.tick(2000);
+  await ui.open();
+  assert.deepEqual(ui.state.filter,{from:'2027-01-01',to:'2027-01-01',preset:'today'});
+  assert.equal(ui.requests.at(-1).searchParams.has('cursor'),false);
+  assert.equal(ui.requests.at(-1).searchParams.get('from'),new Date(2027,0,1).toISOString());
+  await ui.applyRange('2026-12-30','2026-12-30');
+  ctx.mock.timers.tick(86400000);
+  await ui.open();
+  assert.equal(ui.requests.at(-1).searchParams.get('from'),new Date(2026,11,30).toISOString());
 });
 
 test('failed page shows an error and retries the same cursor instead of staying in loading state', async () => {

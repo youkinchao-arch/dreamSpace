@@ -55,7 +55,7 @@ class PersonalHomePostgresTest {
     when(hashes.get(anyString(), eq("expiresAt"))).thenReturn(Instant.now().plusSeconds(600).toString());
     var updated = jdbc.queryForObject("select updated_at from users where id=?", java.sql.Timestamp.class, owner).toInstant();
     when(hashes.get(anyString(), eq("authUpdatedAt"))).thenReturn(updated.toString());
-    auth = new UserAuthService("test", "unused-test-password", owner, 600, redis, jdbc);
+    auth = new UserAuthService("test", "unused-test-password", owner, 600, redis, jdbc, new com.dreamspace.user.entitlement.RewardService(jdbc));
   }
   @AfterEach void cleanup() { if (schema != null && schema.matches("ds_home_test_[0-9a-f]{32}")) root.execute("drop schema " + schema + " cascade"); }
   UUID user() {

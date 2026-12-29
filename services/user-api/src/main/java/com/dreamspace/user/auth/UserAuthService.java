@@ -1,6 +1,10 @@
 package com.dreamspace.user.auth;
 
+import com.dreamspace.user.entitlement.RewardService;
 import java.time.Duration;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import java.time.Instant;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
@@ -16,6 +20,7 @@ public class UserAuthService {
   private final BCryptPasswordEncoder encoder = new BCryptPasswordEncoder();
   private final StringRedisTemplate redis;
   private final JdbcTemplate jdbc;
+  private final RewardService rewards;
   private final String username;
   private final UUID userId;
   private final String passwordHash;
@@ -27,7 +32,8 @@ public class UserAuthService {
       @Value("${dream-space.user.id:00000000-0000-0000-0000-000000000001}") UUID userId,
       @Value("${dream-space.user.session-seconds:28800}") long sessionSeconds,
       StringRedisTemplate redis,
-      JdbcTemplate jdbc) {
+      JdbcTemplate jdbc, RewardService rewards) {
+    this.rewards = rewards;
     this.username = username;
     this.userId = userId;
     this.passwordHash = encoder.encode(password);
@@ -68,14 +74,23 @@ public class UserAuthService {
         credits.remaining(), credits.total());
   }
 
-  public RegistrationResult register(String email, String password, String verificationCode, boolean agreementAccepted, EmailVerificationService verification) {
+  @Transactional
+  public RegistrationResult register(String email, String password, String verificationCode, boolean agreementAccepted,
+                                     EmailVerificationService verification, String invitationCode) {
     if (!agreementAccepted) throw new AgreementRequiredException();
     validateCredentials(email, password);
     String normalizedEmail = EmailVerificationService.normalizeEmail(email);
     if (jdbc.queryForObject("select count(*) from users where lower(email)=?", Integer.class, normalizedEmail) > 0) throw new EmailAlreadyExistsException();
+    UUID inviter = rewards.inviter(invitationCode, normalizedEmail);
     verification.verifyAndConsume(normalizedEmail, verificationCode);
-    UUID id = jdbc.queryForObject("insert into users(email,password_hash,status) values(?,?, 'active') returning id", UUID.class, normalizedEmail, encoder.encode(password));
+    UUID id;
+    try {
+      id = jdbc.queryForObject("insert into users(email,password_hash,status) values(?,?, 'active') returning id", UUID.class, normalizedEmail, encoder.encode(password));
+    } catch (DuplicateKeyException race) {
+      throw new EmailAlreadyExistsException();
+    }
     jdbc.update("insert into credit_accounts(user_id) values(?)", id);
+    if (inviter != null) rewards.onRegistration(inviter, id);
     return issueSession(id, normalizedEmail);
   }
 
@@ -175,11 +190,22 @@ public class UserAuthService {
     String token = UUID.randomUUID().toString();
     Instant expiresAt = Instant.now().plusSeconds(sessionSeconds);
     String key = SESSION_PREFIX + token;
+    if (TransactionSynchronizationManager.isSynchronizationActive()) {
+      TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+        @Override public void afterCompletion(int status) {
+          if (status != STATUS_COMMITTED) redis.delete(key);
+        }
+      });
+    }
     redis.opsForHash().put(key, "username", loginUsername);
     redis.opsForHash().put(key, "userId", accountUserId.toString());
+    Instant updated = timestampInstant(jdbc.queryForObject("select updated_at from users where id=?", java.sql.Timestamp.class, accountUserId));
+    if (updated != null) redis.opsForHash().put(key, "authUpdatedAt", updated.toString());
     redis.opsForHash().put(key, "agreementVersion", "V1");
     redis.opsForHash().put(key, "expiresAt", expiresAt.toString());
-    redis.expire(key, Duration.ofSeconds(sessionSeconds));
+    if (!Boolean.TRUE.equals(redis.expire(key, Duration.ofSeconds(sessionSeconds)))) {
+      throw new IllegalStateException("Registration session unavailable");
+    }
     Credits credits = credits(accountUserId);
     return new RegistrationResult(accountUserId, loginUsername, token, expiresAt, credits.remaining(), credits.total());
   }

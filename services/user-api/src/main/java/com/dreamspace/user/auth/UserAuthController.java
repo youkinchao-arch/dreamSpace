@@ -67,7 +67,7 @@ public class UserAuthController {
 
   @PostMapping("/register")
   public UserAuthService.RegistrationResult register(@RequestBody RegisterRequest request) {
-    return auth.register(request.email(), request.password(), request.verificationCode(), request.agreementAccepted(), verification);
+    return auth.register(request.email(), request.password(), request.verificationCode(), request.agreementAccepted(), verification, request.invitationCode());
   }
 
   @PostMapping("/verification-codes")
@@ -154,7 +154,7 @@ public class UserAuthController {
 
   @JsonIgnoreProperties("agreementAccepted")
   public record LoginRequest(String username, String password, String sliderChallengeId, Integer sliderX) {}
-  public record RegisterRequest(String email, String password, String verificationCode, boolean agreementAccepted) {}
+  public record RegisterRequest(String email, String password, String verificationCode, boolean agreementAccepted, String invitationCode) {}
   public record VerificationCodeRequest(String email, String sliderChallengeId, Integer sliderX) {}
   public record SliderChallengeRequest(String purpose, String binding) {}
   public record ProfileRequest(String email, String password, String currentPassword) {}

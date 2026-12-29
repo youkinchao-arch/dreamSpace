@@ -637,6 +637,7 @@ public class OperationsAdminController {
     List<Map<String,Object>> transactions=jdbc.queryForList("""
       select ct.id,ct.user_id,u.email,u.nickname,ct.task_id,ct.type,ct.points,ct.idempotency_key,ct.note,ct.created_by,ct.created_at,
         case when ct.type='adjustment' then false
+             when ct.type in ('daily_checkin','invite_reward') then reward.transaction_id is not null
              when ct.type='recharge' then exists(select 1 from credit_grants cg where cg.source_transaction_id=ct.id)
              when ct.type='refund' then false
              when ct.type='refund_hold' then exists(select 1 from payment_refunds pr where pr.hold_transaction_id=ct.id and pr.user_id=ct.user_id and pr.refund_points=ct.points)
@@ -645,11 +646,16 @@ public class OperationsAdminController {
              else true end as reconciled,
         case when ct.type='adjustment' then 'adjustment requires manual business evidence'
              when ct.type='refund' then 'legacy refund movement requires manual evidence'
+             when ct.type in ('daily_checkin','invite_reward') and reward.transaction_id is null then 'no matching reward and grant'
              when ct.type='recharge' and not exists(select 1 from credit_grants cg where cg.source_transaction_id=ct.id) then 'no matching credit grant'
              when ct.type='refund_hold' and not exists(select 1 from payment_refunds pr where pr.hold_transaction_id=ct.id and pr.user_id=ct.user_id and pr.refund_points=ct.points) then 'no matching refund hold'
              when ct.type in ('refund_release','payment_refund') and not exists(select 1 from payment_refunds pr where pr.settlement_transaction_id=ct.id and pr.user_id=ct.user_id and pr.refund_points=ct.points and ((ct.type='refund_release' and pr.status in ('rejected','failed')) or (ct.type='payment_refund' and pr.status='refunded'))) then 'no matching refund settlement'
              else null end as unreconciled_reason
       from credit_transactions ct join users u on u.id=ct.user_id
+      left join (select r.transaction_id,r.kind,r.user_id,r.points from credit_rewards r
+                 join credit_grants g on g.id=r.grant_id and g.source='reward'
+                   and g.source_transaction_id=r.transaction_id and g.user_id=r.user_id and g.granted_points=r.points)
+        reward on reward.transaction_id=ct.id and reward.kind=ct.type and reward.user_id=ct.user_id and reward.points=ct.points
       where """ + " " + transactionFilter.sql() + " order by ct.created_at desc,ct.id", transactionFilter.args().toArray());
 
     QueryFilter grantFilter=new QueryFilter("cg.created_at>=? and cg.created_at<?", new ArrayList<>(List.of(start,end)));
