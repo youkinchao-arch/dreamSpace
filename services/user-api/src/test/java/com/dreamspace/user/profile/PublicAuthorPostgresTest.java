@@ -125,7 +125,7 @@ class PublicAuthorPostgresTest {
     assertFalse(feed.getBody().toString().contains("user-avatars/"));assertEquals(0,jdbc.queryForObject("select count(*) from user_profile_audits",Integer.class));
   }
 
-  @Test void discoveryFeedFiltersByCategorySearchAndTagAndReturnsStableCursor() {
+  @Test void discoveryFeedFiltersByCategorySearchAndTag() {
     UUID design = published(owner), portrait = published(owner);
     UUID designTask = jdbc.queryForObject("select a.task_id from generation_assets a join inspiration_items i on i.asset_id=a.id where i.id=?", UUID.class, design);
     UUID portraitTask = jdbc.queryForObject("select a.task_id from generation_assets a join inspiration_items i on i.asset_id=a.id where i.id=?", UUID.class, portrait);
@@ -141,13 +141,93 @@ class PublicAuthorPostgresTest {
     assertEquals("design", ((java.util.Map<?,?>) ((List<?>) byCategory.items().getFirst().get("tags")).getFirst()).get("slug"));
     assertEquals(List.of(portrait), authors.inspirationFeed("portrait", "portrait", "人物", null, 24).items().stream().map(row -> row.get("id")).toList());
     assertEquals(List.of(design), authors.inspirationFeed(null, null, "海报", null, 24).items().stream().map(row -> row.get("id")).toList());
+    assertEquals(2, authors.inspirationFeed("recommended", null, "山野", null, 24).items().size());
+    assertEquals(2, authors.inspirationFeed("推荐", null, "public prompt", null, 24).items().size());
+    assertTrue(authors.inspirationFeed("recommended", null, "SECRET", null, 24).items().isEmpty());
+    assertEquals("portrait", authors.inspirationTagSuggestions("recommended","人像摄影",12).getFirst().get("slug"));
+    assertEquals("design", authors.inspirationTagSuggestions("design","des",12).getFirst().get("slug"));
+    assertTrue(authors.inspirationTagSuggestions("design","人像摄影",12).isEmpty());
+    assertEquals(2, authors.inspirationTagSuggestions(null,"",12).size());
+    assertEquals(List.of(portrait), authors.inspirationFeed("recommended", null, "人像摄影", null, 24)
+        .items().stream().map(row -> row.get("id")).toList());
+    jdbc.update("update inspiration_items set title='人像摄影参考' where id=?", design);
+    assertEquals(List.of(portrait), authors.inspirationFeed("recommended", portraitTag.toString(), null, null, 24)
+        .items().stream().map(row -> row.get("id")).toList());
+    assertTrue(authors.inspirationFeed("design", portraitTag.toString(), null, null, 24).items().isEmpty());
+    assertEquals(2, authors.inspirationFeed("recommended", null, "人像摄影", null, 24).items().size());
   }
 
-  @Test void discoveryFeedRejectsInvalidParametersAndTagSuggestionsMatchAliases() {
+  @Test void discoveryFeedRejectsInvalidParametersAndTreatsWildcardsLiterally() {
     assertThrows(ResponseStatusException.class, () -> authors.inspirationFeed("unknown", null, null, null, 24));
     assertThrows(ResponseStatusException.class, () -> authors.inspirationFeed(null, null, "x".repeat(121), null, 24));
     assertThrows(ResponseStatusException.class, () -> authors.inspirationFeed(null, null, null, "%%%", 24));
-    assertEquals("portrait", authors.inspirationTagSuggestions("人像摄影", 12).getFirst().get("slug"));
-    assertEquals("design", authors.inspirationTagSuggestions("des", 12).getFirst().get("slug"));
+    assertThrows(ResponseStatusException.class, () -> authors.inspirationTagSuggestions("unknown","",8));
+    assertThrows(ResponseStatusException.class, () -> authors.inspirationFeed(null,null,null,null,49));
+    assertTrue(authors.inspirationTagSuggestions("recommended","",8).isEmpty());
+    UUID match = published(owner);
+    published(other);
+    jdbc.update("update inspiration_items set title=? where id=?", "海报_100%\\样例", match);
+    for (String term : List.of("_", "%", "\\")) {
+      assertEquals(List.of(match), authors.inspirationFeed("recommended",null,term,null,24)
+          .items().stream().map(row -> row.get("id")).toList());
+    }
+  }
+
+  @Test void disabledAndUnavailableTagsDoNotLeakThroughSearchSuggestionsOrWorks() {
+    UUID id = published(owner);
+    UUID tag = jdbc.queryForObject("select id from inspiration_tags where slug='anime'", UUID.class);
+    jdbc.update("""
+        insert into generation_task_tags(task_id,tag_id,position)
+        select a.task_id,?,0 from generation_assets a join inspiration_items i on i.asset_id=a.id where i.id=?
+        """, tag, id);
+    assertEquals(1, authors.inspirationTagSuggestions(null,"动画",8).size());
+    assertEquals(1, authors.works(owner,null,24).items().getFirst().tags().size());
+    jdbc.update("update inspiration_tags set status='disabled' where id=?",tag);
+    assertTrue(authors.inspirationTagSuggestions(null,"",8).isEmpty());
+    assertTrue(authors.works(owner,null,24).items().getFirst().tags().isEmpty());
+    assertEquals(List.of(), authors.inspirationFeed("recommended",null,null,null,24).items().getFirst().get("tags"));
+    for (String term : List.of("动漫","动画","anime")) {
+      assertTrue(authors.inspirationFeed("recommended",null,term,null,24).items().isEmpty());
+      assertTrue(authors.inspirationFeed(null,term,null,null,24).items().isEmpty());
+    }
+    assertTrue(authors.inspirationFeed(null,tag.toString(),null,null,24).items().isEmpty());
+    jdbc.update("update inspiration_tags set status='active' where id=?",tag);
+    for (String condition : List.of("generation_tasks set is_private=true", "inspiration_items set publish_status='off_shelf'",
+        "inspiration_items set review_status='pending'", "generation_assets set review_status='rejected'",
+        "generation_assets set storage_deleted_at=now()")) {
+      jdbc.update("update " + condition);
+      assertTrue(authors.inspirationTagSuggestions(null,"",8).isEmpty(),condition);
+      assertTrue(authors.inspirationFeed("recommended",null,null,null,24).items().isEmpty(),condition);
+      jdbc.update("update generation_tasks set is_private=false");
+      jdbc.update("update inspiration_items set publish_status='published',review_status='approved'");
+      jdbc.update("update generation_assets set review_status='approved',storage_deleted_at=null");
+    }
+    assertEquals(0,jdbc.queryForObject("select count(*) from credit_transactions",Integer.class));
+  }
+
+  @Test void discoveryCursorFollowsEditorialOrderAndHandlesTiesNullDatesAndNewerWorks() {
+    for (int i=0; i<27; i++) published(owner);
+    jdbc.update("update inspiration_items set created_at='2026-11-25 01:00:00+00'");
+    UUID pinned = published(other), undated = published(other), last = published(other);
+    jdbc.update("update inspiration_items set sort_order=5,published_at='2026-10-10 01:00:00+00' where id=?",pinned);
+    jdbc.update("update inspiration_items set published_at=null where id in (?,?)",undated,last);
+    jdbc.update("update inspiration_items set created_at=created_at-interval '2 days' where id=?",last);
+    var first = authors.inspirationFeed("recommended",null,null,null,24);
+    assertEquals(pinned,first.items().getFirst().get("id"));
+    assertEquals(24,first.items().size());
+    assertFalse(first.items().getFirst().containsKey("sort_order"));
+    assertFalse(first.items().getFirst().containsKey("created_at"));
+    UUID newer = published(other);
+    jdbc.update("update inspiration_items set published_at=now() where id=?",newer);
+    var second = authors.inspirationFeed("recommended",null,null,first.nextCursor(),5);
+    assertEquals(undated,second.items().getLast().get("id"));
+    var third = authors.inspirationFeed("recommended",null,null,second.nextCursor(),5);
+    assertEquals(1,third.items().size());
+    assertEquals(last,third.items().getFirst().get("id"));
+    assertNull(third.nextCursor());
+    var ids = new HashSet<>();
+    for (var page : List.of(first,second,third)) for (var row : page.items()) assertTrue(ids.add(row.get("id")));
+    assertEquals(30, ids.size());
+    assertFalse(ids.contains(newer));
   }
 }

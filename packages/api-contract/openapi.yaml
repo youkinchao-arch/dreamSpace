@@ -1023,6 +1023,38 @@ paths:
           description: Approved and published inspiration feed
           headers: { Cache-Control: { schema: { type: string, const: no-store } } }
           content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/UserInspiration' } } } }
+  /api/user/inspirations/feed:
+    get:
+      operationId: publicInspirationFeed
+      security: []
+      description: Recommended covers all currently visible works. Other categories narrow the search. Results use editorial order, publication time, creation time and ID in descending order. Missing publication dates sort last within each editorial priority.
+      parameters:
+        - { in: query, name: category, schema: { $ref: '#/components/schemas/InspirationCategory' } }
+        - { in: query, name: q, description: 'Literal match on public title, author, published prompt or enabled tag name, slug or alias', schema: { type: string, maxLength: 120 } }
+        - { in: query, name: tag, description: 'Exact enabled tag UUID or registered name, slug or alias. Combined with the other filters.', schema: { type: string } }
+        - { in: query, name: cursor, description: Opaque nextCursor from the preceding page with identical filters, schema: { type: string, maxLength: 180 } }
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 48, default: 24 } }
+      responses:
+        '200':
+          description: A public page with a null nextCursor on the last page
+          headers: { Cache-Control: { schema: { type: string, const: no-store } } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/InspirationPage' } } }
+        '400': { description: Invalid category, query length, cursor or page size }
+  /api/user/inspirations/tags:
+    get:
+      operationId: publicInspirationTagSuggestions
+      security: []
+      description: Enabled tags with at least one currently visible work in the selected category. Omit q to list suggestions.
+      parameters:
+        - { in: query, name: category, schema: { $ref: '#/components/schemas/InspirationCategory' } }
+        - { in: query, name: q, schema: { type: string, maxLength: 120 } }
+        - { in: query, name: limit, description: Clamped to 1–20, schema: { type: integer, default: 12 } }
+      responses:
+        '200':
+          description: Matching public tags
+          headers: { Cache-Control: { schema: { type: string, const: no-store } } }
+          content: { application/json: { schema: { type: array, maxItems: 20, items: { $ref: '#/components/schemas/PublicInspirationTag' } } } }
+        '400': { description: Invalid category, query length or non-integer limit }
   /api/user/authors/{id}:
     get:
       operationId: publicAuthor
@@ -1414,6 +1446,31 @@ components:
         author_avatar_url: { type: [string, 'null'] }
         like_count: { type: integer, format: int64, minimum: 0 }
         favorite_count: { type: integer, format: int64, minimum: 0 }
+    InspirationCategory:
+      type: string
+      enum: [recommended, all, design, portrait, anime, photography, illustration, 推荐, 设计, 人像, 动漫, 摄影, 插画]
+      default: recommended
+    PublicInspirationTag:
+      type: object
+      required: [id, slug, name]
+      properties:
+        id: { type: string, format: uuid }
+        slug: { type: string, maxLength: 64 }
+        name: { type: string, maxLength: 64 }
+    InspirationPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          maxItems: 48
+          items:
+            $ref: '#/components/schemas/UserInspiration'
+            required: [category, tags]
+            properties:
+              category: { type: string }
+              tags: { type: array, maxItems: 5, items: { $ref: '#/components/schemas/PublicInspirationTag' } }
+        nextCursor: { type: [string, 'null'] }
     PublicAuthor:
       type: object
       additionalProperties: false
@@ -1428,6 +1485,10 @@ components:
         followingCount: { type: integer, format: int64, minimum: 0 }
     PublicAuthorWork:
       $ref: '#/components/schemas/PublicWorkFields'
+      required: [category, tags]
+      properties:
+        category: { type: string }
+        tags: { type: array, maxItems: 5, items: { $ref: '#/components/schemas/PublicInspirationTag' } }
       unevaluatedProperties: false
     PublicWorkFields:
       type: object

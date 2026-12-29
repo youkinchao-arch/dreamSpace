@@ -57,10 +57,16 @@ public class InspirationController {
 
   @GetMapping("/tags")
   public ResponseEntity<List<Map<String,Object>>> tags(
+      @org.springframework.web.bind.annotation.RequestParam(required=false) String category,
       @org.springframework.web.bind.annotation.RequestParam(defaultValue="") String q,
       @org.springframework.web.bind.annotation.RequestParam(defaultValue="12") int limit) {
     return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL,"no-store")
-        .body(inspirations.inspirationTagSuggestions(q, limit));
+        .body(inspirations.inspirationTagSuggestions(category, q, limit));
+  }
+
+  @org.springframework.web.bind.annotation.ExceptionHandler(org.springframework.web.method.annotation.MethodArgumentTypeMismatchException.class)
+  public ResponseEntity<Void> invalidParameter() {
+    return ResponseEntity.badRequest().header(HttpHeaders.CACHE_CONTROL,"no-store").build();
   }
 
   @GetMapping("/{assetId}/image")

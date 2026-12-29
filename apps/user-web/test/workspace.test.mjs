@@ -32,6 +32,9 @@ test('inspiration categories stay before search in one responsive horizontal con
   assert.match(desktop, /\.inspiration-toolbar-controls \.inspiration-categories\s*\{[^}]*overflow-x:\s*auto/);
   assert.match(mobile, /\.phone-workspace \.toolbar \.inspiration-toolbar-controls\s*\{[^}]*display:\s*flex/);
   assert.match(mobile, /\.phone-workspace \.toolbar \.inspiration-toolbar-controls \.search-wrap\s*\{[^}]*min-width:\s*0/);
+  assert.doesNotMatch(desktop + mobile, /\.inspiration-toolbar-controls\s*\{[^}]*(?:overflow(?:-[xy])?:\s*(auto|scroll|hidden|clip)|flex-wrap:\s*wrap)/);
+  assert.match(mobile, /\.inspiration-toolbar-controls:has\(\.search-wrap:focus-within\) \.inspiration-categories\s*\{[^}]*flex-basis:\s*0/);
+  assert.match(desktop, /\.inspiration-category:focus-visible\s*\{[^}]*outline-offset:\s*-/);
 });
 
 test('the bundled GeoNames data has unique IDs, valid coordinates and no placeholder names', () => {

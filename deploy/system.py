@@ -213,6 +213,12 @@ def ready(app, config, release):
     # An old gateway can still serve a healthy API and the same HTML mount point.
     index = release / "apps" / (side + "-web") / "dist" / "index.html"
     origin = config[side.upper() + "_PUBLIC_URL"] or f"http://{host}:{port}"
+    # Check only features declared by the release being activated. A rollback
+    # to an older user API must still be able to pass its original checks.
+    if side == "user" and "inspiration-discovery" in json.loads((release / "inventory.json").read_text()).get("features", []):
+        if not (request(port, "/api/user/inspirations/feed?category=recommended&limit=1", 200, '"items"', host, origin=origin)
+                and request(port, "/api/user/inspirations/tags?category=recommended&limit=1", 200, "[", host, origin=origin)):
+            return False
     return (request(port, "/", 200, marker, host, expected_body=index.read_bytes())
             and request(port, "/healthz", 200, "ok", host)
             and request(port, f"/api/{side}/auth/me", 401, "", host, origin=origin)

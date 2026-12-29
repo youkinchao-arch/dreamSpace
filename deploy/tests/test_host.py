@@ -266,6 +266,30 @@ class Configuration(unittest.TestCase):
                 if bind == "0.0.0.0":
                     self.assertIn("bind tcp4/0.0.0.0", gateway.gateway(cfg, "admin", self.folder))
 
+    def test_user_discovery_checks_follow_release_on_install_and_rollback(self):
+        dist = self.folder / "apps/user-web/dist"
+        dist.mkdir(parents=True)
+        (dist / "index.html").write_bytes(b'<div id="vue-root"></div>')
+        inventory = self.folder / "inventory.json"
+        cfg = {**self.cfg, "USER_BIND": "0.0.0.0", "USER_PORT": "8123",
+               "USER_PUBLIC_URL": "https://gallery.example.com"}
+        inventory.write_text('{"features":["inspiration-discovery"]}')
+        for failing in ("feed", "tags", None):
+            with self.subTest(failing=failing), patch.object(system, "request") as probe:
+                probe.side_effect = lambda port, path, *args, **kwargs: not failing or f"/inspirations/{failing}?" not in path
+                self.assertEqual(system.ready("user-api", cfg, self.folder), failing is None)
+                if failing is None:
+                    for endpoint, marker in (("feed", '"items"'), ("tags", "[")):
+                        probe.assert_any_call("8123", f"/api/user/inspirations/{endpoint}?category=recommended&limit=1",
+                                              200, marker, "127.0.0.1", origin="https://gallery.example.com")
+        inventory.write_text('{"commit":"older-release"}')
+        with patch.object(system, "request", return_value=True) as probe:
+            self.assertTrue(system.ready("user-api", cfg, self.folder))
+            self.assertFalse(any("/inspirations/" in call.args[1] for call in probe.call_args_list))
+        with patch.object(system, "request", return_value=True) as probe:
+            self.assertTrue(system.ready("generation-worker", {}, self.folder))
+            self.assertEqual(probe.call_count, 2)
+
     def test_both_sites_keep_origin_and_infer_only_same_authority_https(self):
         for role in ("admin", "user", "server", "all"):
             with self.subTest(role=role):
