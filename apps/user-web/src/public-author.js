@@ -27,7 +27,9 @@ export function publicInspiration(item, author = null) {
     likeCount: Number(item.like_count ?? item.likeCount) || 0,
     favoriteCount: Number(item.favorite_count ?? item.favoriteCount) || 0,
     liked: Boolean(item.liked), favorited: Boolean(item.favorited),
-    prompt: item.public_prompt ?? item.publicPrompt ?? '', publishedAt: item.published_at ?? item.publishedAt
+    prompt: item.public_prompt ?? item.publicPrompt ?? '', publishedAt: item.published_at ?? item.publishedAt,
+    category: item.category,
+    tags: Array.isArray(item.tags) ? item.tags.map(tag => ({ id: tag.id, slug: tag.slug, name: tag.name })).filter(tag => tag.name || tag.slug) : undefined
   };
 }
 

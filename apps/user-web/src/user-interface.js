@@ -288,7 +288,7 @@ const demoArtworks = [
     let sessionsStorageKey = '';
     const initialAuthToken = (() => { try { return localStorage.getItem(authStorageKey) || ''; } catch (error) { return ''; } })();
     const initialToday = (() => { const date = new Date(); return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`; })();
-    const state = { page: 'inspiration', previousPage: 'inspiration', query: '', selected: 0, loggedIn: false, authToken: initialAuthToken, userId: null, pendingIntent: null, currentSessionId: null, creditsRemaining: null, creditsTotal: null, frozenPoints: null, authMode: 'login', generationFilters: { query: '', time: 'all', timeFrom: '', timeTo: '', mode: 'all', operation: 'all' }, draft: newGenerationDraft() };
+    const state = { page: 'inspiration', previousPage: 'inspiration', query: '', inspirationCategory: 'recommended', selected: 0, loggedIn: false, authToken: initialAuthToken, userId: null, pendingIntent: null, currentSessionId: null, creditsRemaining: null, creditsTotal: null, frozenPoints: null, authMode: 'login', generationFilters: { query: '', time: 'all', timeFrom: '', timeTo: '', mode: 'all', operation: 'all' }, draft: newGenerationDraft() };
     const pages = { inspiration: document.getElementById('inspirationPage'), detail: document.getElementById('detailPage'), generate: document.getElementById('generatePage'), profile: document.getElementById('profilePage'), session: document.getElementById('sessionPage'), author: document.getElementById('authorPage'), login: document.getElementById('loginPage') };
     const protectedRoutes = new Set(['generate', 'profile', 'recharge', 'redeem', 'billing', 'orders']);
     let personalHome, publicAuthor, currentAuthorId = null, sessionIdentityReady = Promise.resolve();
@@ -301,7 +301,7 @@ const demoArtworks = [
     const taskRequests = new Map();
     const assetUrls = new Map();
     const assetTypes = new Map();
-    let inspirationFeed = [];
+    let inspirationFeed = [], inspirationCursor = null, inspirationLoading = false, inspirationEpoch = 0, inspirationLoadMore = false, inspirationLoadError = false;
 
     async function socialRequest(url, options = {}) {
       if (!state.loggedIn || !state.authToken) {
@@ -343,32 +343,62 @@ const demoArtworks = [
       button.setAttribute('aria-pressed', String(Boolean(following))); bindText(button.querySelector('span'), () => following ? t("social.following") : t("social.follow")); button.querySelector('svg')?.setAttribute('data-lucide', following ? 'user-minus' : 'user-plus'); if (window.lucide) lucide.createIcons();
     }
 
-    async function loadInspirationFeed() {
-      try {
-        const response = await fetch('/api/user/inspirations', { cache: 'no-store' });
-        if (!response.ok) throw new UiError("errors.inspirationLoad");
-        const items = await response.json();
-        if (!Array.isArray(items)) throw new UiError("errors.inspirationData");
-        artworks = items.map(item => publicInspiration(item));
-        shuffleInspirationFeed();
-        renderMasonry();
-      } catch {
-        artworks = [];
-        inspirationFeed = [];
-        renderMasonry();
-        showToast(() => t("errors.inspirationUnavailable"));
-      }
+    function inspirationFeedUrl(cursor = null) {
+      const params = new URLSearchParams({ category: state.inspirationCategory, limit: '24' });
+      const query = state.query.trim();
+      if (query) params.set('q', query);
+      if (cursor) params.set('cursor', cursor);
+      return `/api/user/inspirations/feed?${params}`;
     }
 
-    function shuffleInspirationFeed() {
-      const previousFirst = inspirationFeed[0];
-      inspirationFeed = [...artworks];
-      for (let index = inspirationFeed.length - 1; index > 0; index -= 1) {
-        const randomIndex = Math.floor(Math.random() * (index + 1));
-        [inspirationFeed[index], inspirationFeed[randomIndex]] = [inspirationFeed[randomIndex], inspirationFeed[index]];
+    function renderInspirationFeedState() {
+      const loadMore = document.getElementById('inspirationLoadMore');
+      const retry = document.getElementById('inspirationRetry');
+      const end = document.getElementById('inspirationFeedEnd');
+      loadMore.classList.toggle('hidden', !inspirationCursor || inspirationLoadError);
+      loadMore.disabled = inspirationLoading;
+      bindText(loadMore, () => inspirationLoading && inspirationLoadMore ? t('common.loadingMore') : t('common.loadMore'));
+      retry.classList.toggle('hidden', !inspirationLoadError);
+      end.classList.toggle('hidden', inspirationLoading || inspirationLoadError || !inspirationFeed.length || Boolean(inspirationCursor));
+    }
+
+    async function loadInspirationFeed({ more = false, retry = false } = {}) {
+      if (inspirationLoading && more && !retry) return;
+      if (!more) {
+        inspirationEpoch += 1;
+        inspirationCursor = null;
+        inspirationFeed = [];
+        artworks = [];
+        inspirationLoadError = false;
+        renderMasonry();
       }
-      if (inspirationFeed.length > 1 && inspirationFeed[0] === previousFirst) {
-        [inspirationFeed[0], inspirationFeed[1]] = [inspirationFeed[1], inspirationFeed[0]];
+      const epoch = inspirationEpoch;
+      inspirationLoading = true;
+      inspirationLoadMore = more;
+      renderInspirationFeedState();
+      try {
+        const response = await fetch(inspirationFeedUrl(more ? inspirationCursor : null), { cache: 'no-store' });
+        if (!response.ok) throw new UiError('errors.inspirationLoad');
+        const page = await response.json();
+        if (epoch !== inspirationEpoch || !page || !Array.isArray(page.items)) return;
+        const existing = new Set(inspirationFeed.map(item => item.id));
+        const added = page.items.map(item => publicInspiration(item)).filter(item => !existing.has(item.id));
+        inspirationFeed.push(...added);
+        artworks = [...inspirationFeed];
+        inspirationCursor = page.nextCursor || null;
+        inspirationLoadError = false;
+        renderMasonry();
+      } catch (error) {
+        if (epoch !== inspirationEpoch) return;
+        inspirationLoadError = true;
+        if (!more) { inspirationFeed = []; artworks = []; renderMasonry(); }
+        if (!retry) showToast(() => t('errors.inspirationUnavailable'));
+      } finally {
+        if (epoch === inspirationEpoch) {
+          inspirationLoading = false;
+          inspirationLoadMore = false;
+          renderInspirationFeedState();
+        }
       }
     }
 
@@ -476,6 +506,7 @@ const demoArtworks = [
         return [];
       }
     })();
+    let searchTagEpoch = 0, searchTagTimer = null;
 
     function saveSearchHistory() {
       try { localStorage.setItem(searchHistoryStorageKey, JSON.stringify(searchHistory)); } catch (error) { /* File previews may disable storage. */ }
@@ -506,6 +537,32 @@ const demoArtworks = [
       });
     }
 
+    async function loadSearchTagSuggestions(value = '') {
+      const host = document.getElementById('searchTagSuggestions'), list = document.getElementById('searchTagList');
+      const query = value.trim();
+      if (!query) { host.classList.add('hidden'); list.replaceChildren(); return; }
+      const epoch = ++searchTagEpoch;
+      try {
+        const response = await fetch(`/api/user/inspirations/tags?q=${encodeURIComponent(query)}&limit=8`, { cache: 'no-store' });
+        if (epoch !== searchTagEpoch || !response.ok) return;
+        const tags = await response.json();
+        if (!Array.isArray(tags) || !tags.length) { host.classList.add('hidden'); list.replaceChildren(); return; }
+        list.replaceChildren();
+        for (const tag of tags) {
+          const button = document.createElement('button');
+          button.type = 'button'; button.className = 'search-tag-chip'; button.textContent = `#${tag.name || tag.slug}`;
+          button.dataset.tagSlug = tag.slug || '';
+          button.addEventListener('click', () => {
+            const value = tag.name || tag.slug || '';
+            commitInspirationSearch(value);
+            document.getElementById('searchHistoryPanel').classList.add('hidden');
+          });
+          list.append(button);
+        }
+        host.classList.remove('hidden');
+      } catch { if (epoch === searchTagEpoch) host.classList.add('hidden'); }
+    }
+
     function commitInspirationSearch(value) {
       const query = value.trim();
       if (!query) return;
@@ -516,7 +573,18 @@ const demoArtworks = [
       saveSearchHistory();
       renderSearchHistory();
       document.getElementById('searchHistoryPanel').classList.add('hidden');
-      renderMasonry();
+      void loadInspirationFeed();
+    }
+
+    function setInspirationCategory(category) {
+      if (!category || category === state.inspirationCategory) return;
+      state.inspirationCategory = category;
+      document.querySelectorAll('.inspiration-category').forEach(button => {
+        const active = button.dataset.category === category;
+        button.classList.toggle('active', active);
+        button.setAttribute('aria-pressed', String(active));
+      });
+      void loadInspirationFeed();
     }
 
     function route(page, options = {}) {
@@ -632,9 +700,7 @@ const demoArtworks = [
 
     function renderMasonry() {
       const grid = document.getElementById('masonry');
-      const query = state.query.trim().toLowerCase();
-      const english = document.documentElement.lang === 'en';
-      const visible = inspirationFeed.filter(item => !query || `${item.title} ${item.author} ${item.prompt}`.toLowerCase().includes(query));
+      const visible = inspirationFeed;
       grid.innerHTML = visible.map(item => {
         const index = artworks.indexOf(item), safe = escapePublicText;
         const author = safe(item.authorIsDefault ? t('profile.creator') : item.author);
@@ -662,6 +728,7 @@ const demoArtworks = [
       bindText(document.getElementById('emptyTitle'), () => t("explore.noResults"));
       bindText(document.getElementById('emptyCopy'), () => t("explore.noResultsHelp"));
       grid.querySelectorAll('[data-art-index]').forEach(card => card.addEventListener('click', () => openDetail(Number(card.dataset.artIndex), artworks, null)));
+      renderInspirationFeedState();
     }
 
     function closePublicDetail() {
@@ -699,6 +766,23 @@ const demoArtworks = [
       bindAttr(authorLink, 'aria-label', () => t("profile.viewNamedAuthor", {p0: item.authorIsDefault?t('profile.creator'):item.author}));
       document.getElementById('detailTitle').textContent = item.title;
       bindText(document.getElementById('detailDate'), () => item.publishedAt ? (t("explore.publishedDate", {p0: new Date(item.publishedAt).toLocaleDateString(getLocale())})) : (t("explore.publicInspiration")));
+      const detailTagsSection = document.getElementById('detailTagsSection'), detailTags = document.getElementById('detailTags');
+      detailTags.replaceChildren();
+      const tags = Array.isArray(item.tags) ? item.tags : [];
+      detailTagsSection.classList.toggle('hidden', !tags.length);
+      for (const tag of tags) {
+        const chip = document.createElement('button');
+        chip.type = 'button'; chip.className = 'detail-tag-chip'; chip.textContent = `#${tag.name || tag.slug}`;
+        chip.addEventListener('click', () => {
+          detailTagsSection.classList.add('hidden');
+          state.query = tag.name || tag.slug || '';
+          document.getElementById('inspirationSearch').value = state.query;
+          document.getElementById('searchClear').classList.remove('hidden');
+          route('inspiration', { skipAuth: true });
+          void loadInspirationFeed();
+        });
+        detailTags.append(chip);
+      }
       document.getElementById('detailPrompt').textContent = item.prompt;
       document.getElementById('detailPrompt').classList.add('prompt-text-collapsed');
       document.getElementById('detailPromptToggle').classList.add('hidden');
@@ -2112,10 +2196,13 @@ const demoArtworks = [
     document.getElementById('inspirationSearch').addEventListener('input', event => {
       state.query = event.target.value;
       document.getElementById('searchClear').classList.toggle('hidden', !state.query);
-      renderMasonry();
+      loadSearchTagSuggestions(state.query);
+      clearTimeout(searchTagTimer);
+      searchTagTimer = setTimeout(() => void loadInspirationFeed(), 260);
     });
     document.getElementById('inspirationSearch').addEventListener('focus', () => {
       renderSearchHistory();
+      loadSearchTagSuggestions(document.getElementById('inspirationSearch').value);
       document.getElementById('searchHistoryPanel').classList.remove('hidden');
     });
     document.querySelector('.search-wrap').addEventListener('keydown', event => {
@@ -2142,9 +2229,16 @@ const demoArtworks = [
       input.value = '';
       if (workspace.compact) input.focus();
       event.currentTarget.classList.add('hidden');
-      renderMasonry();
+      loadSearchTagSuggestions('');
+      void loadInspirationFeed();
     });
-    document.getElementById('resetSearch').addEventListener('click', () => { state.query = ''; document.getElementById('inspirationSearch').value = ''; renderMasonry(); });
+    document.querySelectorAll('.inspiration-category').forEach(button => button.addEventListener('click', () => setInspirationCategory(button.dataset.category)));
+    document.getElementById('inspirationLoadMore').addEventListener('click', () => void loadInspirationFeed({ more: true }));
+    document.getElementById('inspirationRetry').addEventListener('click', () => void loadInspirationFeed({ more: Boolean(inspirationFeed.length), retry: true }));
+    document.getElementById('resetSearch').addEventListener('click', () => {
+      state.query = ''; document.getElementById('inspirationSearch').value = ''; document.getElementById('searchClear').classList.add('hidden');
+      void loadInspirationFeed();
+    });
     document.getElementById('detailClose').addEventListener('click', closePublicDetail);
     document.getElementById('detailPromptToggle').addEventListener('click', () => {
       const prompt = document.getElementById('detailPrompt'), toggle = document.getElementById('detailPromptToggle');

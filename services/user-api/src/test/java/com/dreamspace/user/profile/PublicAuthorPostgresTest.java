@@ -6,6 +6,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.UUID;
 import java.util.HashSet;
+import java.util.List;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -122,5 +123,31 @@ class PublicAuthorPostgresTest {
     assertEquals("/api/user/authors/"+owner+"/avatar",authors.profile(owner).avatarUrl());assertEquals("user-avatars/internal.png",authors.avatarKey(owner));
     var feed=new InspirationController(jdbc,mock(ObjectStorage.class)).list();assertEquals("no-store",feed.getHeaders().getCacheControl());
     assertFalse(feed.getBody().toString().contains("user-avatars/"));assertEquals(0,jdbc.queryForObject("select count(*) from user_profile_audits",Integer.class));
+  }
+
+  @Test void discoveryFeedFiltersByCategorySearchAndTagAndReturnsStableCursor() {
+    UUID design = published(owner), portrait = published(owner);
+    UUID designTask = jdbc.queryForObject("select a.task_id from generation_assets a join inspiration_items i on i.asset_id=a.id where i.id=?", UUID.class, design);
+    UUID portraitTask = jdbc.queryForObject("select a.task_id from generation_assets a join inspiration_items i on i.asset_id=a.id where i.id=?", UUID.class, portrait);
+    UUID designTag = jdbc.queryForObject("select id from inspiration_tags where slug='design'", UUID.class);
+    UUID portraitTag = jdbc.queryForObject("select id from inspiration_tags where slug='portrait'", UUID.class);
+    jdbc.update("insert into generation_task_tags(task_id,tag_id,position) values(?,?,0)", designTask, designTag);
+    jdbc.update("insert into generation_task_tags(task_id,tag_id,position) values(?,?,0)", portraitTask, portraitTag);
+    jdbc.update("update inspiration_items set category='设计',title='海报设计' where id=?", design);
+    jdbc.update("update inspiration_items set category='人像',title='人物肖像' where id=?", portrait);
+    var byCategory = authors.inspirationFeed("design", null, null, null, 24);
+    assertEquals(List.of(design), byCategory.items().stream().map(row -> row.get("id")).toList());
+    assertEquals("设计", byCategory.items().getFirst().get("category"));
+    assertEquals("design", ((java.util.Map<?,?>) ((List<?>) byCategory.items().getFirst().get("tags")).getFirst()).get("slug"));
+    assertEquals(List.of(portrait), authors.inspirationFeed("portrait", "portrait", "人物", null, 24).items().stream().map(row -> row.get("id")).toList());
+    assertEquals(List.of(design), authors.inspirationFeed(null, null, "海报", null, 24).items().stream().map(row -> row.get("id")).toList());
+  }
+
+  @Test void discoveryFeedRejectsInvalidParametersAndTagSuggestionsMatchAliases() {
+    assertThrows(ResponseStatusException.class, () -> authors.inspirationFeed("unknown", null, null, null, 24));
+    assertThrows(ResponseStatusException.class, () -> authors.inspirationFeed(null, null, "x".repeat(121), null, 24));
+    assertThrows(ResponseStatusException.class, () -> authors.inspirationFeed(null, null, null, "%%%", 24));
+    assertEquals("portrait", authors.inspirationTagSuggestions("人像摄影", 12).getFirst().get("slug"));
+    assertEquals("design", authors.inspirationTagSuggestions("des", 12).getFirst().get("slug"));
   }
 }

@@ -36,4 +36,22 @@ class PublicAuthorHttpTest {
     when(storage.exists("private-key.png")).thenReturn(true);when(storage.get("private-key.png")).thenReturn(new ByteArrayInputStream(new byte[]{1,2}));
     mvc.perform(get("/api/user/authors/"+id+"/avatar")).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store")).andExpect(header().string("X-Content-Type-Options","nosniff")).andExpect(content().contentType("image/png"));
   }
+
+  @Test void discoveryEndpointsExposeStablePageAndPublicTagSuggestions() throws Exception {
+    var service=mock(PublicAuthorService.class); var id=UUID.randomUUID();
+    when(service.inspirationFeed("design", "design", "poster", null, 24)).thenReturn(
+        new PublicAuthorService.InspirationPage(List.of(java.util.Map.of("id",id,"title","公开海报","category","设计",
+            "tags",List.of(java.util.Map.of("slug","design","name","设计")))),"next"));
+    when(service.inspirationTagSuggestions("des",12)).thenReturn(List.of(java.util.Map.of("id",id,"slug","design","name","设计")));
+    var mvc=MockMvcBuilders.standaloneSetup(new com.dreamspace.user.operations.InspirationController(mock(org.springframework.jdbc.core.JdbcTemplate.class),mock(ObjectStorage.class),service)).build();
+    mvc.perform(get("/api/user/inspirations/feed").param("category","design").param("tag","design").param("q","poster").param("limit","24"))
+        .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+        .andExpect(jsonPath("$.items[0].category").value("设计"))
+        .andExpect(jsonPath("$.items[0].tags[0].slug").value("design"))
+        .andExpect(jsonPath("$.nextCursor").value("next"));
+    mvc.perform(get("/api/user/inspirations/tags").param("q","des").param("limit","12"))
+        .andExpect(status().isOk()).andExpect(jsonPath("$[0].slug").value("design"));
+    verify(service).inspirationFeed("design","design","poster",null,24);
+    verify(service).inspirationTagSuggestions("des",12);
+  }
 }
