@@ -1,6 +1,7 @@
 """Exercise schema safety with local *disposable* PostgreSQL databases and the release JDBC driver."""
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 import secrets
@@ -13,6 +14,62 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from build import BASE_ENV, BOOT, ROOT, jar_path
 from settings import identity
+
+
+def check_v52_upgrade(work, sql, inventory, check):
+    # Only the disposable copy is changed. Keep the fixture at V51 even after later releases.
+    migrations = work / "database/migrations"
+    v52 = migrations / "V52__multi_ai_tag_models.sql"
+    digest = hashlib.sha256(v52.read_bytes()).hexdigest()
+    assert digest == "7c6c34150538db20039ea48bb5b6160568dc602daee03821204a2b53906da1b8"
+    for path in sorted(migrations.glob("V*__*.sql")):
+        if int(path.name[1:].split("__")[0]) > 51:
+            path.rename(work / path.name)
+    inventory()
+    template = "ds_v51_" + secrets.token_hex(6)
+    subprocess.run(["createdb", template], check=True)
+    url = "jdbc:postgresql://127.0.0.1:55493/"
+    check("init", {"DATABASE_URL": url + template})
+    ledger = "SELECT * FROM dreamspace_schema_history ORDER BY version"
+    old_ledger = "SELECT * FROM dreamspace_schema_history WHERE version <= 51 ORDER BY version"
+    history = sql(template, ledger)
+    (work / v52.name).rename(v52)
+    inventory()
+
+    for name, display in [(" " + "甲" * 123 + " ", "甲" * 123 + " 标签分析"),
+                          ("乙" * 124, "乙" * 124), ("丙" * 128, "丙" * 128)]:
+        db = "ds_v52_" + secrets.token_hex(6)
+        subprocess.run(["createdb", "--template", template, db], check=True)
+        target = {"DATABASE_URL": url + db}
+        sql(db, f"""UPDATE ai_tag_model_config SET provider_name='{name}', provider_code='test',
+            provider_model_id='fixture', protocol='custom', base_url='https://example.invalid',
+            encrypted_api_key='test-only', timeout_ms=9000, max_retries=2, version=7, updated_by='fixture'
+            WHERE id=1""")
+        legacy = "SELECT * FROM ai_tag_model_config"
+        before = sql(db, legacy)
+        if len(name) == 128:
+            # A failure after copying the longest name must roll the whole batch back to V51.
+            failure = migrations / "V999__failure.sql"
+            failure.write_text("SELECT 5/0;")
+            inventory()
+            assert "V999" in check("upgrade", target, fail=True)
+            assert sql(db, ledger) == history and sql(db, legacy) == before
+            assert sql(db, "SELECT to_regclass('public.ai_tag_model_configs') IS NULL") == "t"
+            failure.unlink()
+            inventory()
+        check("upgrade", target)
+        assert sql(db, old_ledger) == history
+        assert sql(db, "SELECT filename,sha256 FROM dreamspace_schema_history WHERE version=52") == f"{v52.name}|{digest}"
+        assert sql(db, """SELECT m.display_name,m.model_code,m.status,(to_jsonb(c)-'id') <@ to_jsonb(m)
+            FROM ai_tag_model_configs m CROSS JOIN ai_tag_model_config c""") == f"{display}|AI_TAG_DEFAULT|active|t"
+        models = "SELECT * FROM ai_tag_model_configs ORDER BY id"
+        after = sql(db, models), sql(db, ledger)
+        check("upgrade", target)
+        check("verify", target)
+        assert (sql(db, models), sql(db, ledger)) == after and sql(db, legacy) == before
+        assert sql(db, """SELECT enabled,(SELECT count(*) FROM generation_tasks),
+            (SELECT count(*) FROM credit_transactions) FROM system_tag_analysis_settings""") == "f|0|0"
+    print("PASS V51 to V52: 123/124/128 characters, original settings and ledger, rollback, retry, idempotence")
 
 
 def test(release, helper):
@@ -78,7 +135,8 @@ def test(release, helper):
         assert sql(db, """SELECT to_regclass('public.ai_tag_model_configs') IS NOT NULL
             AND to_regclass('public.ai_tag_model_configs_audits') IS NOT NULL""") == "t"
         assert sql(db, "SELECT count(*) FROM ai_tag_model_configs WHERE status='active'") == "0"
-        assert sql(db, "SELECT count(*) FROM ai_tag_model_configs WHERE model_code='AI_TAG_DEFAULT' AND status='disabled'") == "1"
+        assert sql(db, """SELECT count(*) FROM ai_tag_model_configs WHERE model_code='AI_TAG_DEFAULT'
+            AND display_name='AI 标签分析' AND status='disabled'""") == "1"
         assert sql(db, "SELECT count(*) FROM system_tag_analysis_settings WHERE id=1 AND enabled=false") == "1"
         assert sql(db, """SELECT string_agg(name,',' ORDER BY CASE slug
             WHEN 'design' THEN 1 WHEN 'portrait' THEN 2 WHEN 'anime' THEN 3
@@ -174,6 +232,7 @@ def test(release, helper):
         assert sql(empty, audit).split("|")[2:] == ["SUPER_ADMIN"]
         assert sql(empty, "SELECT count(*) FROM dreamspace_schema_history") == str(expected)
         print("PASS migration rollback, serialized account bootstrap, manual RBAC preservation, admin transaction recovery, key/role guard, drift, upgrade, downgrade refusal and unmanaged DB")
+        check_v52_upgrade(work, sql, inventory, check)
 
 
 if __name__ == "__main__":

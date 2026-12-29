@@ -4,6 +4,8 @@
 
 ## Linux 一键安装
 
+**已有主机请走[升级流程](docs/operations/deployment.md#升级回退和故障处理)**。先确认原管理机的迁移版本和备份。V50、V51 升到 V52 需要管理机执行新增迁移，已在 V52 的主机按相同清单升级。完成后按[发布验证清单](docs/operations/deployment.md#发布验证清单)核对。
+
 准备好 **PostgreSQL 15+ 专用空库、独立 Redis 和私有 S3 兼容存储桶**。在 x86_64 Linux 主机执行下面这一行。已登录 root 时去掉 `sudo`。
 
 ```bash

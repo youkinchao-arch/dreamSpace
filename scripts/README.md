@@ -45,7 +45,7 @@ node .runtime/local-services.mjs check
 
 - `backup-postgres.sh`：创建 custom format 备份及 SHA-256/manifest。
 - `backup-postgres-status.sh`：只读检查备份归档、校验文件和 manifest。
-- `verify-postgres-backup.sh`：恢复到临时数据库并核对核心计数，完成后删除临时库。
+- `verify-postgres-backup.sh` 仅在[隔离实例](../docs/operations-postgres-backup.md#在隔离实例演练恢复)执行。它在同一主机和端口读取比对库、创建临时库、恢复并核对核心计数，退出时尝试删除临时库。
 - `prune-postgres-backups.sh`：默认 dry-run；只有显式 `--apply` 才清理过期归档。
 - `backup-postgres-job.sh`：按备份、状态检查、清理顺序运行，并拒绝并发作业。
 

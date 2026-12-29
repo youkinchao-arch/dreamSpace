@@ -1,6 +1,6 @@
 # PostgreSQL 数据库
 
-要求 PostgreSQL 15+、UTF-8 和 pgcrypto。仅 [migrations](migrations) 是执行目录。按整数版本号升序执行 48 个文件，最高 V51。保留版本间隔及 V20 和 V23 的幂等重复列语句。[历史目录](legacy-migrations/README.md) 中的 SQL 不参加迁移。V15 含显式事务边界。
+要求 PostgreSQL 15+、UTF-8 和 pgcrypto。仅 [migrations](migrations) 是执行目录。按整数版本号升序执行 49 个文件，最高 V52。保留版本间隔及 V20 和 V23 的幂等重复列语句。[历史目录](legacy-migrations/README.md) 中的 SQL 不参加迁移。V15 含显式事务边界。
 
 ## 主机安装
 
@@ -16,6 +16,12 @@
 V50 新增任务核对表及调度索引。迁移不会更改任务或账务。升级前尚未结算的待核对任务由授权人员[逐笔核对](../docs/guide/admin.md#处理预占中的任务)。
 
 V51 新增独立 AI 标签模型配置及非敏感审计、默认关闭的标签分析设置、系统标签和生成任务标签关联。它不写入图片生图 `model_endpoints`，不调用外部模型，也不修改既有任务、提示词或账务。标签分析开关在执行器接入前不可开启。
+
+V52 新增多模型表 `ai_tag_model_configs` 和审计表 `ai_tag_model_configs_audits`。旧表 `ai_tag_model_config` 保留，原配置复制为 `AI_TAG_DEFAULT`，同时最多启用一条。全新安装的默认配置停用。灵感分类、搜索与标签建议在 V52 上无需额外迁移。
+
+[主机安装器](../deploy/runtime/Database.java)仅在执行未应用的原版 `V52__multi_ai_tag_models.sql` 时按文件名和 SHA-256 匹配，在内存中处理显示名。厂商名称去掉首尾空格后为空时用“AI 标签分析”，1～123 个字符时追加“ 标签分析”，124～128 个字符时只用去空格后的名称。`provider_name` 原值、其他配置和原文件校验值都保留。直接用 `psql -f` 不经过这一步，请按[主机升级流程](../docs/operations/deployment.md#升级回退和故障处理)操作。
+
+V52 提交后，旧表仍在，但只含 V51 的程序无法通过账本核验。请勿删除表、修改历史 SQL 或回写账本来降级。参见[发布与回退](../docs/operations/runbook.md#发布与回退)。
 
 ## 隔离测试库
 
