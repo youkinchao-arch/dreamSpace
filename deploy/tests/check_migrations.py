@@ -75,6 +75,10 @@ def test(release, helper):
         assert not first.returncode and not second.returncode, results
         assert sql(db, "SELECT count(*) FROM dreamspace_schema_history") == str(expected)
         assert sql(db, "SELECT count(*) FROM ai_tag_model_config WHERE id=1 AND provider_code='' AND encrypted_api_key IS NULL") == "1"
+        assert sql(db, """SELECT to_regclass('public.ai_tag_model_configs') IS NOT NULL
+            AND to_regclass('public.ai_tag_model_configs_audits') IS NOT NULL""") == "t"
+        assert sql(db, "SELECT count(*) FROM ai_tag_model_configs WHERE status='active'") == "0"
+        assert sql(db, "SELECT count(*) FROM ai_tag_model_configs WHERE model_code='AI_TAG_DEFAULT' AND status='disabled'") == "1"
         assert sql(db, "SELECT count(*) FROM system_tag_analysis_settings WHERE id=1 AND enabled=false") == "1"
         assert sql(db, """SELECT string_agg(name,',' ORDER BY CASE slug
             WHEN 'design' THEN 1 WHEN 'portrait' THEN 2 WHEN 'anime' THEN 3

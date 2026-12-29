@@ -3,14 +3,21 @@ package com.dreamspace.admin.models;
 import com.dreamspace.shared.security.CredentialCipher;
 import java.net.URI;
 import java.security.MessageDigest;
+import java.sql.ResultSet;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -32,7 +39,8 @@ public class AiTagModelAdminController {
     this.cipher = new CredentialCipher(activeKey, previousKeys);
   }
 
-  @GetMapping
+  /** Legacy singleton read kept for rollback and older internal callers. */
+  @GetMapping("/legacy")
   public AiTagModelView get() {
     return jdbc.queryForObject("""
         select provider_code,provider_name,provider_model_id,protocol,base_url,
@@ -81,6 +89,243 @@ public class AiTagModelAdminController {
     jdbc.update("insert into ai_tag_model_configuration_audits(id,changed_by,before_state,after_state) values(?,?,?::jsonb,?::jsonb)", UUID.randomUUID(), actor, before, after);
     return view(providerCode, providerName, modelId, protocol, baseUrl, true, timeout, retries, version + 1,
         actor, String.valueOf(afterRow.get("updated_at")));
+  }
+
+  @GetMapping
+  public List<AiTagModelConfigView> listConfigs() {
+    return jdbc.query("""
+        select id,display_name,model_code,provider_code,provider_name,provider_model_id,
+               protocol,base_url,encrypted_api_key,timeout_ms,max_retries,status,version,
+               updated_by,updated_at
+        from ai_tag_model_configs
+        order by case when status='active' then 0 else 1 end, display_name, model_code
+        """, (rs, row) -> configView(rs));
+  }
+
+  @PostMapping
+  @Transactional
+  public AiTagModelConfigView createConfig(@RequestBody AiTagModelConfigRequest request,
+      @RequestAttribute(name="dreamspace.admin.employeeNo", required=false) String employeeNo) {
+    validateConfigRequest(request, true);
+    String actor = actor(employeeNo);
+    String modelCode = identifier(request.modelCode(), "内部模型编码");
+    if (jdbc.queryForObject("select count(*) from ai_tag_model_configs where model_code=?", Long.class, modelCode) > 0) {
+      throw bad("内部模型编码已存在");
+    }
+    String id = UUID.randomUUID().toString();
+    String displayName = text(request.displayName(), 128, "模型显示名称");
+    String providerCode = identifier(request.providerCode(), "厂商编码");
+    String providerName = text(request.providerName(), 128, "厂商名称");
+    String modelId = text(request.providerModelId(), 128, "厂商模型名称");
+    String protocol = protocol(request.protocol());
+    String baseUrl = baseUrl(request.baseUrl());
+    int timeout = timeout(request.timeoutMs());
+    int retries = retries(request.maxRetries());
+    String encrypted = encrypt(requiredKey(request.apiKey()));
+    String status = Boolean.TRUE.equals(request.enabled()) ? "active" : "disabled";
+    String before = null;
+    if ("active".equals(status)) jdbc.update("update ai_tag_model_configs set status='disabled',version=version+1,updated_by=?,updated_at=now()", actor);
+    jdbc.update("""
+        insert into ai_tag_model_configs(id,display_name,model_code,provider_code,provider_name,
+          provider_model_id,protocol,base_url,encrypted_api_key,timeout_ms,max_retries,status,
+          version,updated_by,updated_at)
+        values(?::uuid,?,?,?,?,?,?,?,?,?,?,?,1,?,now())
+        """, id, displayName, modelCode, providerCode, providerName, modelId, protocol, baseUrl,
+        encrypted, timeout, retries, status, actor);
+    AiTagModelConfigView after = configById(UUID.fromString(id));
+    audit(UUID.fromString(id), modelCode, actor, before, snapshot(after));
+    syncLegacySingleton();
+    return after;
+  }
+
+  @PutMapping("/{id}")
+  @Transactional
+  public AiTagModelConfigView updateConfig(@PathVariable UUID id, @RequestBody AiTagModelConfigRequest request,
+      @RequestAttribute(name="dreamspace.admin.employeeNo", required=false) String employeeNo) {
+    validateConfigRequest(request, false);
+    String actor = actor(employeeNo);
+    Map<String,Object> current = configRow(id);
+    long currentVersion = ((Number) current.get("version")).longValue();
+    if (request.expectedVersion() == null || request.expectedVersion() != currentVersion) {
+      throw new ResponseStatusException(HttpStatus.CONFLICT, "标签分析模型配置已被其他管理员更新，请刷新后重试");
+    }
+    String modelCode = identifier(request.modelCode(), "内部模型编码");
+    Long duplicate = jdbc.queryForObject("select count(*) from ai_tag_model_configs where model_code=? and id<>?", Long.class, modelCode, id);
+    if (duplicate != null && duplicate > 0) throw bad("内部模型编码已存在");
+    String providerCode = identifier(request.providerCode(), "厂商编码");
+    String providerName = text(request.providerName(), 128, "厂商名称");
+    String providerModelId = text(request.providerModelId(), 128, "厂商模型名称");
+    String protocol = protocol(request.protocol());
+    String baseUrl = baseUrl(request.baseUrl());
+    int timeout = timeout(request.timeoutMs());
+    int retries = retries(request.maxRetries());
+    String suppliedKey = safeKey(request.apiKey());
+    boolean keyExists = current.get("encrypted_api_key") != null;
+    boolean targetChanged = !providerCode.equals(current.get("provider_code"))
+        || !protocol.equals(current.get("protocol")) || !baseUrl.equals(current.get("base_url"));
+    if (suppliedKey == null && (!keyExists || targetChanged)) throw bad("首次配置或变更厂商、协议、API 地址时必须填写 API Key");
+    String encrypted = suppliedKey == null ? String.valueOf(current.get("encrypted_api_key")) : encrypt(suppliedKey);
+    String before = snapshot(current);
+    String status = Boolean.TRUE.equals(request.enabled()) ? "active" : "disabled";
+    jdbc.queryForList("select id from ai_tag_model_configs for update");
+    if ("active".equals(status)) jdbc.update("update ai_tag_model_configs set status='disabled',updated_by=?,updated_at=now() where id<>?", actor, id);
+    jdbc.update("""
+        update ai_tag_model_configs set display_name=?,model_code=?,provider_code=?,provider_name=?,
+          provider_model_id=?,protocol=?,base_url=?,encrypted_api_key=?,timeout_ms=?,max_retries=?,
+          status=?,version=version+1,updated_by=?,updated_at=now() where id=?
+        """, text(request.displayName(), 128, "模型显示名称"), modelCode, providerCode, providerName,
+        providerModelId, protocol, baseUrl, encrypted, timeout, retries, status, actor, id);
+    AiTagModelConfigView after = configById(id);
+    audit(id, modelCode, actor, before, snapshot(after));
+    syncLegacySingleton();
+    return after;
+  }
+
+  @PatchMapping("/{id}")
+  @Transactional
+  public AiTagModelConfigView toggleConfig(@PathVariable UUID id, @RequestBody ToggleConfigRequest request,
+      @RequestAttribute(name="dreamspace.admin.employeeNo", required=false) String employeeNo) {
+    if (request == null || request.enabled() == null) throw bad("必须填写启用状态");
+    String actor = actor(employeeNo);
+    Map<String,Object> current = configRow(id);
+    long version = ((Number) current.get("version")).longValue();
+    if (request.expectedVersion() == null || request.expectedVersion() != version) {
+      throw new ResponseStatusException(HttpStatus.CONFLICT, "标签分析模型配置已被其他管理员更新，请刷新后重试");
+    }
+    String before = snapshot(current);
+    jdbc.queryForList("select id from ai_tag_model_configs for update");
+    if (request.enabled()) jdbc.update("update ai_tag_model_configs set status='disabled',updated_by=?,updated_at=now() where id<>?", actor, id);
+    jdbc.update("update ai_tag_model_configs set status=?,version=version+1,updated_by=?,updated_at=now() where id=?",
+        request.enabled() ? "active" : "disabled", actor, id);
+    AiTagModelConfigView after = configById(id);
+    audit(id, after.modelCode(), actor, before, snapshot(after));
+    syncLegacySingleton();
+    return after;
+  }
+
+  @DeleteMapping("/{id}")
+  @Transactional
+  public void deleteConfig(@PathVariable UUID id,
+      @RequestAttribute(name="dreamspace.admin.employeeNo", required=false) String employeeNo) {
+    String actor = actor(employeeNo);
+    Map<String,Object> current = configRow(id);
+    if ("active".equals(current.get("status"))) throw bad("启用中的模型不能删除，请先停用");
+    String modelCode = String.valueOf(current.get("model_code"));
+    String before = snapshot(current);
+    if (jdbc.update("delete from ai_tag_model_configs where id=?", id) != 1) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "模型不存在");
+    audit(id, modelCode, actor, before, "{\"deleted\":true,\"modelCode\":\"" + safeJson(modelCode) + "\"}");
+    syncLegacySingleton();
+  }
+
+  private void validateConfigRequest(AiTagModelConfigRequest request, boolean creating) {
+    if (request == null) throw bad("缺少 AI 标签分析模型配置");
+    text(request.displayName(), 128, "模型显示名称");
+    identifier(request.modelCode(), "内部模型编码");
+    identifier(request.providerCode(), "厂商编码");
+    text(request.providerName(), 128, "厂商名称");
+    text(request.providerModelId(), 128, "厂商模型名称");
+    protocol(request.protocol());
+    baseUrl(request.baseUrl());
+    timeout(request.timeoutMs());
+    retries(request.maxRetries());
+    if (request.enabled() == null) throw bad("必须填写启用状态");
+    if (creating && safeKey(request.apiKey()) == null) throw bad("新增模型必须填写 API Key");
+  }
+
+  private Map<String,Object> configRow(UUID id) {
+    try {
+      return jdbc.queryForMap("select * from ai_tag_model_configs where id=? for update", id);
+    } catch (EmptyResultDataAccessException missing) {
+      throw new ResponseStatusException(HttpStatus.NOT_FOUND, "标签分析模型不存在");
+    }
+  }
+
+  private AiTagModelConfigView configById(UUID id) {
+    try {
+      return jdbc.queryForObject("""
+          select id,display_name,model_code,provider_code,provider_name,provider_model_id,
+                 protocol,base_url,encrypted_api_key,timeout_ms,max_retries,status,version,
+                 updated_by,updated_at
+          from ai_tag_model_configs where id=?
+          """, (rs, row) -> configView(rs), id);
+    } catch (EmptyResultDataAccessException missing) {
+      throw new ResponseStatusException(HttpStatus.NOT_FOUND, "标签分析模型不存在");
+    }
+  }
+
+  private AiTagModelConfigView configView(ResultSet rs) throws java.sql.SQLException {
+    boolean keyConfigured = rs.getString("encrypted_api_key") != null;
+    boolean configured = !rs.getString("provider_code").isBlank()
+        && !rs.getString("provider_name").isBlank()
+        && !rs.getString("provider_model_id").isBlank()
+        && !rs.getString("base_url").isBlank() && keyConfigured;
+    return new AiTagModelConfigView(rs.getObject("id", UUID.class), rs.getString("display_name"),
+        rs.getString("model_code"), rs.getString("provider_code"), rs.getString("provider_name"),
+        rs.getString("provider_model_id"), rs.getString("protocol"), rs.getString("base_url"),
+        keyConfigured, configured, rs.getInt("timeout_ms"), rs.getInt("max_retries"),
+        rs.getString("status"), rs.getLong("version"), rs.getString("updated_by"),
+        rs.getObject("updated_at").toString());
+  }
+
+  private String snapshot(AiTagModelConfigView value) {
+    return "{\"id\":\"" + value.id() + "\",\"displayName\":\"" + safeJson(value.displayName())
+        + "\",\"modelCode\":\"" + safeJson(value.modelCode()) + "\",\"providerCode\":\""
+        + safeJson(value.providerCode()) + "\",\"providerModelId\":\"" + safeJson(value.providerModelId())
+        + "\",\"protocol\":\"" + safeJson(value.protocol()) + "\",\"baseUrl\":\""
+        + safeJson(value.baseUrl()) + "\",\"status\":\"" + value.status() + "\",\"keyConfigured\":"
+        + value.keyConfigured() + ",\"timeoutMs\":" + value.timeoutMs() + ",\"maxRetries\":"
+        + value.maxRetries() + "}";
+  }
+
+  private void audit(UUID id, String modelCode, String actor, String before, String after) {
+    jdbc.update("""
+        insert into ai_tag_model_configs_audits(id,model_id,model_code,changed_by,before_state,after_state)
+        values(?,?,?,?,?::jsonb,?::jsonb)
+        """, UUID.randomUUID(), id, modelCode, actor, before, after);
+  }
+
+  /** Keep the original singleton row current so an emergency rollback remains readable. */
+  private void syncLegacySingleton() {
+    var active = jdbc.queryForList("""
+        select provider_code,provider_name,provider_model_id,protocol,base_url,encrypted_api_key,
+               timeout_ms,max_retries,version,updated_by
+        from ai_tag_model_configs where status='active' order by updated_at desc limit 1
+        """);
+    if (active.isEmpty()) {
+      jdbc.update("""
+          update ai_tag_model_config set provider_code='',provider_name='',provider_model_id='',
+            protocol='openai_chat',base_url='',encrypted_api_key=null,timeout_ms=30000,max_retries=1,
+            version=version+1,updated_by='multi-config-sync',updated_at=now() where id=1
+          """);
+      return;
+    }
+    Map<String,Object> row = active.getFirst();
+    jdbc.update("""
+        update ai_tag_model_config set provider_code=?,provider_name=?,provider_model_id=?,protocol=?,
+          base_url=?,encrypted_api_key=?,timeout_ms=?,max_retries=?,version=version+1,
+          updated_by=?,updated_at=now() where id=1
+        """, row.get("provider_code"), row.get("provider_name"), row.get("provider_model_id"),
+        row.get("protocol"), row.get("base_url"), row.get("encrypted_api_key"), row.get("timeout_ms"),
+        row.get("max_retries"), "multi-config-sync");
+  }
+
+  private String actor(String employeeNo) { return employeeNo == null || employeeNo.isBlank() ? "unknown" : employeeNo; }
+  private String requiredKey(String value) {
+    String normalized = safeKey(value);
+    if (normalized == null) throw bad("新增模型必须填写 API Key");
+    return normalized;
+  }
+  private String protocol(String value) {
+    if (!"openai_chat".equals(value) && !"custom".equals(value)) throw bad("协议类型无效");
+    return value;
+  }
+  private int timeout(Integer value) {
+    if (value == null || value < 1000 || value > 300000) throw bad("超时超出允许范围");
+    return value;
+  }
+  private int retries(Integer value) {
+    if (value == null || value < 0 || value > 5) throw bad("失败重试次数超出允许范围");
+    return value;
   }
 
   private AiTagModelView view(String providerCode, String providerName, String modelId, String protocol,
@@ -139,4 +384,12 @@ public class AiTagModelAdminController {
   public record AiTagModelView(String providerCode, String providerName, String providerModelId,
       String protocol, String baseUrl, boolean keyConfigured, boolean configured, int timeoutMs,
       int maxRetries, long version, String updatedBy, String updatedAt) {}
+  public record AiTagModelConfigRequest(String displayName, String modelCode, String providerCode,
+      String providerName, String providerModelId, String protocol, String baseUrl, String apiKey,
+      Integer timeoutMs, Integer maxRetries, Boolean enabled, Long expectedVersion) {}
+  public record ToggleConfigRequest(Boolean enabled, Long expectedVersion) {}
+  public record AiTagModelConfigView(UUID id, String displayName, String modelCode, String providerCode,
+      String providerName, String providerModelId, String protocol, String baseUrl, boolean keyConfigured,
+      boolean configured, int timeoutMs, int maxRetries, String status, long version, String updatedBy,
+      String updatedAt) {}
 }
