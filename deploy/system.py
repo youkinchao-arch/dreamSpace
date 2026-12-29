@@ -183,10 +183,15 @@ def state():
     return VERSIONS / value["current"], (VERSIONS / value["previous"] if value["previous"] else None)
 
 
-def request(port, path, expected, marker="", host="127.0.0.1", *, expected_body=None, origin=None):
+def request(port, path, expected, marker="", host="127.0.0.1", *, expected_body=None, origin=None, payload=None):
     conn = HTTPConnection(host, int(port), timeout=3)
     try:
-        conn.request("GET", path, headers={"Origin": origin} if origin else {})
+        headers = {"Origin": origin} if origin else {}
+        if payload is None:
+            conn.request("GET", path, headers=headers)
+        else:
+            headers["Content-Type"] = "application/json"
+            conn.request("POST", path, body=json.dumps(payload).encode(), headers=headers)
         reply = conn.getresponse()
         body = reply.read(len(expected_body) + 1 if expected_body is not None else 524288)
         return (reply.status == expected and marker.encode() in body
@@ -215,10 +220,20 @@ def ready(app, config, release):
     origin = config[side.upper() + "_PUBLIC_URL"] or f"http://{host}:{port}"
     # Check only features declared by the release being activated. A rollback
     # to an older user API must still be able to pass its original checks.
-    if side == "user" and "inspiration-discovery" in json.loads((release / "inventory.json").read_text()).get("features", []):
+    features = json.loads((release / "inventory.json").read_text()).get("features", []) if side == "user" else []
+    if "inspiration-discovery" in features:
         if not (request(port, "/api/user/inspirations/feed?category=recommended&limit=1", 200, '"items"', host, origin=origin)
                 and request(port, "/api/user/inspirations/tags?category=recommended&limit=1", 200, "[", host, origin=origin)):
             return False
+    if "user-slider" in features:
+        # No password, email address or valid answer. The temporary puzzle expires on its own.
+        if not request(port, "/api/user/auth/slider-challenges", 200, '"challengeId"', host,
+                       origin=origin, payload={"purpose": "login", "binding": "install-" + uuid.uuid4().hex}):
+            return False
+        for action in ("login", "verification-codes"):
+            if not request(port, "/api/user/auth/" + action, 400, '"errors.sliderInvalid"', host,
+                           origin=origin, payload={}):
+                return False
     return (request(port, "/", 200, marker, host, expected_body=index.read_bytes())
             and request(port, "/healthz", 200, "ok", host)
             and request(port, f"/api/{side}/auth/me", 401, "", host, origin=origin)

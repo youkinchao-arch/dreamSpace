@@ -40,6 +40,20 @@ public class UserAuthErrorHandler {
   @ExceptionHandler(UserAuthService.VerificationCodeInvalidException.class)
   ResponseEntity<ApiError> verificationInvalid(HttpServletRequest request) { return response(400, ErrorCode.INVALID_REQUEST, "验证码无效或已过期", request); }
 
+  @ExceptionHandler(UserAuthService.SliderUnavailableException.class)
+  ResponseEntity<ApiError> sliderUnavailable(HttpServletRequest request) {
+    return response(503, ErrorCode.UPSTREAM_UNAVAILABLE, "滑动验证暂不可用，请稍后重试", request);
+  }
+
+  @ExceptionHandler(UserAuthService.SliderInvalidException.class)
+  ResponseEntity<ApiError> sliderInvalid(HttpServletRequest request) { return response(400, ErrorCode.INVALID_REQUEST, "滑动验证无效或已过期，请重新验证", request); }
+
+  @ExceptionHandler(UserAuthService.SliderRateLimitException.class)
+  ResponseEntity<ApiError> sliderRateLimited(HttpServletRequest request, UserAuthService.SliderRateLimitException error) {
+    return ResponseEntity.status(429).header("Retry-After", Long.toString(error.retryAfterSeconds()))
+        .body(errorResponse(ErrorCode.RATE_LIMITED, "验证请求过于频繁，请稍后重试", request));
+  }
+
   @ExceptionHandler(UserAuthService.VerificationRateLimitException.class)
   ResponseEntity<ApiError> verificationRateLimited(HttpServletRequest request, UserAuthService.VerificationRateLimitException error) {
     return ResponseEntity.status(429).header("Retry-After", Long.toString(error.retryAfterSeconds()))

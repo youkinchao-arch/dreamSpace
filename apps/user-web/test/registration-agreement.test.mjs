@@ -10,35 +10,43 @@ const template = readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8'
 const start = source.indexOf('const loginModeButton =');
 const end = source.indexOf("document.getElementById('timeline').addEventListener", start);
 
-function form() {
+function form(allow = true) {
   const nodes = new Map();
   function element(id) {
     if (!nodes.has(id)) nodes.set(id, {
-      value: '', checked: false, textContent: '', listeners: {},
+      value: '', checked: false, textContent: '', listeners: {}, focus() { this.focused = true; },
       classList: { toggle(name, active) { this[name] = active; } },
       setAttribute(name, value) { this[name] = value; },
       addEventListener(name, listener) { this.listeners[name] = listener; }
     });
     return nodes.get(id);
   }
-  const requests = [];
+  const requests = [], challenges = [];
   const state = { authMode: 'login', pendingIntent: { type: 'route', page: 'generate' } };
   const row = element('agreementRow');
   runInNewContext(source.slice(start, end), {
     ...i18n, state, sessionsStorageKey: '', loginAttempt: 0, lifecycle: new AbortController(),
+    slider: {
+      cancel() {},
+      async run(purpose, binding, send) {
+        challenges.push({ purpose, binding });
+        return allow ? send({ sliderChallengeId: 'proof', sliderX: 112 }) : null;
+      }
+    },
+    setTimeout() {}, clearTimeout() {},
     document: {
       getElementById: element,
       querySelectorAll(selector) { assert.equal(selector, '#loginForm .register-only'); return [row]; }
     },
-    async fetch(path, options) {
+    window: { async fetch(path, options) {
       requests.push({ path, body: JSON.parse(options.body) });
-      return { ok: true, json: async () => ({ token: 'test', userId: 'user' }) };
-    },
+      return { status: path.endsWith('verification-codes') ? 204 : 200, ok: true, json: async () => ({ token: 'test', userId: 'user' }) };
+    } },
     clearGenerationHistory() {}, syncAccountState() {},
     route(page) { state.page = page; }
   });
   return {
-    state, row, requests, agreement: element('agreement'), error: element('loginError'),
+    state, row, requests, challenges, element, agreement: element('agreement'), error: element('loginError'),
     select(mode) { element(mode + 'ModeButton').listeners.click(); },
     submit() {
       element('usernameInput').value = ' user@example.com ';
@@ -49,13 +57,14 @@ function form() {
   };
 }
 
-test('initial login hides the agreement and submits only credentials before resuming the requested page', async () => {
+test('initial login hides the agreement and submits credentials and a slider proof before resuming the requested page', async () => {
   assert.match(template, /<label class="agreement register-only hidden">\s*<input id="agreement"[^>]*disabled/);
   const ui = form();
   await ui.submit();
   assert.deepEqual(ui.requests, [{
-    path: '/api/user/auth/login', body: { username: 'user@example.com', password: 'test-password' }
+    path: '/api/user/auth/login', body: { username: 'user@example.com', password: 'test-password', sliderChallengeId: 'proof', sliderX: 112 }
   }]);
+  assert.deepEqual(ui.challenges, [{ purpose: 'login', binding: 'user@example.com' }]);
   assert.equal(ui.state.page, 'generate');
 });
 
@@ -68,6 +77,7 @@ test('registration requires an explicit choice and sends it with the verificatio
   await ui.submit();
   assert.equal(ui.requests.length, 0);
   assert.equal(ui.error.textContent, i18n.t('errors.agreementRequired'));
+  assert.deepEqual(ui.challenges, []);
   ui.agreement.checked = true;
   await ui.submit();
   assert.deepEqual(ui.requests, [{
@@ -92,4 +102,53 @@ test('switching modes clears registration consent and its prompt without blockin
   assert.equal(ui.requests.length, 1);
   assert.equal(ui.requests[0].path, '/api/user/auth/login');
   assert.ok(!('agreementAccepted' in ui.requests[0].body));
+});
+
+test('a cancelled login keeps credentials, focus and intent without submitting', async () => {
+  const ui = form(false);
+  await ui.submit();
+  assert.equal(ui.requests.length, 0);
+  assert.equal(ui.element('loginSubmit').disabled, false);
+  assert.equal(ui.element('loginSubmit').focused, true);
+  assert.equal(ui.element('usernameInput').value.trim(), 'user@example.com');
+  assert.equal(ui.state.pendingIntent.page, 'generate');
+});
+
+test('email challenge follows local validation and sends only one request before cooldown', async () => {
+  const ui = form();
+  ui.select('register');
+  const send = ui.element('sendVerificationButton');
+  ui.element('usernameInput').value = 'invalid';
+  await send.listeners.click();
+  assert.deepEqual(ui.challenges, []);
+  ui.element('usernameInput').value = ' test@example.org ';
+  await Promise.all([send.listeners.click(), send.listeners.click()]);
+  assert.deepEqual(ui.challenges, [{ purpose: 'verification_code', binding: 'test@example.org' }]);
+  assert.deepEqual(ui.requests, [{ path: '/api/user/auth/verification-codes',
+    body: { email: 'test@example.org', sliderChallengeId: 'proof', sliderX: 112 } }]);
+  assert.equal(ui.error.classList.notice, true);
+  assert.equal(send.textContent, '60s');
+  assert.equal(send.disabled, true);
+  assert.equal(ui.element('verificationCodeInput').focused, true);
+  await send.listeners.click();
+  assert.equal(ui.challenges.length, 1);
+  const address = ui.element('usernameInput');
+  address.value = 'another@example.org';
+  address.listeners.input();
+  assert.equal(send.disabled, false);
+  assert.equal(ui.element('verificationCodeInput').value, '');
+  address.value = 'TEST@example.org';
+  address.listeners.input();
+  assert.equal(send.disabled, true);
+});
+
+test('cancelled email verification does not start the countdown', async () => {
+  const ui = form(false);
+  ui.select('register');
+  ui.element('usernameInput').value = 'test@example.org';
+  const button = ui.element('sendVerificationButton');
+  await button.listeners.click();
+  assert.equal(ui.requests.length, 0);
+  assert.equal(button.disabled, false);
+  assert.equal(button.focused, true);
 });

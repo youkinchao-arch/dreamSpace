@@ -604,13 +604,14 @@
     .auth-mode-btn.active { background: var(--surface); color: var(--text); box-shadow: 0 1px 4px rgba(0,0,0,.08); }
     .form-label { display: block; margin: 18px 0 8px; font-weight: 500; }
     .form-input { width: 100%; height: 44px; border: 1px solid var(--border); border-radius: var(--radius); padding: 0 12px; background: var(--surface); color: var(--text); }
-    .code-row { display: grid; grid-template-columns: 1fr 120px; gap: 8px; }
+    .code-row { display: grid; grid-template-columns: minmax(0, 1fr) 120px; gap: 8px; }
     .code-btn { min-width: 0; height: 44px; padding: 0 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); white-space: nowrap; }
     .code-btn:disabled { cursor: not-allowed; color: var(--muted); background: var(--disabled-bg); }
     .password-help { margin: 7px 0 0; color: var(--muted); font-size: 12px; }
     .agreement { margin: 18px 0; display: flex; align-items: flex-start; gap: 8px; color: var(--muted); font-size: 12px; line-height: 1.6; }
     .agreement input { margin-top: 3px; accent-color: var(--primary); }
     .login-error { min-height: 20px; color: var(--danger); font-size: 12px; margin-top: 8px; }
+    .login-error.notice { color: color-mix(in srgb, var(--primary), var(--text) 35%); }
     .login-submit { width: 100%; height: 44px; }
     .agreement-link { border: 0; padding: 0; background: transparent; color: var(--primary); cursor: pointer; }
     .legal-backdrop { position: fixed; inset: 0; z-index: 120; background: rgba(0,0,0,.48); display: grid; place-items: center; padding: 24px; }

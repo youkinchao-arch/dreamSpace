@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import SliderChallenge from './SliderChallenge.vue';
 import AccountCenter from './AccountCenter.vue';
 import MobileConversations from './MobileConversations.vue';
 import WorkspaceToolbar from './WorkspaceToolbar.vue';
@@ -10,9 +11,10 @@ import { mountUserInterface } from './user-interface.js';
 
 const { t } = useI18n({useScope:'global'});
 provideWorkspace();
+const slider = ref<InstanceType<typeof SliderChallenge>>();
 const conversations = ref<InstanceType<typeof MobileConversations>>();
 let dispose: (() => void) | undefined;
-onMounted(() => { dispose = mountUserInterface(conversations.value!); });
+onMounted(() => { dispose = mountUserInterface(conversations.value!, slider.value!); });
 onUnmounted(() => { dispose?.(); });
 </script>
 
@@ -264,11 +266,13 @@ onUnmounted(() => { dispose?.(); });
             <input id="agreement" type="checkbox" autocomplete="off" disabled>
             <span>{{ t('legal.acceptPrefix') }}<button class="agreement-link" type="button" data-legal="legal.terms">{{ t('legal.terms') }}</button>{{ t('legal.comma') }}<button class="agreement-link" type="button" data-legal="legal.privacy">{{ t('legal.privacy') }}</button>{{ t('common.and') }}<button class="agreement-link" type="button" data-legal="legal.aiTerms">{{ t('legal.aiTerms') }}</button>{{ t('legal.period') }}</span>
           </label>
-          <div class="login-error" id="loginError"></div>
+          <div class="login-error" id="loginError" role="status" aria-live="polite"></div>
           <button class="action-btn primary login-submit" id="loginSubmit" type="submit" v-once><span data-message="auth.signIn">{{ t('auth.signIn') }}</span></button>
         </form>
       </section>
     </main>
+
+    <SliderChallenge ref="slider" />
 
     <div class="legal-backdrop hidden" id="legalBackdrop" role="presentation">
       <section class="legal-dialog" role="dialog" aria-modal="true" aria-labelledby="legalTitle">

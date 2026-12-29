@@ -52,7 +52,7 @@ class PersonalHomeHttpTest {
   @Test void identityValidationReturns400AndDoesNotRouteToLegacyEmailPasswordUpdate() throws Exception {
     var auth = mock(UserAuthService.class);
     when(auth.updateIdentity(eq("test"), anyString(), anyString())).thenThrow(new UserAuthService.InvalidIdentityException());
-    var mvc = MockMvcBuilders.standaloneSetup(new UserAuthController(auth, mock(EmailVerificationService.class), mock(ObjectStorage.class)))
+    var mvc = MockMvcBuilders.standaloneSetup(new UserAuthController(auth, mock(EmailVerificationService.class), mock(ObjectStorage.class), mock(SliderChallengeService.class)))
         .setControllerAdvice(new UserAuthErrorHandler()).build();
     mvc.perform(patch("/api/user/auth/profile/identity").header("Authorization", "Bearer test")
         .contentType("application/json").content("{\"nickname\":\"单\",\"biography\":\"\"}"))
