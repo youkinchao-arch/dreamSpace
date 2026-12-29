@@ -185,6 +185,10 @@ onUnmounted(() => { dispose?.(); });
             <span class="reference-ready hidden" id="referenceReady" role="status"><i data-lucide="check" aria-hidden="true"></i>{{ t('generation.refUploadSuccess') }}</span>
             <span class="prompt-length-hint" id="promptLengthHint" aria-live="polite"></span>
           </div>
+          <div class="generation-tag-picker" id="generationTagPicker">
+            <div class="generation-tag-chips" id="generationTagChips" role="list" aria-label="已选标签"></div>
+            <div class="generation-tag-menu hidden" id="generationTagMenu" role="listbox" aria-label="系统标签建议" aria-live="polite"></div>
+          </div>
           <div class="reference-upload-status hidden" id="referenceUploadStatus" role="status" aria-live="polite">
             <span id="referenceUploadMessage"></span>
             <progress id="referenceUploadProgress" aria-labelledby="referenceUploadMessage" max="100" value="0" class="hidden"></progress>

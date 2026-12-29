@@ -74,6 +74,15 @@ def test(release, helper):
         results = [p.communicate(timeout=120)[0] for p in (first, second)]
         assert not first.returncode and not second.returncode, results
         assert sql(db, "SELECT count(*) FROM dreamspace_schema_history") == str(expected)
+        assert sql(db, "SELECT count(*) FROM ai_tag_model_config WHERE id=1 AND provider_code='' AND encrypted_api_key IS NULL") == "1"
+        assert sql(db, "SELECT count(*) FROM system_tag_analysis_settings WHERE id=1 AND enabled=false") == "1"
+        assert sql(db, """SELECT string_agg(name,',' ORDER BY CASE slug
+            WHEN 'design' THEN 1 WHEN 'portrait' THEN 2 WHEN 'anime' THEN 3
+            WHEN 'photography' THEN 4 WHEN 'illustration' THEN 5 ELSE 99 END)
+            FROM inspiration_tags WHERE status='active'""") == "设计,人像,动漫,摄影,插画"
+        assert int(sql(db, "SELECT count(*) FROM inspiration_tag_aliases")) >= 5
+        assert sql(db, "SELECT to_regclass('public.generation_task_tags') IS NOT NULL") == "t"
+        assert sql(db, "SELECT to_regclass('public.ai_tag_model_configuration_audits') IS NOT NULL AND to_regclass('public.system_tag_analysis_setting_audits') IS NOT NULL") == "t"
         assert sum("ADMIN_LOGIN_CHECK_REQUIRED" in output for output in results) == 1
         assert sum("ADMIN_BOOTSTRAP_EXISTING" in output for output in results) == 1
         assert all(admin_credentials["ADMIN_PASSWORD"] not in output for output in results)

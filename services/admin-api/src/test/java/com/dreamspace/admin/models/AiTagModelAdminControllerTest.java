@@ -1,0 +1,61 @@
+package com.dreamspace.admin.models;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+import java.util.Base64;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.JdbcTemplate;
+
+class AiTagModelAdminControllerTest {
+  private String key() { return Base64.getEncoder().encodeToString(new byte[32]); }
+
+  @Test void storesEncryptedSecretAndReturnsOnlyConfiguredBoolean() {
+    JdbcTemplate jdbc = mock(JdbcTemplate.class);
+    String key = key();
+    Map<String,Object> current = Map.of("version", 1L, "provider_code", "", "protocol", "openai_chat",
+        "base_url", "", "encrypted_api_key", "", "timeout_ms", 30000, "max_retries", 1,
+        "provider_name", "", "provider_model_id", "");
+    Map<String,Object> after = Map.of("version", 2L, "provider_code", "openai", "protocol", "openai_chat",
+        "base_url", "https://api.example.test/v1", "encrypted_api_key", "v1:encrypted", "timeout_ms", 30000,
+        "max_retries", 1, "provider_name", "Example", "provider_model_id", "tag-model", "updated_at", "now");
+    when(jdbc.queryForMap(anyString())).thenReturn(current, after);
+    AiTagModelAdminController controller = new AiTagModelAdminController(jdbc, key, "");
+    var result = controller.save(new AiTagModelAdminController.AiTagModelRequest("openai", "Example", "tag-model",
+        "openai_chat", "https://api.example.test/v1", "secret-value", 30000, 1, 1L), "admin-1");
+
+    assertTrue(result.keyConfigured());
+    assertTrue(result.configured());
+    assertFalse(result.toString().contains("secret-value"));
+    verify(jdbc).update(startsWith("update ai_tag_model_config"), eq("openai"), eq("Example"), eq("tag-model"),
+        eq("openai_chat"), eq("https://api.example.test/v1"), argThat(v -> v instanceof String && !v.equals("secret-value")),
+        eq(30000), eq(1), eq("admin-1"));
+    verify(jdbc, never()).update(contains("model_endpoints"), any(Object[].class));
+  }
+
+  @Test void rejectsStaleVersionAndProviderChangeWithoutReplacementKey() {
+    JdbcTemplate jdbc = mock(JdbcTemplate.class);
+    when(jdbc.queryForMap(anyString())).thenReturn(Map.of("version", 2L, "provider_code", "openai",
+        "protocol", "openai_chat", "base_url", "https://api.example.test/v1", "encrypted_api_key", "v1:secret",
+        "timeout_ms", 30000, "max_retries", 1, "provider_name", "Example", "provider_model_id", "model"));
+    AiTagModelAdminController controller = new AiTagModelAdminController(jdbc, key(), "");
+    var request = new AiTagModelAdminController.AiTagModelRequest("openai", "Example", "model",
+        "openai_chat", "https://api.example.test/v1", "", 30000, 1, 1L);
+    assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> controller.save(request, "admin-1"));
+    verify(jdbc, never()).update(anyString(), any(Object[].class));
+  }
+
+  @Test void rejectsChangingCredentialTargetWithoutNewKey() {
+    JdbcTemplate jdbc = mock(JdbcTemplate.class);
+    when(jdbc.queryForMap(anyString())).thenReturn(Map.of("version", 1L, "provider_code", "openai",
+        "protocol", "openai_chat", "base_url", "https://api.example.test/v1", "encrypted_api_key", "v1:secret",
+        "timeout_ms", 30000, "max_retries", 1, "provider_name", "Example", "provider_model_id", "model"));
+    AiTagModelAdminController controller = new AiTagModelAdminController(jdbc, key(), "");
+    var request = new AiTagModelAdminController.AiTagModelRequest("another", "Other", "model",
+        "openai_chat", "https://other.example.test/v1", "", 30000, 1, 1L);
+    assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> controller.save(request, "admin-1"));
+    verify(jdbc, never()).update(anyString(), any(Object[].class));
+  }
+}

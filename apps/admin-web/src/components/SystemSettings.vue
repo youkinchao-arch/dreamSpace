@@ -5,7 +5,8 @@ import type { createAdminApi } from '../admin-api';
 import SystemMailSettings from './SystemMailSettings.vue';
 import SystemPricingSettings from './SystemPricingSettings.vue';
 import SystemPaymentSettings from './SystemPaymentSettings.vue';
-defineProps<{api:ReturnType<typeof createAdminApi>;canWrite:boolean}>();
+import TagAnalysisSettings from './TagAnalysisSettings.vue';
+const props=defineProps<{api:ReturnType<typeof createAdminApi>;canWrite:boolean;onNavigateModels:()=>void}>();
 const active=ref<'basic'|'mail'|'payment'>('basic');
 const mail=ref<InstanceType<typeof SystemMailSettings>>();
 const pricing=ref<InstanceType<typeof SystemPricingSettings>>();
@@ -26,7 +27,7 @@ defineExpose({canLeave});
       <button id="settings-tab-mail" class="settings-tab" :class="{active:active==='mail'}" role="tab" :aria-selected="active==='mail'" aria-controls="settings-mail" :tabindex="active==='mail'?0:-1" @click="select('mail')" @keydown="key"><Mail aria-hidden="true"/>邮件设置</button>
       <button id="settings-tab-payment" class="settings-tab" :class="{active:active==='payment'}" role="tab" :aria-selected="active==='payment'" aria-controls="settings-payment" :tabindex="active==='payment'?0:-1" @click="select('payment')" @keydown="key"><CreditCard aria-hidden="true"/>支付设置</button>
     </nav>
-    <div v-if="active==='basic'" id="settings-basic" role="tabpanel" aria-labelledby="settings-tab-basic"><SystemPricingSettings ref="pricing" :api="api" :can-write="canWrite"/></div>
+    <div v-if="active==='basic'" id="settings-basic" role="tabpanel" aria-labelledby="settings-tab-basic"><SystemPricingSettings ref="pricing" :api="api" :can-write="canWrite"/><TagAnalysisSettings :api="api" :can-write="canWrite" :on-navigate-models="onNavigateModels"/></div>
     <div v-else-if="active==='mail'" id="settings-mail" role="tabpanel" aria-labelledby="settings-tab-mail"><SystemMailSettings ref="mail" :api="api" :can-write="canWrite"/></div>
     <div v-else id="settings-payment" role="tabpanel" aria-labelledby="settings-tab-payment"><SystemPaymentSettings ref="payment" :api="api" :can-write="canWrite"/></div>
   </div>

@@ -31,6 +31,8 @@ export function draftFromTask(task) {
     prompt: task.prompt || '', model: 'auto', ratio: IMAGE_RATIOS.includes(task.aspectRatio) ? task.aspectRatio : DEFAULT_PARAMETERS.ratio,
     resolution: task.resolution || '2K', count: Number(task.imageCount || 1),
     reference: task.referenceObjectKey || null, privateContent: Boolean(task.privateContent), sourceTaskId: task.id,
+    tagIds: Array.isArray(task.tagIds) ? [...task.tagIds] : [],
+    tags: Array.isArray(task.tags) ? task.tags.filter(tag => tag && typeof tag.id === 'string').map(tag => ({id:tag.id,name:String(tag.name||'标签'),slug:String(tag.slug||'')})) : [],
     quality: saved.quality || 'auto', outputFormat: saved.outputFormat || 'png',
     outputCompression: saved.outputCompression ?? null, background: saved.background || 'opaque',
   };

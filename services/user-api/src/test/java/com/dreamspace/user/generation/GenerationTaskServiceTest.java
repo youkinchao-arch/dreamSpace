@@ -4,7 +4,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.mockito.ArgumentMatchers.anyList;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.sql.ResultSet;
@@ -101,6 +104,40 @@ class GenerationTaskServiceTest {
 
     assertEquals(jdbc.existingTaskId, task.id());
     assertTrue(jdbc.updates.isEmpty());
+  }
+
+  @Test
+  void taggedIdempotentRetryReturnsExistingTaskWithoutSecondReservation() {
+    FakeJdbc jdbc = new FakeJdbc(100, List.of(100L));
+    jdbc.existingTaskId = UUID.randomUUID();
+    UUID tag = UUID.randomUUID();
+    GenerationTagService tags = mock(GenerationTagService.class);
+    when(tags.forTask(jdbc.existingTaskId)).thenReturn(List.of(tag));
+    GenerationTaskService service = new GenerationTaskService(jdbc, new ObjectMapper(), null, null, null, null, tags);
+
+    GenerationTaskService.TaskView task = service.create(USER_ID, "tagged-key", taggedRequest(tag));
+
+    assertEquals(jdbc.existingTaskId, task.id());
+    assertTrue(jdbc.updates.isEmpty());
+    verify(tags, never()).requireEnabled(anyList());
+  }
+
+  @Test
+  void taggedIdempotentRetryRejectsMetadataDriftWithoutSecondReservation() {
+    FakeJdbc jdbc = new FakeJdbc(100, List.of(100L));
+    jdbc.existingTaskId = UUID.randomUUID();
+    GenerationTagService tags = mock(GenerationTagService.class);
+    when(tags.forTask(jdbc.existingTaskId)).thenReturn(List.of(UUID.randomUUID()));
+    GenerationTaskService service = new GenerationTaskService(jdbc, new ObjectMapper(), null, null, null, null, tags);
+
+    assertThrows(GenerationTaskService.TagIdempotencyConflictException.class,
+        () -> service.create(USER_ID, "tagged-key", taggedRequest(UUID.randomUUID())));
+    assertTrue(jdbc.updates.isEmpty());
+  }
+
+  private GenerationTaskService.CreateTask taggedRequest(UUID tag) {
+    return new GenerationTaskService.CreateTask("test prompt", "1:1", "2K", 1, null,
+        null, null, null, null, null, null, null, null, List.of(tag));
   }
 
   private GenerationTaskService.CreateTask request(int count) {

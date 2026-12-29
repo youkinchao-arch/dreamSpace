@@ -3,6 +3,7 @@ package com.dreamspace.user.auth;
 import com.dreamspace.shared.api.ApiError;
 import com.dreamspace.shared.api.ErrorCode;
 import com.dreamspace.user.generation.GenerationTaskService;
+import com.dreamspace.user.generation.GenerationTagService;
 import com.dreamspace.user.generation.GenerationOptionsService;
 import com.dreamspace.user.generation.GenerationReferenceImageService;
 import com.dreamspace.shared.images.ImagePayloadValidator;
@@ -53,6 +54,11 @@ public class UserAuthErrorHandler {
     return response(400, ErrorCode.INVALID_REQUEST, error.getMessage(), request);
   }
 
+  @ExceptionHandler(GenerationTagService.InvalidTagSelectionException.class)
+  ResponseEntity<ApiError> invalidTagSelection(HttpServletRequest request, GenerationTagService.InvalidTagSelectionException error) {
+    return response(400, ErrorCode.INVALID_REQUEST, error.getMessage(), request);
+  }
+
   @ExceptionHandler(GenerationTaskService.PromptTooLongException.class)
   ResponseEntity<ApiError> promptTooLong(HttpServletRequest request, GenerationTaskService.PromptTooLongException error) {
     Object requestId = request.getAttribute("requestId");
@@ -89,6 +95,11 @@ public class UserAuthErrorHandler {
   @ExceptionHandler(GenerationTaskService.IdempotencyConflictException.class)
   ResponseEntity<ApiError> idempotencyConflict(HttpServletRequest request) {
     return response(409, ErrorCode.CONFLICT, "重复请求标识已用于不同的生成参数，请刷新后重试", request);
+  }
+
+  @ExceptionHandler(GenerationTaskService.TagIdempotencyConflictException.class)
+  ResponseEntity<ApiError> tagIdempotencyConflict(HttpServletRequest request) {
+    return response(409, ErrorCode.CONFLICT, "重复请求标识已用于不同的标签选择，请刷新后重试", request);
   }
 
   @ExceptionHandler(GenerationReferenceImageService.ReferenceImageNotFoundException.class)

@@ -26,6 +26,7 @@ public class GenerationTaskService {
   private final GenerationRateLimiter rateLimiter;
   private final com.dreamspace.shared.storage.GenerationAssetLifecycle lifecycle;
   private final GenerationOptionsService options;
+  private final GenerationTagService tagService;
 
   public GenerationTaskService(JdbcTemplate jdbc, ObjectMapper json) { this(jdbc, json, null, null, null, null); }
   public GenerationTaskService(JdbcTemplate jdbc, ObjectMapper json, ImagePricingService pricing) { this(jdbc, json, pricing, null, null, null); }
@@ -35,17 +36,25 @@ public class GenerationTaskService {
       GenerationRateLimiter rateLimiter, com.dreamspace.shared.storage.GenerationAssetLifecycle lifecycle) {
     this(jdbc,json,pricing,rateLimiter,lifecycle,null);
   }
-  @Autowired
   public GenerationTaskService(JdbcTemplate jdbc, ObjectMapper json, ImagePricingService pricing,
       GenerationRateLimiter rateLimiter, com.dreamspace.shared.storage.GenerationAssetLifecycle lifecycle,
       GenerationOptionsService options) {
+    this(jdbc,json,pricing,rateLimiter,lifecycle,options,null);
+  }
+  @Autowired
+  public GenerationTaskService(JdbcTemplate jdbc, ObjectMapper json, ImagePricingService pricing,
+      GenerationRateLimiter rateLimiter, com.dreamspace.shared.storage.GenerationAssetLifecycle lifecycle,
+      GenerationOptionsService options, GenerationTagService tagService) {
     this.jdbc = jdbc; this.json = json; this.pricing = pricing; this.rateLimiter = rateLimiter;
-    this.lifecycle=lifecycle; this.options=options;
+    this.lifecycle=lifecycle; this.options=options; this.tagService=tagService;
   }
 
   @Transactional
   public TaskView create(UUID userId, String idempotencyKey, CreateTask request) {
     validate(idempotencyKey, request);
+    List<UUID> tagIds;
+    try { tagIds = GenerationTagService.normalize(request.tagIds()); }
+    catch (GenerationTagService.InvalidTagSelectionException invalid) { throw invalid; }
     String effectiveRatio = PromptAspectRatio.resolve(request.prompt(), request.aspectRatio());
     GptImage2Parameters.Parameters imageParameters;
     try {
@@ -68,7 +77,13 @@ public class GenerationTaskService {
     if (existing != null) {
       String oldFingerprint = jdbc.queryForObject("select request_fingerprint from generation_tasks where id=?", String.class, existing.id());
       if (oldFingerprint != null && !oldFingerprint.equals(fingerprint)) throw new IdempotencyConflictException();
+      if (tagService != null && !tagIds.equals(tagService.forTask(existing.id()))) throw new TagIdempotencyConflictException();
+      if (tagService == null && !tagIds.isEmpty()) throw new TagIdempotencyConflictException();
       return existing;
+    }
+    if (!tagIds.isEmpty()) {
+      if (tagService == null) throw new IllegalStateException("Tag service is required for tagged generation requests");
+      tagService.requireEnabled(tagIds);
     }
     if (options != null) options.requireRoute(referenceKey != null);
     validateReferenceOwnership(userId, referenceKey);
@@ -105,6 +120,7 @@ public class GenerationTaskService {
         """, taskId, userId, idempotencyKey, request.prompt().trim(), effectiveRatio,
         effectiveResolution, request.imageCount(), points, imageCostPoints,
         referenceKey, sessionId, privateContent, parameterJson(imageParameters), fingerprint);
+    if (!tagIds.isEmpty()) tagService.attach(taskId, tagIds);
     if (referenceKey != null) {
       int ownedReference = jdbc.update("""
           update generation_reference_uploads set expires_at=null
@@ -159,7 +175,10 @@ public class GenerationTaskService {
       return jdbc.queryForObject("""
           select t.id,t.status,t.prompt,t.aspect_ratio,t.resolution,t.image_count,t.reserved_points,
                  charged_points,reference_object_key,image_parameters::text image_parameters,created_at,updated_at,session_id,is_private,
-                 r.deadline_at,(select sum(c.points) from credit_transactions c where c.task_id=t.id and c.type='release') released_points
+                 r.deadline_at,(select sum(c.points) from credit_transactions c where c.task_id=t.id and c.type='release') released_points,
+                 coalesce((select jsonb_agg(tt.tag_id order by tt.tag_id) from generation_task_tags tt where tt.task_id=t.id),'[]'::jsonb)::text tag_ids,
+                 coalesce((select jsonb_agg(jsonb_build_object('id',tt.tag_id,'name',it.name,'slug',it.slug) order by tt.tag_id)
+                   from generation_task_tags tt join inspiration_tags it on it.id=tt.tag_id where tt.task_id=t.id),'[]'::jsonb)::text tag_details
           from generation_tasks t left join generation_reconciliations r on r.task_id=t.id
           where id=? and user_id=? and deleted_at is null
           """, (rs, row) -> taskView(rs), taskId, userId);
@@ -172,7 +191,10 @@ public class GenerationTaskService {
     return jdbc.query("""
         select t.id,t.status,t.prompt,t.aspect_ratio,t.resolution,t.image_count,t.reserved_points,
                charged_points,reference_object_key,image_parameters::text image_parameters,created_at,updated_at,session_id,is_private,
-               r.deadline_at,(select sum(c.points) from credit_transactions c where c.task_id=t.id and c.type='release') released_points
+               r.deadline_at,(select sum(c.points) from credit_transactions c where c.task_id=t.id and c.type='release') released_points,
+               coalesce((select jsonb_agg(tt.tag_id order by tt.tag_id) from generation_task_tags tt where tt.task_id=t.id),'[]'::jsonb)::text tag_ids,
+               coalesce((select jsonb_agg(jsonb_build_object('id',tt.tag_id,'name',it.name,'slug',it.slug) order by tt.tag_id)
+                 from generation_task_tags tt join inspiration_tags it on it.id=tt.tag_id where tt.task_id=t.id),'[]'::jsonb)::text tag_details
         from generation_tasks t left join generation_reconciliations r on r.task_id=t.id
         where user_id=? and deleted_at is null order by created_at desc, id desc
         """, (rs, row) -> taskView(rs), userId);
@@ -252,7 +274,18 @@ public class GenerationTaskService {
         rs.getInt("image_count"),rs.getLong("reserved_points"),rs.getLong("charged_points"),rs.getString("reference_object_key"),
         rs.getObject("created_at",OffsetDateTime.class).toInstant(),rs.getObject("updated_at",OffsetDateTime.class).toInstant(),
         rs.getObject("session_id",UUID.class),rs.getBoolean("is_private"),parameters,raw != null,
-        deadline == null ? null : deadline.toInstant(),rs.getLong("released_points"));
+        deadline == null ? null : deadline.toInstant(),rs.getLong("released_points"), parseTagIds(rs.getString("tag_ids")), parseTagDetails(rs.getString("tag_details")));
+  }
+
+  private List<UUID> parseTagIds(String raw) {
+    if (raw == null || raw.isBlank() || "[]".equals(raw.trim())) return List.of();
+    try { return json.readValue(raw, new com.fasterxml.jackson.core.type.TypeReference<List<UUID>>() {}); }
+    catch (Exception invalid) { throw new IllegalStateException("Invalid saved generation tags", invalid); }
+  }
+  private List<GenerationTagService.TagView> parseTagDetails(String raw) {
+    if (raw == null || raw.isBlank() || "[]".equals(raw.trim())) return List.of();
+    try { return json.readValue(raw, new com.fasterxml.jackson.core.type.TypeReference<List<GenerationTagService.TagView>>() {}); }
+    catch (Exception invalid) { throw new IllegalStateException("Invalid saved generation tag details", invalid); }
   }
 
   private String parameterJson(GptImage2Parameters.Parameters parameters) {
@@ -294,18 +327,21 @@ public class GenerationTaskService {
   public record CreateTask(String prompt, String aspectRatio, String resolution,
                            int imageCount, String referenceObjectKey, UUID sessionId, String pricingVersion,
                            Boolean privateContent, UUID sourceTaskId, String quality, String outputFormat,
-                           Integer outputCompression, String background) {
+                           Integer outputCompression, String background, List<UUID> tagIds) {
+    public CreateTask(String prompt,String aspectRatio,String resolution,int imageCount,String referenceObjectKey,UUID sessionId,String pricingVersion,Boolean privateContent,UUID sourceTaskId,String quality,String outputFormat,Integer outputCompression,String background) {
+      this(prompt,aspectRatio,resolution,imageCount,referenceObjectKey,sessionId,pricingVersion,privateContent,sourceTaskId,quality,outputFormat,outputCompression,background,null);
+    }
     public CreateTask(String prompt,String aspectRatio,String resolution,int imageCount,String referenceObjectKey,UUID sessionId,String pricingVersion,Boolean privateContent,UUID sourceTaskId) {
-      this(prompt,aspectRatio,resolution,imageCount,referenceObjectKey,sessionId,pricingVersion,privateContent,sourceTaskId,null,null,null,null);
+      this(prompt,aspectRatio,resolution,imageCount,referenceObjectKey,sessionId,pricingVersion,privateContent,sourceTaskId,null,null,null,null,null);
     }
     public CreateTask(String prompt,String aspectRatio,String resolution,int imageCount,String referenceObjectKey,UUID sessionId,String pricingVersion) {
-      this(prompt,aspectRatio,resolution,imageCount,referenceObjectKey,sessionId,pricingVersion,null,null,null,null,null,null);
+      this(prompt,aspectRatio,resolution,imageCount,referenceObjectKey,sessionId,pricingVersion,null,null,null,null,null,null,null);
     }
     public CreateTask(String prompt,String aspectRatio,String resolution,int imageCount,String referenceObjectKey,UUID sessionId) {
-      this(prompt,aspectRatio,resolution,imageCount,referenceObjectKey,sessionId,null,null,null,null,null,null,null);
+      this(prompt,aspectRatio,resolution,imageCount,referenceObjectKey,sessionId,null,null,null,null,null,null,null,null);
     }
     public CreateTask(String prompt,String aspectRatio,String resolution,int imageCount,String referenceObjectKey) {
-      this(prompt,aspectRatio,resolution,imageCount,referenceObjectKey,null,null,null,null,null,null,null,null);
+      this(prompt,aspectRatio,resolution,imageCount,referenceObjectKey,null,null,null,null,null,null,null,null,null);
     }
   }
   public record ImageParameters(String size, String quality, String outputFormat, Integer outputCompression, String background) {}
@@ -314,7 +350,8 @@ public class GenerationTaskService {
                          long chargedPoints, String referenceObjectKey,
                          Instant createdAt, Instant updatedAt, UUID sessionId, boolean privateContent,
                          ImageParameters imageParameters, boolean hasImageParameters,
-                         Instant reconciliationDeadline, long releasedPoints) {}
+                         Instant reconciliationDeadline, long releasedPoints, List<UUID> tagIds,
+                         List<GenerationTagService.TagView> tags) {}
   public static class InvalidTaskException extends RuntimeException {
     public InvalidTaskException() { super("生成参数无效"); }
     public InvalidTaskException(String message) { super(message); }
@@ -325,6 +362,7 @@ public class GenerationTaskService {
   public static class InsufficientCreditsException extends RuntimeException {}
   public static class PricingChangedException extends RuntimeException {}
   public static class IdempotencyConflictException extends RuntimeException {}
+  public static class TagIdempotencyConflictException extends RuntimeException {}
   public static class ReferenceImageOwnershipException extends RuntimeException {}
   public static class RateLimitExceededException extends RuntimeException {
     private final long retryAfterSeconds;
