@@ -264,6 +264,47 @@ def check_v55_upgrade(work, sql, inventory, check, db):
     print("PASS V54 to V55: existing WeChat accounts and ledger, nullable pairs, uniqueness, rollback, retry and downgrade refusal")
 
 
+def check_v56_upgrade(work, sql, inventory, check, db):
+    v56 = work / "database/migrations/V56__generation_tag_analysis.sql"
+    target = {"DATABASE_URL": "jdbc:postgresql://127.0.0.1:55493/" + db}
+    ledger = "SELECT * FROM dreamspace_schema_history ORDER BY version"
+    history = sql(db, ledger)
+
+    def preserved():
+        return [sql(db, "SELECT * FROM " + table + " ORDER BY 1") for table in
+                ("ai_tag_model_configs", "system_tag_analysis_settings", "inspiration_tags",
+                 "generation_task_tags", "generation_tasks", "credit_accounts", "credit_transactions")]
+
+    before = preserved()
+    (work / v56.name).rename(v56)
+    failure = v56.parent / "V999__failure.sql"
+    failure.write_text("SELECT 1/0;")
+    inventory()
+    assert "V999" in check("upgrade", target, fail=True)
+    assert sql(db, ledger) == history and preserved() == before
+    assert sql(db, "SELECT to_regclass('public.generation_tag_analyses') IS NULL") == "t"
+    failure.unlink()
+    inventory()
+    check("upgrade", target)
+    assert sql(db, "SELECT * FROM dreamspace_schema_history WHERE version<=55 ORDER BY version") == history
+    assert sql(db, "SELECT filename,sha256 FROM dreamspace_schema_history WHERE version=56") == (
+        v56.name + "|" + hashlib.sha256(v56.read_bytes()).hexdigest())
+    assert sql(db, "SELECT count(*) FROM generation_tag_analyses") == "0" and preserved() == before
+    upgraded = sql(db, ledger)
+    check("upgrade", target)
+    assert sql(db, ledger) == upgraded and preserved() == before
+    sql(db, "ALTER INDEX generation_tag_analyses_due_idx RENAME TO missing_test_index")
+    assert "V56" in check("verify", target, fail=True)
+    sql(db, "ALTER INDEX missing_test_index RENAME TO generation_tag_analyses_due_idx")
+    check("verify", target)
+    v56.rename(work / v56.name)
+    inventory()
+    check("verify", target, fail=True)
+    (work / v56.name).rename(v56)
+    inventory()
+    print("PASS V55 to V56: preserved configuration and ledger, no backfill, rollback, retry, drift and downgrade refusal")
+
+
 def test(release, helper):
     assert os.environ.get("PGHOST") == "127.0.0.1" and os.environ.get("PGPORT") == "55493"
     assert os.environ.get("PGDATABASE") in ("dshost", "dsverify")
@@ -330,6 +371,8 @@ def test(release, helper):
         assert sql(db, """SELECT count(*) FROM ai_tag_model_configs WHERE model_code='AI_TAG_DEFAULT'
             AND display_name='AI 标签分析' AND status='disabled'""") == "1"
         assert sql(db, "SELECT count(*) FROM system_tag_analysis_settings WHERE id=1 AND enabled=false") == "1"
+        assert sql(db, "SELECT count(*) FROM generation_tag_analyses") == "0"
+        assert sql(db, "SELECT to_regclass('public.generation_tag_analyses_due_idx') IS NOT NULL") == "t"
         assert sql(db, "SELECT checkin_points,invite_points,revision FROM system_reward_settings") == "20|50|1"
         check_wechat_initial(db, sql)
         check_identity_schema(db, sql)
@@ -431,6 +474,7 @@ def test(release, helper):
         check_v53_upgrade(work, sql, inventory, check, v52_db)
         check_v54_upgrade(work, sql, inventory, check, v52_db)
         check_v55_upgrade(work, sql, inventory, check, v52_db)
+        check_v56_upgrade(work, sql, inventory, check, v52_db)
 
 
 if __name__ == "__main__":

@@ -82,15 +82,16 @@ sudo tar -cf /root/host-before.tar -C /etc dreamspace
 sudo tar -df /root/host-before.tar -C /etc dreamspace
 echo "PASS isolated restore of V54 ledger, administrator and host configuration archive comparison"
 
-# Fail the ledger insert after V55 SQL. Neither the schema nor the active version may advance.
+# Fail the ledger insert after V56 SQL. The entire V55 + V56 batch must roll back.
 psql -Xq -v ON_ERROR_STOP=1 <<'SQL'
 CREATE FUNCTION reject_test_migration() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN RAISE EXCEPTION 'CI transaction check'; END$$;
 CREATE TRIGGER reject_test_migration BEFORE INSERT ON dreamspace_schema_history
-  FOR EACH ROW WHEN (NEW.version = 55) EXECUTE FUNCTION reject_test_migration();
+  FOR EACH ROW WHEN (NEW.version = 56) EXECUTE FUNCTION reject_test_migration();
 SQL
-expect_failure "数据库迁移 V55" sudo ./install.sh update --commit "$target" --backup-confirmed
+expect_failure "数据库迁移 V56" sudo ./install.sh update --commit "$target" --backup-confirmed
 test "$(psql -XAtc "SELECT to_regclass('public.user_identity_audits') IS NULL")" = t
+test "$(psql -XAtc "SELECT to_regclass('public.generation_tag_analyses') IS NULL")" = t
 test "$(state)" = "$before"
 test "$(invocations)" = "$initial"
 test "$(configuration)" = "$original"
@@ -101,6 +102,8 @@ sudo ./install.sh update --commit "$target" --backup-confirmed
 sudo ./install.sh status
 test "$(release)" = "$target"
 test "$(psql -XAtc 'SELECT count(*) FROM dreamspace_schema_history')" = "$(find database/migrations -name 'V*__*.sql' | wc -l)"
+test "$(psql -XAtc 'SELECT count(*) FROM generation_tag_analyses')" = 0
+test "$(psql -XAtc 'SELECT enabled FROM system_tag_analysis_settings WHERE id=1')" = f
 test "$(configuration)" = "$original"
 test "$(ledger)" = "$history"
 test "$(psql -XAtc 'SELECT count(*) FROM admin_users')" = 1

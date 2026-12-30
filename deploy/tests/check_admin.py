@@ -31,9 +31,14 @@ def check(base, password, certificate=None):
         request("/api/user/auth/me", 404)
         request("/actuator/health", 404)
         request("/api/admin/auth/me", 401)
+        request("/api/admin/system-settings/tag-analysis", 401)
+        request("/api/admin/models/ai-tag-analysis", 401)
         token = json.loads(request("/api/admin/auth/login", 200,
                                    {"employeeNo": "admin", "password": password}))["token"]
         assert json.loads(request("/api/admin/auth/me", 200, token=token))["employeeNo"] == "admin"
+        settings = json.loads(request("/api/admin/system-settings/tag-analysis", 200, token=token))
+        assert isinstance(settings["enabled"], bool) and settings["version"] >= 1
+        assert isinstance(json.loads(request("/api/admin/models/ai-tag-analysis", 200, token=token)), list)
         checks = json.loads(request("/api/admin/operations/release-preflight", 200, token=token))["checks"]
         assert not [c["code"] for c in checks if c["status"] == "critical"], "preflight"
         request("/api/admin/auth/logout", 204, {}, token)
