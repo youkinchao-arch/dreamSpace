@@ -1,8 +1,17 @@
-# Linux 主机一键安装
+# Linux 主机一键安装与升级
 
 [首页](../../README.md) · [管理员首次设置](../guide/admin.md) · [运行和恢复](runbook.md)
 
-已有主机直接看[升级和回退](#升级回退和故障处理)。安装或升级完成后，按[发布验证清单](#发布验证清单)核对服务、数据库和页面。
+## 选择操作
+
+| 主机现状 | 操作 | 成功后核对 |
+| --- | --- | --- |
+| 新主机，有 PostgreSQL 专用空库、Redis、私有桶 | 按[第一次安装](#第一次安装)在终端执行一行命令，按提示填写连接信息和管理员初始密码 | 默认角色为 `all`。核对用户首页、管理入口和初始工号 |
+| 已安装，要发布代码 | 完成[升级前核对](#升级前核对)后运行 [`sudo ./install.sh update`](#选择升级命令)。[旧安装器需先更新一次](#旧主机首次接入) | 运行提交与批准的目标一致，所有节点使用同一版本，账本与目标清单匹配 |
+| 只修改了连接、域名或端口 | [应用配置](#修改连接信息)，在原仓库执行 `sudo ./install.sh apply` | 程序版本不变，检查新地址、依赖和权限 |
+| 只想检查当前服务 | 在原仓库执行 `sudo ./install.sh status` | 记录运行角色、提交和已核对的迁移数量 |
+
+首装和升级都由安装器完成构建、数据库核对、服务切换和健康检查。无需手工拷贝页面、替换 JAR 或逐个执行 SQL。每次发布前先看[本版变更](../../CHANGELOG.md)，发布后按[验证清单](#发布验证清单)核对业务入口。程序切换时单机会短暂中断。
 
 ## 第一次安装
 
@@ -252,11 +261,11 @@ https://admin.example.com {
 **第一步，在已安装的管理机仓库导出一次。**
 
 ```bash
+sudo ./install.sh status
 sudo ./install.sh export --output /root/dreamspace.join
-git rev-parse HEAD
 ```
 
-记录正在运行的提交，可用 `sudo ./install.sh status` 核对。通过加密通道把导出文件送到目标主机的 `/root/dreamspace.join`，由 root 持有且权限 `0600`。该文件含共享依赖凭据和业务解密密钥，禁止上传至仓库、公开链接或聊天。它不含管理员密码、管理签名密钥和原机节点标识。若使用普通 SSH 账号，先在仅该用户可访问的位置接收，再以 `sudo install -m 600` 放到目标位置，按安全流程处理传输副本。
+记录 `status` 显示的运行提交。旧安装器只显示前 12 位时，先用 `git rev-parse HEAD` 核对前缀一致，再记录完整提交号。若两者不同，先核查升级或回退记录。通过加密通道把导出文件送到目标主机的 `/root/dreamspace.join`，由 root 持有且权限 `0600`。该文件含共享依赖凭据和业务解密密钥，禁止上传至仓库、公开链接或聊天。它不含管理员密码、管理签名密钥和原机节点标识。若使用普通 SSH 账号，先在仅该用户可访问的位置接收，再以 `sudo install -m 600` 放到目标位置，按安全流程处理传输副本。
 
 **第二步，在新主机克隆同一提交，选择需要的角色。** 下方按同时扩容用户和 Worker 演示。单独扩容把 `server` 改成 `user` 或 `worker`。
 
@@ -290,26 +299,81 @@ sudo ./install.sh status
 ### 升级前核对
 
 1. 在各节点执行 `sudo ./install.sh status`，记下角色、运行提交和迁移数。用 `git status --short --branch` 检查分支与本地修改。先保存并核对改动，勿强制覆盖。若有未完成的切换或账本异常，先看[失败与回退](#失败与回退)。
-2. 按[值班手册](runbook.md#发布与回退)安排停写，排空流量、队列和在途任务。备份数据库、对象及 `/etc/dreamspace` 等配置，在隔离环境验证可恢复性和目标版本兼容性。`--backup-confirmed` 只表示已完成确认，**不会执行备份**。
-3. 以下命令适用于跟踪 `main` 的干净工作区。核对目标提交已通过所需检查，再按下表选一种升级命令。使用固定版本或多节点时，各机检出相同的已核准提交，避免分批拉取不同版本。
-
-```bash
-git fetch origin main
-git merge --ff-only FETCH_HEAD
-git rev-parse HEAD
-```
+2. 按[值班手册](runbook.md#发布与回退)安排停写，排空流量、队列和在途任务。备份数据库、对象及 `/etc/dreamspace` 等配置，在隔离环境验证可恢复性和目标版本兼容性。可参考 [PostgreSQL 备份](../operations-postgres-backup.md#日常操作)和[隔离恢复步骤](../operations-postgres-backup.md#在隔离实例演练恢复)。`--backup-confirmed` 只表示已完成确认，**不会执行备份**。
+3. 确认目标提交通过所需检查。单机跟随官方 `main` 时，升级会部署执行时获取的分支最新提交。固定发布或分批升级时，记录同一个已批准的 40 位提交号。使用 `./install.sh --help` 查看是否列出 `update`，没有时按[旧主机首次接入](#旧主机首次接入)操作。
+4. 保持当前服务已启动，未应用的配置先单独处理。原克隆的 `origin` 应为 `https://github.com/youkinchao-arch/dreamSpace.git`，允许省略末尾的 `.git`。升级期间不要并行修改仓库、配置或服务。浅克隆首次升级会补齐历史，预留下载时间、构建和版本保留空间。
 
 ### 选择升级命令
 
-先升级原管理机（`admin`）或一体机（`all`）。安装器按旧版与目标版清单的 `migrations` 数组比较，版本号只用于辅助判断。以下以目标版本 V55、共 52 项为准。历史文件和顺序必须与原账本一致。
+**一体机跟随官方 main**。完成上述准备后，在原 `dreamSpace` 目录执行一行。
 
-| 当前情况 | 在相应主机执行 | 预期结果 |
-| --- | --- | --- |
-| 原管理机或一体机 V50（47 项）、V51（48 项）、V52（49 项）、V53（50 项）或 V54（51 项），备份恢复验证与评审已通过 | `sudo ./install.sh upgrade --backup-confirmed` | V50 补五项，V51 补四项，V52 补三项，V53 补两项，V54 补一项，完成后均为 52 项 |
-| 原管理机或一体机已经是 V55，迁移清单不变 | `sudo ./install.sh upgrade` | 更新程序并核验账本，不重复执行迁移 |
-| 已安装的 `server`、`user`、`worker`，原管理机升级并核验成功后 | `sudo ./install.sh upgrade` | 逐台切换，只校验数据库，服务节点不执行迁移 |
+```bash
+sudo ./install.sh update
+```
 
-每台升级后执行 `sudo ./install.sh status`，核对实际运行的提交、角色和迁移数。用户端静态文件与用户 API 必须来自同一次构建。所有用户节点和 Worker 就绪后再开放流量。新节点走[加入流程](#多节点)。
+脚本先检查主机身份、配置、服务文件、运行状态和工作区，获取并显示运行提交、源码提交、目标提交和迁移数量。只允许沿官方 `main` 的第一父提交历史前进。存在未提交改动、未跟踪文件、历史分叉、目标早于本机版本或旧 SQL 路径和摘要变化时会停止。不会强制重置或自动暂存本地文件。
+
+**固定版本或多节点**。把 `已批准的40位提交号` 换成该次发布的完整 Git 提交号。先在原管理机（`admin`）或一体机（`all`）执行，检查成功后在每个服务节点执行同一条命令。用 `git checkout --detach` 加入的主机必须指定提交，升级后仍保持分离状态。
+
+```bash
+sudo ./install.sh update --commit 已批准的40位提交号
+```
+
+**原管理机有新增迁移**时，脚本会在构建前停下来。确认已停写、备份、在隔离环境成功恢复并评审兼容性后，输入屏幕上目标提交的前 12 位。直接回车或输入不符会取消。无交互终端时默认停止。已完成上述确认的负责人可用下一条命令固定版本并明确确认。不要把确认选项设为发布默认值。
+
+```bash
+sudo ./install.sh update --commit 已批准的40位提交号 --backup-confirmed
+```
+
+| 主机和迁移清单 | 安装器行为 |
+| --- | --- |
+| 原管理机或一体机从 V50（47 项）、V51（48 项）、V52（49 项）、V53（50 项）或 V54（51 项）升至本版 V55 | 确认后分别新增 5、4、3、2 或 1 项。由数据库核对原管理机身份、历史顺序和摘要，在同一事务中应用并记账 |
+| 原管理机或一体机已到 V55，目标提交不同、清单相同 | 构建新程序，核验账本，保留已有账号与配置，不重复迁移 |
+| 已安装的 `server`、`user`、`worker` | 使用目标版本检查共享数据库，账本未就绪时拒绝切换。服务节点不执行迁移，也不使用确认选项 |
+| 已运行目标提交 | 只检查当前账本、服务和入口。不重新构建、重启或覆盖上一次回退位置 |
+
+目标提交与运行版本不同时，安装器使用目标提交的部署逻辑构建本机角色所需制品，验证依赖和迁移清单，按角色处理账本，切换服务并核验就绪状态。单机切换期间会短暂中断。每台升级后用 `sudo ./install.sh status` 核对运行提交、角色和迁移数。所有用户节点和 Worker 完成[发布验证](#发布验证清单)后再开放流量。新节点走[加入流程](#多节点)。
+
+**已由发布系统检出源码**或使用自管仓库时，仍可运行 `sudo ./install.sh upgrade`。它从已检出提交构建，不拉取 Git，同一版本也会重新构建和切换。原管理机新增迁移且已完成备份、恢复和兼容性验证时，使用 `sudo ./install.sh upgrade --backup-confirmed`。两种入口都沿用原配置、节点身份及账本。
+
+### 旧主机首次接入
+
+只有旧脚本的帮助中没有 `update` 时才需要这一步。先完成[升级前核对](#升级前核对)，使用原克隆所有者账号执行 Git 操作。只更新 `install.sh` 会缺少配套文件，请把整套源码一起更新。以下命令面向最初用本手册完整 HTTPS 地址克隆的仓库。
+
+**单机、干净的 main 分支**可以执行下面一行，先快进到官方最新提交，再用新入口升级到该提交。任一步失败即停止后续操作。无输出时核对分支、工作区及 `origin` 地址，切勿强制覆盖。
+
+```bash
+test "$(git branch --show-current)" = main && changes=$(git status --porcelain --untracked-files=normal) && test -z "$changes" && test "$(git remote get-url --all origin)" = https://github.com/youkinchao-arch/dreamSpace.git && git fetch --no-tags origin main && target=$(git rev-parse FETCH_HEAD) && git -c merge.autoStash=false merge --ff-only --no-overwrite-ignore "$target" && test "$(git rev-parse HEAD)" = "$target" && sudo ./install.sh update --commit "$target"
+```
+
+**固定版本或分离 HEAD**的旧主机，在各机把第一处占位值替换为同一份包含新安装器的 40 位提交号，再整段执行。仍须先管理机，后服务节点。
+
+```bash
+(
+  set -euo pipefail
+  target=已批准的40位提交号
+  [[ "$target" =~ ^[0-9a-f]{40}$ ]]
+  branch=$(git branch --show-current)
+  [[ "$branch" == main || -z "$branch" ]]
+  changes=$(git status --porcelain --untracked-files=normal)
+  test -z "$changes"
+  test "$(git remote get-url --all origin)" = https://github.com/youkinchao-arch/dreamSpace.git
+  git fetch --no-tags origin main
+  git rev-list --first-parent FETCH_HEAD | grep -Fx -- "$target" >/dev/null
+  git merge-base --is-ancestor HEAD "$target"
+  if [[ "$branch" == main ]]; then
+    git -c merge.autoStash=false merge --ff-only --no-overwrite-ignore "$target"
+  else
+    git checkout --detach --no-overwrite-ignore "$target"
+  fi
+  test "$(git rev-parse HEAD)" = "$target"
+  sudo ./install.sh update --commit "$target"
+)
+```
+
+此后使用[一键升级命令](#选择升级命令)即可。首次接入时若因未确认迁移而停止，源码已经更新，原服务仍在运行。完成验证后直接执行固定提交的升级命令。
+
+### 旧版本兼容性
 
 - 从 **V49 或更早版本**升级时，同样先评审全部待执行的迁移，由原管理机确认备份后一次按序执行。V50 新增核对表和索引，旧 Worker 留下的待核对任务需在[管理端逐笔核对](../guide/admin.md#处理预占中的任务)。新 Worker 负责新任务的自动核对。
 - **首次启用 4:5 比例**时，旧 Worker 无法处理新比例。回退前用新版 Worker 处理完排队和执行中的 4:5 任务，保留历史任务和点数流水。比例更新本身无需迁移。
@@ -361,6 +425,8 @@ SELECT count(*) FROM users WHERE (email IS NULL) <> (password_hash IS NULL);
 
 ### 失败与回退
 
+- **下载、校验或构建停止**　先看终端信息和构建日志。用 `sudo ./install.sh status` 核实服务，`git rev-parse HEAD` 只表示源码位置。拉取失败不会部署缓存里的旧目标。若源码已快进到目标但运行版本尚未改变，修复问题后用原目标的 `update --commit` 命令重试，新增迁移仍需重新确认。不要用强制重置处理本地改动。
+- **已回退**　回退只切换程序和配置，保留源码位置。确认原故障已修复后再执行升级。目标与实际运行提交相同时，`update` 不会覆盖原回退记录。
 - **迁移事务未提交**　检查失败日志、旧版服务和账本。本批新增表和账本记录会一起回滚。若旧版安装器在 V52 报 `SQLSTATE 22001`，确认仍为 V51、原配置完整，且已完成备份恢复验证后，用含本修复的提交重试原管理机升级。无需手改厂商名。历史 SQL 漂移、无账本的存量库、环境或密钥不匹配、第二管理机都会被拒绝。
 - **已提交且旧版清单一致**　程序切换失败时安装器会尝试恢复。若因切换中断而提示恢复，执行 `sudo ./install.sh`。主动切回已验证的上一版可用 `sudo ./install.sh rollback`，前提是旧版能通过当前数据库、制品和依赖核验。保持用户端与用户 API 版本一致，沿用目标版本的检查项和原有 `GET /api/user/inspirations` 接口。
 - **已提交且旧版清单不同**　数据库提交先于服务切换。V55 已提交后，最高只识别 V54 的旧程序无法通过账本验证，也无法正确处理无邮箱账号。手动回退和自动恢复都可能受阻。保持停写，保存日志、版本、配置及账本，按[恢复方案](runbook.md#发布与回退)前向修复或一致性恢复。不要删除身份、伪造邮箱、修改账本或强行切回旧程序。

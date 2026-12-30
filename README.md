@@ -4,7 +4,7 @@
 
 ## Linux 一键安装
 
-**已有主机请走[升级流程](docs/operations/deployment.md#升级回退和故障处理)**。本版包含 52 项活动迁移，最高 V55。V54 及更早版本升级时，先停写、备份并验证恢复，再由原管理机执行迁移。已在 V55 且清单相同的主机无需重复迁移。请按[发布验证清单](docs/operations/deployment.md#发布验证清单)核对。
+**已安装的主机请看[一键升级](#已安装主机如何升级)**。只改配置或检查服务时，按[主机现状](docs/operations/deployment.md#选择操作)选择操作。
 
 [微信登录](docs/guide/user.md#微信登录)可以在没有邮件服务时使用。首次授权可创建账号，已有作品和余额的用户请选「绑定原账号」。邮箱是可选的备用登录方式。微信登录默认关闭，开启前请核对[应用与域名配置](docs/operations/deployment.md#微信登录)。
 
@@ -24,6 +24,18 @@ git clone --depth 1 --branch main https://github.com/youkinchao-arch/dreamSpace.
 - 安装后的连接信息在主机 `/etc/dreamspace/settings.env`。修改后回到仓库执行 `sudo ./install.sh apply`。检查状态用 `sudo ./install.sh status`。
 
 [部署手册含字段示例和故障处理](docs/operations/deployment.md) · [增加用户节点或 Worker](docs/operations/deployment.md#多节点) · [查看主机安装验证](.github/workflows/host.yml)
+
+## 已安装主机如何升级
+
+先完成[升级前核对](docs/operations/deployment.md#升级前核对)。在原主机的 `dreamSpace` 目录，使用干净的官方 `main` 克隆执行下面一行。如果 `./install.sh --help` 还没有 `update`，先按[旧主机首次接入](docs/operations/deployment.md#旧主机首次接入)更新安装器。
+
+```bash
+sudo ./install.sh update
+```
+
+脚本获取官方 `main`，显示运行版本、目标提交和迁移数，自动构建、切换并检查服务。已运行目标提交时只核验，不重启。多节点用 `sudo ./install.sh update --commit 已批准的40位提交号` 固定同一版本，先原管理机，再逐台更新其他节点。原有 `upgrade` 仍可部署已检出的源码。
+
+本版共 52 项迁移，最高 V55。V54 及更早版本由原管理机在停写、备份、隔离恢复验证和兼容性评审后[明确确认新增迁移](docs/operations/deployment.md#选择升级命令)。安装器不会代做备份。升级后按[发布验证清单](docs/operations/deployment.md#发布验证清单)核对再恢复流量。
 
 公开仓库保留权利，使用与再分发须遵守[许可声明](LICENSE)。
 

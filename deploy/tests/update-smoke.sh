@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# A fresh GitHub runner with its own local PostgreSQL, Redis and private storage fixture.
+set -euo pipefail
+[[ "$GITHUB_ACTIONS" == true && "$RUNNER_ENVIRONMENT" == github-hosted && "$DS_TEST_UPDATE" == 1 ]]
+[[ -d /run/systemd/system && ! -e /opt/dreamspace && ! -e /etc/dreamspace ]]
+[[ "$PGHOST" == 127.0.0.1 && "$PGPORT" == 55493 && "$PGDATABASE" == dshost ]]
+[[ "$(psql -XAtc 'show data_directory')" == "$RUNNER_TEMP/host-database" ]]
+umask 077
+
+# Install the actual published V54, not a new build with the last SQL file removed.
+old=9c52b4bcba55fdb9c4d6f50bd865390229baccc0
+mirror="$RUNNER_TEMP/releases"
+node="$RUNNER_TEMP/host"
+git merge-base --is-ancestor "$old" "$GITHUB_SHA"
+git clone -q --no-checkout --shared . "$mirror"
+git -C "$mirror" checkout -q -B main "$old"
+git clone -q --depth 1 --branch main "file://$mirror" "$node"
+cd "$node"
+test "$(git rev-parse HEAD)" = "$old"
+sudo install -m 600 "$RUNNER_TEMP/settings.env" /root/test-settings.env
+sudo ./install.sh --config /root/test-settings.env
+sudo ./install.sh status
+
+ledger() { psql -XAtc 'SELECT * FROM dreamspace_schema_history WHERE version <= 54 ORDER BY version' | sha256sum; }
+configuration() { sudo sha256sum /etc/dreamspace/{identity,settings}.env; }
+state() { sudo sha256sum /etc/dreamspace/state.conf; }
+invocations() {
+  systemctl show -p InvocationID --value dreamspace-{admin-api,user-api,generation-worker,gateway}.service
+}
+release() {
+  sudo python3 -I -B - <<'PY'
+import json
+from pathlib import Path
+etc = Path("/etc/dreamspace")
+current = json.loads((etc / "state.conf").read_text())["current"]
+name = json.loads((etc / "versions" / current / "metadata").read_text())["release"]
+print(json.loads((Path("/opt/dreamspace/releases") / name / "inventory.json").read_text())["commit"])
+PY
+}
+expect_failure() {
+  local message="$1"
+  shift
+  if "$@" </dev/null >"$RUNNER_TEMP/refusal.log" 2>&1; then
+    echo "Expected a protected stop." >&2
+    exit 1
+  fi
+  grep -Fq -- "$message" "$RUNNER_TEMP/refusal.log" || { cat "$RUNNER_TEMP/refusal.log"; exit 1; }
+}
+test "$(release)" = "$old"
+test "$(psql -XAtc 'SELECT count(*),max(version) FROM dreamspace_schema_history')" = '51|54'
+before=$(state)
+original=$(configuration)
+history=$(ledger)
+initial=$(invocations)
+test -n "$initial"
+
+# Only the disposable mirror uses a file URL. There is no runtime override of the trusted repository.
+git -C "$mirror" checkout -q -B main "$GITHUB_SHA"
+git -C "$mirror" config user.name "Installer CI"
+git -C "$mirror" config user.email "installer@example.invalid"
+sed -i "s|^OFFICIAL = .*|OFFICIAL = \"file://$mirror\"|" "$mirror/deploy/update.py"
+git -C "$mirror" commit -qam "Use the disposable main mirror for this test"
+target=$(git -C "$mirror" rev-parse HEAD)
+git fetch origin main
+git merge --ff-only --no-overwrite-ignore "$target"
+test "$(git rev-parse HEAD)" = "$target"
+expect_failure "--backup-confirmed" sudo ./install.sh update --commit "$target"
+test "$(state)" = "$before"
+test "$(invocations)" = "$initial"
+test "$(configuration)" = "$original"
+test "$(ledger)" = "$history"
+test "$(find /opt/dreamspace/releases -mindepth 1 -maxdepth 1 -type d | wc -l)" = 1
+echo "PASS V54 host, first installer refresh and unconfirmed migration stopped before build"
+
+# Rehearse a real restore into another isolated database before confirming this fixture.
+pg_dump --format=custom --file="$RUNNER_TEMP/v54.dump" "$PGDATABASE"
+createdb dsrestore
+pg_restore --exit-on-error --dbname=dsrestore "$RUNNER_TEMP/v54.dump"
+test "$(PGDATABASE=dsrestore ledger)" = "$history"
+test "$(psql -XAt -d dsrestore -c 'SELECT count(*) FROM admin_users')" = 1
+sudo tar -cf /root/host-before.tar -C /etc dreamspace
+sudo tar -df /root/host-before.tar -C /etc dreamspace
+echo "PASS isolated restore of V54 ledger, administrator and host configuration archive comparison"
+
+# Fail the ledger insert after V55 SQL. Neither the schema nor the active version may advance.
+psql -Xq -v ON_ERROR_STOP=1 <<'SQL'
+CREATE FUNCTION reject_test_migration() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN RAISE EXCEPTION 'CI transaction check'; END$$;
+CREATE TRIGGER reject_test_migration BEFORE INSERT ON dreamspace_schema_history
+  FOR EACH ROW WHEN (NEW.version = 55) EXECUTE FUNCTION reject_test_migration();
+SQL
+expect_failure "数据库迁移 V55" sudo ./install.sh update --commit "$target" --backup-confirmed
+test "$(psql -XAtc "SELECT to_regclass('public.user_identity_audits') IS NULL")" = t
+test "$(state)" = "$before"
+test "$(invocations)" = "$initial"
+test "$(configuration)" = "$original"
+test "$(ledger)" = "$history"
+psql -Xq -v ON_ERROR_STOP=1 -c 'DROP TRIGGER reject_test_migration ON dreamspace_schema_history; DROP FUNCTION reject_test_migration()'
+sudo ./install.sh status
+sudo ./install.sh update --commit "$target" --backup-confirmed
+sudo ./install.sh status
+test "$(release)" = "$target"
+test "$(psql -XAtc 'SELECT count(*) FROM dreamspace_schema_history')" = "$(find database/migrations -name 'V*__*.sql' | wc -l)"
+test "$(configuration)" = "$original"
+test "$(ledger)" = "$history"
+test "$(psql -XAtc 'SELECT count(*) FROM admin_users')" = 1
+updated=$(state)
+running=$(invocations)
+test "$updated" != "$before"
+test "$running" != "$initial"
+expect_failure "数据库比本地迁移新" sudo ./install.sh rollback
+sudo ./install.sh update --commit "$target"
+test "$(state)" = "$updated"
+test "$(invocations)" = "$running"
+echo "PASS V54 upgrade, failed transaction, retry, downgrade refusal and idempotent update"
+
+# A subsequent main release has the same migrations. Deny the new gateway start only.
+git -C "$mirror" commit --allow-empty -qm "Same migrations, next release"
+next=$(git -C "$mirror" rev-parse HEAD)
+work=$(systemctl show -p WorkingDirectory --value dreamspace-gateway.service)
+[[ "$work" == /opt/dreamspace/releases/* ]]
+dropin=/etc/systemd/system/dreamspace-gateway.service.d
+sudo mkdir "$dropin"
+printf '[Service]\nRestart=no\nExecStartPre=/usr/bin/test . -ef %s\n' "$work" | sudo tee "$dropin/ci.conf" >/dev/null
+expect_failure "上一版服务与配置已恢复并通过检查" sudo ./install.sh update
+test "$(git rev-parse HEAD)" = "$next"
+test "$(release)" = "$target"
+test "$(state)" = "$updated"
+test "$(configuration)" = "$original"
+test "$(ledger)" = "$history"
+sudo unlink "$dropin/ci.conf"
+sudo rmdir "$dropin"
+sudo systemctl daemon-reload
+sudo ./install.sh status
+sudo ./install.sh update --commit "$next"
+test "$(release)" = "$next"
+sudo ./install.sh rollback
+test "$(release)" = "$target"
+sudo ./install.sh status
+test "$(configuration)" = "$original"
+test "$(ledger)" = "$history"
+test "$(psql -XAtc 'SELECT count(*) FROM generation_tasks')" = 0
+test "$(psql -XAtc 'SELECT count(*) FROM credit_transactions')" = 0
+echo "PASS fast-forward, installer handoff, systemd failure recovery, pinned retry and compatible rollback"

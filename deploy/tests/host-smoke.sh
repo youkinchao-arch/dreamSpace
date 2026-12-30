@@ -38,6 +38,10 @@ if [[ -n "${DS_GUEST:-}" ]]; then
   bash deploy/tests/guest.sh
   exit 0
 fi
+if [[ "${DS_TEST_UPDATE:-}" == 1 ]]; then
+  bash deploy/tests/update-smoke.sh
+  exit 0
+fi
 timeout 20m python3 -B deploy/tests/interactive.py
 test "$(psql -XAtc "SELECT count(*) FROM admin_users WHERE status='active' AND last_login_at IS NOT NULL")" = 1
 test "$(psql -XAtc "SELECT count(*) FROM admin_operation_audits WHERE request_id LIKE 'install-check-%' AND status=204")" = 1
@@ -46,6 +50,13 @@ test -z "$sessions"
 sudo test ! -e /etc/dreamspace/initial-admin.pending
 sudo ./install.sh
 sudo ./install.sh status
+if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+  # A real official HTTPS fetch from the shallow checkout, pinned even if main moves.
+  before=$(sudo sha256sum /etc/dreamspace/state.conf)
+  sudo ./install.sh update --commit "$GITHUB_SHA"
+  test "$(sudo sha256sum /etc/dreamspace/state.conf)" = "$before"
+  echo "PASS official main pinned update on the installed version"
+fi
 check_host() {
   test "$(psql -XAtc 'select count(*) from dreamspace_schema_history')" -eq "$(find database/migrations -type f -name 'V*__*.sql' | wc -l)"
   test "$(psql -XAtc 'select count(*) from generation_tasks')" = 0

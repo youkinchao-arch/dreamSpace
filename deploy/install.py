@@ -7,6 +7,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -18,6 +19,7 @@ from settings import (LOCAL, ROLES, SHARED, Problem, admin_bind, atomic, check_i
                       lines, prompt, read, require, validate)
 from system import (EDIT, ETC, IDENTITY, SETTINGS, STATE, SWITCHING, UNITS, activate, check_admin_change,
                     checked, free_ports, health, host_check, own_units, prepare, recover, services, state, systemctl)
+from update import LOCK_FD, migrations, synchronize
 
 LOG = Path("/var/log/dreamspace-installer")
 
@@ -25,7 +27,8 @@ LOG = Path("/var/log/dreamspace-installer")
 def arguments(argv):
     parser = argparse.ArgumentParser(description="造梦空间 Linux 主机管理", allow_abbrev=False)
     parser.add_argument("action", nargs="?", default="install",
-                        choices=["install", "status", "upgrade", "apply", "rollback", "export"])
+                        choices=["install", "status", "update", "upgrade", "apply", "rollback", "export"])
+    parser.add_argument("--commit", type=str.lower, metavar="SHA", help="update 指定官方 main 的完整提交号")
     parser.add_argument("--role", choices=list(ROLES))
     parser.add_argument("--admin-bind", metavar="IPv4", help="首装或 apply 时设置管理站点监听地址")
     parser.add_argument("--config", type=Path)
@@ -40,7 +43,11 @@ def arguments(argv):
     require(not (args.join and args.config), "--join 不能和 --config 同用")
     require(not (args.role or args.config or args.join) or args.action == "install", "角色和输入文件只在首装时使用")
     require((args.action == "export") == bool(args.output), "导出必须指定 --output /root/dreamspace.join")
-    require(not args.backup_confirmed or args.action == "upgrade", "仅升级新增迁移时使用 --backup-confirmed")
+    require(args.commit is None or (args.action == "update" and re.fullmatch("[0-9a-f]{40}", args.commit)),
+            "--commit 仅用于 update，请提供完整的 40 位 Git 提交号")
+    require(not args.backup_confirmed or args.action in ("update", "upgrade"), "仅升级新增迁移时使用 --backup-confirmed")
+    require(args.action != "update" or not args.backup_confirmed or args.commit,
+            "请用 --commit 固定已完成备份恢复验证的目标版本")
     return args
 
 
@@ -107,7 +114,7 @@ def export_node(target, config, keys):
 def summary(release, config, keys):
     role = keys["DS_ROLE"]
     commit = json.loads((release / "inventory.json").read_text())["commit"]
-    print(f"\n造梦空间已就绪，角色 {role}，提交 {commit[:12]}。")
+    print(f"\n造梦空间已就绪，角色 {role}，提交 {commit}。")
     if "admin-api" in ROLES[role]:
         print("下方工号来自初始配置。已有工号的密码、状态和角色以数据库为准。")
     if "user-api" in ROLES[role]:
@@ -136,10 +143,28 @@ def summary(release, config, keys):
     print("请加密备份 /etc/dreamspace、数据库及对象存储。")
 
 
+def maintenance_lock(path, inherited):
+    if inherited is None:
+        return path.open("a")
+    fd = int(inherited)
+    require(fd >= 3 and os.path.samestat(os.fstat(fd), path.stat()), "升级锁与本机不一致")
+    os.set_inheritable(fd, False)
+    return os.fdopen(fd, "a")
+
+
+def verify_units(current, role):
+    for name in services(role):
+        require(not (UNITS / name).is_symlink() and (UNITS / name).is_file()
+                and (UNITS / name).read_bytes() == (current / name).read_bytes(),
+                f"服务文件发生变化 {name}，请核对")
+
+
 def run(args):
     directory(ETC, 0o700)
     directory(LOG, 0o700)
-    with (ETC / ".lock").open("a") as lock:
+    inherited = os.environ.pop(LOCK_FD, None)
+    require(inherited is None or (args.action == "update" and args.commit), "升级交接参数不完整")
+    with maintenance_lock(ETC / ".lock", inherited) as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -154,13 +179,28 @@ def run(args):
         current, previous = state()
         if not current:
             require(args.action == "install", "请先执行 sudo ./install.sh 完成首装")
-        if args.action in ("install", "apply", "upgrade"):
+        if args.action in ("install", "apply", "upgrade", "update"):
             # Do not persist an override on an existing installation before health checks.
             bind = args.admin_bind if not current or args.action == "apply" else None
             raw = read(EDIT, SETTINGS)
             config = requested(raw, role, bind)
         if current:
             old, saved = checked(current, keys)
+            if args.action == "update":
+                require(config == saved, "请先核对并应用 settings.env，避免同时修改版本和配置")
+                verify_units(current, role)
+                # An admin may already have migrated the shared DB. Only the target
+                # release can verify that ledger on a service node.
+                for name in services(role):
+                    require(systemctl("is-active", "--quiet", name, check=False).returncode == 0,
+                            f"{name} 未运行，请先核对服务状态")
+                running = verify_release(old)["commit"]
+                target, planned = synchronize(args, lock, inherited is not None, role, old, running)
+                if running == target:
+                    print("已在目标版本，仅核验账本和服务，不重新构建或重启。")
+                    host_check(old, saved, keys, "verify")
+                    health(old, saved, keys, wait=3)
+                    return summary(old, saved, keys)
             if args.action == "export":
                 return export_node(args.output, saved, keys)
             if args.action == "install" and args.admin_bind is not None:
@@ -173,11 +213,8 @@ def run(args):
                     require(config == saved,
                             "检测到配置修改，执行 sudo ./install.sh apply 以核验并应用")
                     if verify_release(old)["commit"] != revision():
-                        print("当前源码与运行版本不同，保留运行版本。升级使用 sudo ./install.sh upgrade。")
-                for name in services(role):
-                    require(not (UNITS / name).is_symlink() and (UNITS / name).is_file()
-                            and (UNITS / name).read_bytes() == (current / name).read_bytes(),
-                            f"服务文件发生变化 {name}，请核对")
+                        print("源码与运行版本不同，保留运行版本。用 update 获取并升级，或用 upgrade 部署当前源码。")
+                verify_units(current, role)
                 host_check(old, saved, keys, "verify")
                 if args.action == "install":
                     systemctl("start", *services(role))
@@ -208,23 +245,30 @@ def run(args):
         else:
             require(not current or config == saved, "请先核对并应用 settings.env，避免同时修改版本和配置")
             commit = revision()
+            if args.action == "update":
+                require(commit == target, "源码已变化，未构建。请核对目标版本")
             print(f"\n使用 Git 提交 {commit[:12]} 构建，角色 {role}。首次需下载工具和项目依赖。", flush=True)
             log = LOG / (time.strftime("build-%Y%m%d-%H%M%S") + ".log")
             print(f"构建日志  {log}", flush=True)
             with log.open("xb") as writer:
                 release = build(commit, role, writer)
+            if args.action == "update":
+                require(verify_release(release)["commit"] == target and migrations(release) == planned,
+                        "构建版本或迁移清单与已核准提交不一致，未切换")
         version = prepare(release, config, keys)
         print("正在验证 Redis 和存储，检查数据库迁移…", flush=True)
         host_check(release, config, keys, "probe")
+        if args.action == "update":
+            # Building may take minutes. Don't publish using a changed identity or overwrite a new edit.
+            require(inputs(args) == keys and not pending_settings(saved, role),
+                    "升级期间身份或配置发生变化，请核对后重试。未执行数据库迁移。")
+            verify_units(current, role)
         mode = "verify"
         if "admin-api" in ROLES[role]:
             if not current:
                 mode = "init"
-            elif args.action == "upgrade":
+            elif args.action in ("upgrade", "update"):
                 mode = "bootstrap"
-
-                def migrations(folder):
-                    return json.loads((folder / ".runtime/migration-manifest.json").read_text())["migrations"]
                 if migrations(old) != migrations(release):
                     require(args.backup_confirmed, "检测到迁移变化。完成备份恢复验证和兼容性评审后，使用 upgrade --backup-confirmed")
                     mode = "upgrade"

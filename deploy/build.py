@@ -125,15 +125,16 @@ def provision(name):
             subprocess.run(["restorecon", "-R", path], check=True)
 
 
-def source(*args, output=subprocess.PIPE):
+def source(*args, output=subprocess.PIPE, timeout=None):
     # Do not execute Git, repository-local hooks or filters under sudo for a user-owned clone.
     owner = pwd.getpwuid(ROOT.stat().st_uid)
-    extra = as_user(owner) if owner.pw_uid != 0 else {}
+    extra = as_user(owner) if owner.pw_uid != os.geteuid() else {}
     result = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
                              "-C", ROOT, *args], env={**BASE_ENV, "GIT_CONFIG_NOSYSTEM": "1",
                                                     "GIT_CONFIG_GLOBAL": "/dev/null",
-                                                    "GIT_OPTIONAL_LOCKS": "0"},
-                            check=True, stdout=output, **extra)
+                                                    "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0",
+                                                    "GIT_NO_REPLACE_OBJECTS": "1"},
+                            check=True, stdout=output, timeout=timeout, **extra)
     return result.stdout
 
 
