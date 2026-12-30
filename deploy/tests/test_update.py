@@ -18,9 +18,12 @@ import update
 
 
 def git(path, *args):
+    # These repositories disappear as soon as the test exits. Do not leave a detached
+    # Git maintenance process writing in .git while TemporaryDirectory removes it.
     return subprocess.check_output(["git", "-C", path, "-c", "user.name=Fixture", "-c",
                                     "user.email=host@example.invalid", "-c", "core.hooksPath=/dev/null",
-                                    "-c", "commit.gpgSign=false", *args], text=True,
+                                    "-c", "commit.gpgSign=false", "-c", "maintenance.auto=false",
+                                    "-c", "gc.auto=0", *args], text=True,
                                    env={**build.BASE_ENV, "GIT_CONFIG_NOSYSTEM": "1",
                                         "GIT_CONFIG_GLOBAL": "/dev/null"}).strip()
 
@@ -38,7 +41,8 @@ class SourceUpdate(unittest.TestCase):
         (self.remote / self.sql).write_bytes(b"SELECT 1;\n")
         (self.remote / ".gitignore").write_text("*.env\n")
         self.old = self.commit("initial")
-        git(base, "clone", "-q", "--depth", "1", "--branch", "main", self.remote.as_uri(), self.node)
+        git(base, "clone", "-q", "--depth", "1", "--branch", "main", "--config", "maintenance.auto=false",
+            "--config", "gc.auto=0", self.remote.as_uri(), self.node)
         self.stack.enter_context(patch.object(build, "ROOT", self.node))
         self.stack.enter_context(patch.multiple(update, ROOT=self.node, OFFICIAL=self.remote.as_uri()))
         self.log = self.stack.enter_context(redirect_stdout(io.StringIO()))
