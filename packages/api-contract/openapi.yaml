@@ -569,11 +569,98 @@ paths:
         '401': { description: Authentication required }
         '403': { description: Settings access denied }
         '409': { description: Version conflict or no active compatible model }
+  /api/admin/models/ai-tag-analysis:
+    get:
+      operationId: listAiTagModels
+      security: [{ bearerAuth: [] }]
+      description: Requires models.read. Returns the active model first. No credentials are returned.
+      responses:
+        '200':
+          description: Tag models including disabled and incomplete configurations
+          content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/AiTagModel' } } } }
+        '401': { description: Authentication required }
+        '403': { description: Model read access denied }
+        '503': { $ref: '#/components/responses/ModelConfigurationFailure' }
+    post:
+      operationId: createAiTagModel
+      security: [{ bearerAuth: [] }]
+      description: Requires models.write. Activating a model deactivates the previous one in the same transaction.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - { $ref: '#/components/schemas/AiTagModelInput' }
+                - { type: object, required: [apiKey], properties: { apiKey: { type: string, minLength: 1 } } }
+      responses:
+        '200': { description: Saved tag model, content: { application/json: { schema: { $ref: '#/components/schemas/AiTagModel' } } } }
+        '400': { $ref: '#/components/responses/ModelConfigurationFailure' }
+        '401': { description: Authentication required }
+        '403': { description: Model write access denied }
+        '409': { description: Incompatible active model while automatic analysis is enabled }
+        '503': { $ref: '#/components/responses/ModelConfigurationFailure' }
+  /api/admin/models/ai-tag-analysis/{id}:
+    parameters:
+      - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+    put:
+      operationId: updateAiTagModel
+      security: [{ bearerAuth: [] }]
+      description: Requires models.write. A change to providerCode, protocol or baseUrl requires a new apiKey value.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - { $ref: '#/components/schemas/AiTagModelInput' }
+                - { type: object, required: [expectedVersion], properties: { expectedVersion: { type: integer, format: int64, minimum: 1 } } }
+      responses:
+        '200': { description: Updated tag model, content: { application/json: { schema: { $ref: '#/components/schemas/AiTagModel' } } } }
+        '400': { $ref: '#/components/responses/ModelConfigurationFailure' }
+        '401': { description: Authentication required }
+        '403': { description: Model write access denied }
+        '404': { description: Missing model }
+        '409': { description: Version conflict or incompatible change while automatic analysis is enabled }
+        '503': { $ref: '#/components/responses/ModelConfigurationFailure' }
+    patch:
+      operationId: toggleAiTagModel
+      security: [{ bearerAuth: [] }]
+      description: Requires models.write. Enabling one model keeps all others disabled. Does not change the system switch.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled, expectedVersion]
+              properties:
+                enabled: { type: boolean }
+                expectedVersion: { type: integer, format: int64, minimum: 1 }
+      responses:
+        '200': { description: Updated tag model, content: { application/json: { schema: { $ref: '#/components/schemas/AiTagModel' } } } }
+        '400': { $ref: '#/components/responses/ModelConfigurationFailure' }
+        '401': { description: Authentication required }
+        '403': { description: Model write access denied }
+        '404': { description: Missing model }
+        '409': { description: Version conflict or incompatible change while automatic analysis is enabled }
+        '503': { $ref: '#/components/responses/ModelConfigurationFailure' }
+    delete:
+      operationId: deleteAiTagModel
+      security: [{ bearerAuth: [] }]
+      description: Requires models.write. Only disabled configurations can be deleted.
+      responses:
+        '200': { description: Deleted without a response body }
+        '400': { $ref: '#/components/responses/ModelConfigurationFailure' }
+        '401': { description: Authentication required }
+        '403': { description: Model write access denied }
+        '404': { description: Missing model }
+        '503': { $ref: '#/components/responses/ModelConfigurationFailure' }
   /api/admin/models/ai-tag-analysis/{id}/test:
     post:
       operationId: testAiTagModel
       security: [{ bearerAuth: [] }]
-      description: Requires models.write. Sends a fixed synthetic sample once, regardless of switch state. Provider fees may apply. Does not create a generation or persist tags.
+      description: Requires models.write. Sends a fixed synthetic sample once using the saved Chat Completions or Responses API protocol, regardless of switch state. Never falls back to another protocol. Provider fees may apply. Does not create a generation or persist tags.
       parameters:
         - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
       requestBody:
@@ -602,7 +689,9 @@ paths:
         '403': { description: Model write access denied }
         '404': { description: Missing model }
         '409': { description: Model configuration changed }
-        '422': { description: Safe diagnostic without provider response or credentials }
+        '422':
+          description: Safe diagnostic for provider errors including disabled protocol, restricted client, refusal and invalid output. No raw upstream text or credentials.
+          content: { application/json: { schema: { $ref: '#/components/schemas/ModelConfigurationError' } } }
         '429': { description: An analysis test is already running }
   /api/admin/system-settings/wechat-login:
     get:
@@ -1615,6 +1704,49 @@ components:
         avatarAvailable: { type: boolean }
         nickname: { type: string, description: Fallback display name contains no email; derived at read time for existing accounts }
         biography: { type: string }
+    AiTagProtocol:
+      type: string
+      enum: [openai_chat, openai_responses, custom]
+      description: Chat Completions and Responses API use non-streaming requests. Custom configurations can only be stored.
+    AiTagModelInput:
+      type: object
+      required: [displayName, modelCode, providerCode, providerName, providerModelId, protocol, baseUrl, timeoutMs, maxRetries, enabled]
+      properties:
+        displayName: { type: string, minLength: 1, maxLength: 128 }
+        modelCode: { type: string, pattern: '^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$' }
+        providerCode: { type: string, pattern: '^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$' }
+        providerName: { type: string, minLength: 1, maxLength: 128 }
+        providerModelId: { type: string, minLength: 1, maxLength: 128 }
+        protocol: { $ref: '#/components/schemas/AiTagProtocol' }
+        baseUrl:
+          type: string
+          format: uri
+          maxLength: 2048
+          description: HTTP(S) origin, versioned proxy base or matching full endpoint. An origin uses /v1/chat/completions or /v1/responses. No user info, query or fragment.
+        apiKey: { type: string, maxLength: 4096, writeOnly: true, description: Required on first save and when the target changes }
+        timeoutMs: { type: integer, minimum: 1000, maximum: 300000 }
+        maxRetries: { type: integer, minimum: 0, maximum: 5, description: Worker only }
+        enabled: { type: boolean }
+    AiTagModel:
+      type: object
+      required: [id, displayName, modelCode, providerCode, providerName, providerModelId, protocol, baseUrl, keyConfigured, configured, timeoutMs, maxRetries, status, version, updatedAt]
+      properties:
+        id: { type: string, format: uuid }
+        displayName: { type: string }
+        modelCode: { type: string }
+        providerCode: { type: string }
+        providerName: { type: string }
+        providerModelId: { type: string }
+        protocol: { $ref: '#/components/schemas/AiTagProtocol' }
+        baseUrl: { type: string }
+        keyConfigured: { type: boolean }
+        configured: { type: boolean, description: Fields supplied independently of protocol support and network access }
+        timeoutMs: { type: integer }
+        maxRetries: { type: integer }
+        status: { type: string, enum: [active, disabled] }
+        version: { type: integer, format: int64, minimum: 1 }
+        updatedBy: { type: [string, 'null'] }
+        updatedAt: { type: string }
     TagAnalysisSettings:
       type: object
       required: [enabled, available, modelConfigured, reason, version, updatedBy, updatedAt]

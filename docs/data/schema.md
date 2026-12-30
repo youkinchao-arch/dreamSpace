@@ -1,6 +1,6 @@
 # PostgreSQL 字段和外键索引
 
-以下结构来自 PostgreSQL 17 空库执行 53 个活动迁移（最高 V56）后的 public 模式。共 74 张业务与运维表、647 个字段、71 条外键。未采集行数据。非空指数据库 NOT NULL 标记，写入时还应核对默认值、索引和检查约束。安装器自己的 `dreamspace_deployment` 与 `dreamspace_schema_history` 不列入下方业务表清单。
+以下结构来自 PostgreSQL 17 空库执行 54 个活动迁移（最高 V57）后的 public 模式。共 74 张业务与运维表、647 个字段、71 条外键。未采集行数据。非空指数据库 NOT NULL 标记，写入时还应核对默认值、索引和检查约束。安装器自己的 `dreamspace_deployment` 与 `dreamspace_schema_history` 不列入下方业务表清单。
 
 [业务含义](data-dictionary.md) · [索引和约束原文](../../database/migrations)
 
@@ -48,7 +48,7 @@
 
 <details><summary>ai_tag_model_config · 12 个字段</summary>
 
-V51 保留的单条标签分析配置，V52 迁移后由当前启用的多模型配置同步维护，不参与图片生成模型路由。保留旧表并不意味着只识别 V51 的程序能通过 V52 的[安装账本核验](../operations/runbook.md#发布与回退)。
+V51 保留的单条标签分析配置，V52 迁移后由当前启用的多模型配置同步维护，不参与图片生成模型路由。V57 起与模型列表使用相同的协议检查约束。保留旧表并不意味着只识别 V51 的程序能通过 V52 的[安装账本核验](../operations/runbook.md#发布与回退)。
 
 | 字段 | 类型 | 非空 |
 | --- | --- | --- |
@@ -69,7 +69,7 @@ V51 保留的单条标签分析配置，V52 迁移后由当前启用的多模型
 
 <details><summary>ai_tag_model_configs · 16 个字段</summary>
 
-V52 的多模型标签分析配置。`status='active'` 通过部分唯一索引保证同时最多一条，密钥只保存加密值。
+V52 的多模型标签分析配置。V57 起 `protocol` 允许 `openai_chat`（默认）、`openai_responses`、`custom`。`status='active'` 通过部分唯一索引保证同时最多一条，密钥只保存加密值。
 
 | 字段 | 类型 | 非空 |
 | --- | --- | --- |

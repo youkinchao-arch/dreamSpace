@@ -19,6 +19,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
@@ -51,9 +53,24 @@ class TagAnalysisJobPostgresTest {
     Path base = Path.of("").toAbsolutePath();
     while (!Files.isDirectory(base.resolve("database/migrations"))) base = base.getParent();
     for (String migration : List.of("V34__generation_task_lifecycle_events.sql","V51__ai_tag_model_and_generation_tags.sql",
-        "V52__multi_ai_tag_models.sql","V56__generation_tag_analysis.sql"))
+        "V52__multi_ai_tag_models.sql","V56__generation_tag_analysis.sql","V57__tag_analysis_responses_protocol.sql"))
       jdbc.execute(Files.readString(base.resolve("database/migrations").resolve(migration)));
     server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    server.createContext("/v1/responses", exchange -> {
+      try (exchange) {
+        calls.incrementAndGet();
+        body.set(new String(exchange.getRequestBody().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+        entered.countDown();
+        try { paused.await(8,TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        int status = "Bearer local-test".equals(exchange.getRequestHeaders().getFirst("Authorization")) ? code.get() : 401;
+        byte[] reply = json.writeValueAsBytes(status == 200
+            ? Map.of("status","completed","output",List.of(Map.of("type","message","role","assistant","content",
+                List.of(Map.of("type","output_text","text","[\"湖畔\",\"月色\",\"水墨\"]")))))
+            : Map.of("error",Map.of("code","client_not_allowed","message","private text")));
+        exchange.sendResponseHeaders(status,reply.length);
+        exchange.getResponseBody().write(reply);
+      }
+    });
     server.createContext("/v1/chat/completions", exchange -> {
       try (exchange) {
         calls.incrementAndGet();
@@ -125,6 +142,44 @@ class TagAnalysisJobPostgresTest {
     assertEquals(5,jdbc.queryForObject("select count(*) from inspiration_tags",Integer.class));
   }
 
+  @Test void responsesDispatchesOncePerTaskWithoutChangingPrivacyPromptOrCredits() throws Exception {
+    jdbc.update("update ai_tag_model_configs set protocol='openai_responses',version=version+1");
+    enable();
+    task("succeeded",true,"approved");
+    UUID ok = task("succeeded",false,"approved","approved");
+    worker.process();
+    worker.process();
+    assertEquals(1,calls.get());
+    assertEquals("succeeded",state(ok));
+    assertEquals("{湖畔,月色,水墨}",jdbc.queryForObject("select tags::text from generation_tag_analyses",String.class));
+    var sent = json.readTree(body.get());
+    assertEquals("tag-test",sent.path("model").asText());
+    assertTrue(sent.path("instructions").asText().contains("标签"));
+    assertEquals("user",sent.at("/input/0/role").asText());
+    assertEquals("input_text",sent.at("/input/0/content/0/type").asText());
+    assertEquals("original  #海边",sent.at("/input/0/content/0/text").asText());
+    assertFalse(sent.path("stream").asBoolean(true));
+    assertFalse(sent.path("store").asBoolean(true));
+    assertFalse(sent.has("messages"));
+    assertFalse(body.get().contains(ok.toString()));
+    assertEquals(12,jdbc.queryForObject("select charged_points from generation_tasks where id=?",Integer.class,ok));
+    assertEquals(5,jdbc.queryForObject("select count(*) from inspiration_tags",Integer.class));
+  }
+
+  @Test void restrictedClientDoesNotRetryOrFallBackToChat() {
+    jdbc.update("update ai_tag_model_configs set protocol='openai_responses',max_retries=5");
+    enable();
+    code.set(403);
+    UUID denied = task("succeeded",false,"approved");
+    worker.process();
+    jdbc.update("update generation_tag_analyses set due_at=now()");
+    worker.process();
+    assertEquals(1,calls.get());
+    assertEquals("failed",state(denied));
+    assertEquals("CLIENT_NOT_ALLOWED",jdbc.queryForObject("select failure_code from generation_tag_analyses",String.class));
+    assertEquals(0,jdbc.queryForObject("select cardinality(tags) from generation_tag_analyses",Integer.class));
+  }
+
   @Test void makingAPrivateTaskVisibleLaterDoesNotSendItsPromptEvenAfterRestart() {
     enable();
     UUID hidden = task("succeeded",true,"approved");
@@ -163,7 +218,9 @@ class TagAnalysisJobPostgresTest {
     assertEquals(4,calls.get());
   }
 
-  @Test void concurrentClaimsAndLatePrivateResponsesCannotDuplicateOrPublishResults() throws Exception {
+  @ParameterizedTest @ValueSource(strings = {"openai_chat","openai_responses"})
+  void concurrentClaimsAndLatePrivateResponsesCannotDuplicateOrPublishResults(String protocol) throws Exception {
+    jdbc.update("update ai_tag_model_configs set protocol=?",protocol);
     enable();
     UUID id = task("succeeded",false,"approved","approved");
     paused = new CountDownLatch(1);
@@ -182,7 +239,9 @@ class TagAnalysisJobPostgresTest {
     } finally { other.close(); }
   }
 
-  @Test void expiredClaimIsRecoverableAndClosedEpochDropsLateResponses() throws Exception {
+  @ParameterizedTest @ValueSource(strings = {"openai_chat","openai_responses"})
+  void expiredClaimIsRecoverableAndClosedEpochDropsLateResponses(String protocol) throws Exception {
+    jdbc.update("update ai_tag_model_configs set protocol=?",protocol);
     enable();
     UUID id = task("reviewing",false,"approved");
     worker.process();

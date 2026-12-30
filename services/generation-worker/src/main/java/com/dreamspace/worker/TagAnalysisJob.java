@@ -2,6 +2,7 @@ package com.dreamspace.worker;
 
 import com.dreamspace.shared.security.CredentialCipher;
 import com.dreamspace.shared.tags.TagAnalysisClient;
+import com.dreamspace.shared.tags.TagAnalysisProtocol;
 import jakarta.annotation.PreDestroy;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -106,7 +107,7 @@ public final class TagAnalysisJob {
           select j.task_id,m.id,m.version,m.timeout_ms,m.max_retries,s.enabled,s.version as epoch
           from generation_tag_analyses j
           join system_tag_analysis_settings s on s.id=1
-          left join ai_tag_model_configs m on m.status='active' and m.protocol='openai_chat'
+          left join ai_tag_model_configs m on m.status='active' and m.protocol in ('openai_chat','openai_responses')
           where j.status in ('pending','running') and j.due_at <= now()
           order by j.due_at,j.task_id limit 1 for update of j skip locked
         )
@@ -128,11 +129,11 @@ public final class TagAnalysisJob {
     if (claim.token() == null) return;
     // Recheck the live switch, model version and visibility immediately before sending any text.
     var inputs = jdbc.queryForList("""
-        select t.prompt,m.base_url,m.provider_model_id,m.encrypted_api_key,m.timeout_ms
+        select t.prompt,m.protocol,m.base_url,m.provider_model_id,m.encrypted_api_key,m.timeout_ms
         from generation_tag_analyses j join generation_tasks t on t.id=j.task_id
         join system_tag_analysis_settings s on s.id=1 and s.enabled and s.version=j.settings_version
         join ai_tag_model_configs m on m.id=j.model_id and m.version=j.model_version
-          and m.status='active' and m.protocol='openai_chat'
+          and m.status='active' and m.protocol in ('openai_chat','openai_responses')
         where j.task_id=? and j.claim_token=? and j.due_at>now() and
         """ + ELIGIBLE, claim.task(), claim.token());
     if (inputs.isEmpty()) {
@@ -141,7 +142,8 @@ public final class TagAnalysisJob {
     }
     var input = inputs.getFirst();
     try {
-      var tags = client.analyze((String)input.get("base_url"), (String)input.get("provider_model_id"),
+      var protocol = TagAnalysisProtocol.find((String)input.get("protocol")).orElseThrow();
+      var tags = client.analyze(protocol, (String)input.get("base_url"), (String)input.get("provider_model_id"),
           (String)input.get("encrypted_api_key"), (int)input.get("timeout_ms"), (String)input.get("prompt"));
       finish(claim, "succeeded", null, tags);
     } catch (TagAnalysisClient.Failure failure) {

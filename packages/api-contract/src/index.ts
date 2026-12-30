@@ -17,6 +17,9 @@ export interface PricingSettings extends PricingSettingsInput {
   status:'unconfigured'|'standard'|'scheduled'|'promotion'; updatedBy:string; updatedAt:string|null;
 }
 
+/** A custom tag model may be saved, but cannot run a probe or automatic analysis. */
+export type AiTagProtocol = 'openai_chat' | 'openai_responses' | 'custom';
+
 /** Storage enum, not a guarantee that the corresponding provider adapter is operational. */
 export type ModelProtocol = 'openai_images' | 'xai_images' | 'custom';
 export interface ModelProviderRequest { code: string; name: string; protocol: ModelProtocol }

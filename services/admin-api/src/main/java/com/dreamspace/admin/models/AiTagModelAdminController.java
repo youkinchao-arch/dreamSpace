@@ -2,6 +2,7 @@ package com.dreamspace.admin.models;
 
 import com.dreamspace.shared.security.CredentialCipher;
 import com.dreamspace.shared.tags.TagAnalysisClient;
+import com.dreamspace.shared.tags.TagAnalysisProtocol;
 import java.net.URI;
 import java.security.MessageDigest;
 import java.sql.ResultSet;
@@ -76,9 +77,8 @@ public class AiTagModelAdminController {
     String providerCode = identifier(request.providerCode(), "厂商编码");
     String providerName = text(request.providerName(), 128, "厂商名称");
     String modelId = text(request.providerModelId(), 128, "厂商模型名称");
-    String protocol = request.protocol();
-    if (!"openai_chat".equals(protocol) && !"custom".equals(protocol)) throw bad("协议类型无效");
-    String baseUrl = baseUrl(request.baseUrl());
+    String protocol = protocol(request.protocol());
+    String baseUrl = baseUrl(request.baseUrl(), protocol);
     Integer timeout = request.timeoutMs();
     Integer retries = request.maxRetries();
     if (timeout == null || timeout < 1000 || timeout > 300000 || retries == null || retries < 0 || retries > 5) throw bad("超时和重试次数超出允许范围");
@@ -131,7 +131,7 @@ public class AiTagModelAdminController {
     String providerName = text(request.providerName(), 128, "厂商名称");
     String modelId = text(request.providerModelId(), 128, "厂商模型名称");
     String protocol = protocol(request.protocol());
-    String baseUrl = baseUrl(request.baseUrl());
+    String baseUrl = baseUrl(request.baseUrl(), protocol);
     int timeout = timeout(request.timeoutMs());
     int retries = retries(request.maxRetries());
     String encrypted = encrypt(requiredKey(request.apiKey()));
@@ -170,7 +170,7 @@ public class AiTagModelAdminController {
     String providerName = text(request.providerName(), 128, "厂商名称");
     String providerModelId = text(request.providerModelId(), 128, "厂商模型名称");
     String protocol = protocol(request.protocol());
-    String baseUrl = baseUrl(request.baseUrl());
+    String baseUrl = baseUrl(request.baseUrl(), protocol);
     int timeout = timeout(request.timeoutMs());
     int retries = retries(request.maxRetries());
     String suppliedKey = safeKey(request.apiKey());
@@ -211,6 +211,7 @@ public class AiTagModelAdminController {
     String before = snapshot(current);
     boolean active = "active".equals(current.get("status"));
     validateActiveModel(analyzing, active, request.enabled(), (String) current.get("protocol"));
+    if (request.enabled()) baseUrl((String)current.get("base_url"), (String)current.get("protocol"));
     if (!active && request.enabled()) deactivateCurrent(actor);
     jdbc.update("update ai_tag_model_configs set status=?,version=version+1,updated_by=?,updated_at=now() where id=?",
         request.enabled() ? "active" : "disabled", actor, id);
@@ -241,7 +242,7 @@ public class AiTagModelAdminController {
   }
 
   private void validateActiveModel(boolean analyzing, boolean active, boolean enable, String protocol) {
-    if (analyzing && ((active && !enable) || (enable && !"openai_chat".equals(protocol)))) {
+    if (analyzing && ((active && !enable) || (enable && TagAnalysisProtocol.find(protocol).isEmpty()))) {
       throw new ResponseStatusException(HttpStatus.CONFLICT,
           "自动分析已开启，请先启用另一个兼容模型，或到系统设置关闭自动分析。");
     }
@@ -263,10 +264,11 @@ public class AiTagModelAdminController {
           """, id);
       if (!request.expectedVersion().equals(model.get("version")))
         throw new ResponseStatusException(HttpStatus.CONFLICT, "模型配置已更新，请刷新列表后重试。");
-      if (!"openai_chat".equals(model.get("protocol"))) throw bad("该协议暂不支持测试分析。");
+      var protocol = TagAnalysisProtocol.find((String)model.get("protocol"))
+          .orElseThrow(() -> bad("该协议暂不支持测试分析。"));
       if (model.get("encrypted_api_key") == null) throw bad("请先保存完整的模型配置。");
       long start = System.nanoTime();
-      var tags = new TagAnalysisClient(cipher).analyze((String)model.get("base_url"), (String)model.get("provider_model_id"),
+      var tags = new TagAnalysisClient(cipher).analyze(protocol, (String)model.get("base_url"), (String)model.get("provider_model_id"),
           (String)model.get("encrypted_api_key"), (int)model.get("timeout_ms"), SAMPLE);
       return new ProbeResult(SAMPLE, tags, (System.nanoTime() - start) / 1_000_000);
     } catch (EmptyResultDataAccessException missing) {
@@ -289,8 +291,7 @@ public class AiTagModelAdminController {
     identifier(request.providerCode(), "厂商编码");
     text(request.providerName(), 128, "厂商名称");
     text(request.providerModelId(), 128, "厂商模型名称");
-    protocol(request.protocol());
-    baseUrl(request.baseUrl());
+    baseUrl(request.baseUrl(), protocol(request.protocol()));
     timeout(request.timeoutMs());
     retries(request.maxRetries());
     if (request.enabled() == null) throw bad("必须填写启用状态");
@@ -381,7 +382,7 @@ public class AiTagModelAdminController {
     return normalized;
   }
   private String protocol(String value) {
-    if (!"openai_chat".equals(value) && !"custom".equals(value)) throw bad("协议类型无效");
+    if (TagAnalysisProtocol.find(value).isEmpty() && !"custom".equals(value)) throw bad("协议类型无效");
     return value;
   }
   private int timeout(Integer value) {
@@ -422,15 +423,21 @@ public class AiTagModelAdminController {
     if (normalized.isBlank() || normalized.length() > max || normalized.chars().anyMatch(Character::isISOControl)) throw bad(label + "无效");
     return normalized;
   }
-  private String baseUrl(String value) {
+  private String baseUrl(String value, String protocol) {
     String normalized = value == null ? "" : value.trim();
     try {
       URI uri = URI.create(normalized);
       if (!("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))
           || uri.getHost() == null || uri.getUserInfo() != null || uri.getQuery() != null || uri.getFragment() != null
+          || uri.getPort() == 0 || uri.getPort() > 65535
           || normalized.length() > 2048 || normalized.chars().anyMatch(Character::isISOControl)) throw new IllegalArgumentException();
-      return normalized.replaceAll("/+$", "");
     } catch (RuntimeException invalid) { throw bad("API 地址必须是有效的 HTTP 或 HTTPS 地址，且不能包含账号、查询参数或片段"); }
+    try {
+      TagAnalysisProtocol.find(protocol).ifPresent(selected -> selected.endpoint(normalized));
+    } catch (IllegalArgumentException mismatch) {
+      throw bad("API 地址与所选协议不匹配，请填写基础地址或对应的完整接口地址。");
+    }
+    return normalized.replaceAll("/+$", "");
   }
   private String safeKey(String value) {
     if (value == null || value.isBlank()) return null;

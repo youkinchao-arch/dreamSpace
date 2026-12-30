@@ -182,6 +182,22 @@ final class Database {
                          'attempts','claim_token','due_at','tags','failure_code','created_at','updated_at'))=12
               """), "V56 标签分析表、索引、系统设置或任务事件记录不完整，请核对恢复副本和迁移账本");
         }
+        if (inventory.stream().anyMatch(entry -> entry.file.equals("V57__tag_analysis_responses_protocol.sql"))) {
+          stage = "V57 标签模型协议核验";
+          // A model update also writes the legacy mirror. Verify both without writing a probe row.
+          require(query(db, """
+              SELECT count(*)=2 FROM pg_constraint c
+              JOIN pg_attribute a ON a.attrelid=c.conrelid AND a.attname='protocol' AND NOT a.attisdropped
+              WHERE (c.conrelid,c.conname) IN (
+                  ('public.ai_tag_model_config'::regclass,'ai_tag_model_config_protocol_check'),
+                  ('public.ai_tag_model_configs'::regclass,'ai_tag_model_configs_protocol_check'))
+                AND c.contype='c' AND c.convalidated AND c.conkey=ARRAY[a.attnum]
+                -- Ignore the casts PostgreSQL adds for varchar IN, but verify the predicate, not just the literals.
+                AND regexp_replace(pg_get_expr(c.conbin,c.conrelid),
+                    '::character varying|::text(\\[\\])?|[()]', '', 'g')
+                    = 'protocol = ANY ARRAY[''openai_chat'', ''openai_responses'', ''custom'']'
+              """), "V57 标签模型列表或兼容表的协议约束不完整，请核对恢复副本和迁移账本");
+        }
         // "bootstrap" is a management upgrade with an unchanged SQL inventory.
         // Unlike "upgrade", it cannot apply a migration missing from the ledger.
         stage = "管理账号与权限";

@@ -2,7 +2,7 @@
 
 [核心数据关系](er-diagram.md) · [迁移执行说明](../../database/README.md) · [按表查看字段与外键](schema.md)
 
-本说明按活动迁移 V1 至 V56 整理。版本号允许有间隔。当前结构和数据约束由[活动 SQL](../../database/migrations)定义，归档目录只用于历史核对。
+本说明按活动迁移 V1 至 V57 整理。版本号允许有间隔。当前结构和数据约束由[活动 SQL](../../database/migrations)定义，归档目录只用于历史核对。
 
 | 领域 | 关键表 | 含义 |
 | --- | --- | --- |
@@ -25,6 +25,7 @@
 
 ## 作品标签
 
+- V57 起，`ai_tag_model_configs.protocol` 和兼容表 `ai_tag_model_config.protocol` 允许 `openai_chat`、`openai_responses`、`custom`。前两种可执行分析，最后一种只保存配置。默认仍为 `openai_chat`。模型列表中的启用项决定自动分析协议。
 - `generation_task_tags` 仅记录用户手选的系统标签及顺序。自动分析既不写入这张表，也不改动系统标签、别名或生图提示词。
 - `generation_tag_analyses.task_id` 是主键。每个任务的所有图片共用一行。状态由 `pending` 转为 `running`，成功后为 `succeeded`，仅此状态可保存 3～5 个有序标签。可重试错误按模型配置退避，最终失败为 `failed`。关停或任务失去分析资格时为 `skipped`。表中不复制原提示词、密钥或服务商响应。
 - `settings_version` 区分开关版本，`claim_token` 标记当前执行权，`due_at` 记录下次可领取时间或租约截止时间。关闭不删除成功结果。公开快照与原始提示词不一致时，公开接口不返回原文推导出的标签。

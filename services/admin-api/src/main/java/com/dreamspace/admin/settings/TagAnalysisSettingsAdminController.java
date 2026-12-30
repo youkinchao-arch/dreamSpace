@@ -1,5 +1,6 @@
 package com.dreamspace.admin.settings;
 
+import com.dreamspace.shared.tags.TagAnalysisProtocol;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.core.annotation.Order;
@@ -29,7 +30,7 @@ public class TagAnalysisSettingsAdminController {
   @GetMapping
   public TagAnalysisSettingsView get() {
     Map<String,Object> row = jdbc.queryForMap("""
-        select s.enabled,s.version,s.updated_by,s.updated_at,m.protocol,
+        select s.enabled,s.version,s.updated_by,s.updated_at,m.protocol,m.base_url,
           exists(select 1 from ai_tag_model_configs) has_models,
           coalesce((m.provider_code<>'' and m.provider_name<>'' and m.provider_model_id<>''
             and m.base_url<>'' and m.encrypted_api_key<>'' and m.status='active'), false) model_configured
@@ -39,11 +40,18 @@ public class TagAnalysisSettingsAdminController {
         """);
     boolean configured = Boolean.TRUE.equals(row.get("model_configured"));
     boolean enabled = Boolean.TRUE.equals(row.get("enabled"));
-    boolean available = configured && "openai_chat".equals(row.get("protocol"));
+    var protocol = TagAnalysisProtocol.find((String)row.get("protocol"));
+    boolean available = configured && protocol.isPresent();
+    if (available) {
+      // A pre-V57 configuration may have a complete URL for a different protocol.
+      try { protocol.orElseThrow().endpoint((String)row.get("base_url")); }
+      catch (IllegalArgumentException invalid) { available = false; }
+    }
     String reason;
     if (!configured) reason = Boolean.TRUE.equals(row.get("has_models"))
         ? "请先完善并启用一个标签分析模型。" : "请先添加标签分析模型。";
-    else if (!available) reason = "当前模型协议暂不支持自动分析，请启用兼容 Chat Completions 的模型。";
+    else if (protocol.isEmpty()) reason = "当前协议暂不支持自动分析，请启用 Chat Completions 或 Responses API 模型。";
+    else if (!available) reason = "请在模型配置中核对 API 地址与所选协议。";
     else reason = enabled ? "新作品通过审核后自动分析，私密作品除外。" : "已启用标签分析模型，可以开启自动分析。";
     return new TagAnalysisSettingsView(enabled, available, configured, reason,
         ((Number)row.get("version")).longValue(), row.get("updated_by") == null ? "" : String.valueOf(row.get("updated_by")),

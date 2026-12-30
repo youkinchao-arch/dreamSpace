@@ -21,24 +21,53 @@ const editorTitle = ref<HTMLElement>();
 let opener: HTMLElement | null = null;
 const editing = ref<AiTagModelSettings>();
 const baseline = ref('');
+type Protocol = AiTagModelSettings['protocol'];
+const protocols:Record<Protocol, { label:string; suffix:string }> = {
+  openai_chat: { label:'Chat Completions', suffix:'/chat/completions' },
+  openai_responses: { label:'Responses API', suffix:'/responses' },
+  custom: { label:'自定义兼容协议', suffix:'' },
+};
+const supported = (protocol:Protocol) => !!protocols[protocol]?.suffix;
 const form = reactive({
   displayName:'', modelCode:'', providerCode:'', providerName:'', providerModelId:'',
-  protocol:'openai_chat' as 'openai_chat'|'custom', baseUrl:'', apiKey:'',
+  protocol:'openai_chat' as Protocol, baseUrl:'', apiKey:'',
   timeoutMs:30000, maxRetries:1, enabled:false,
 });
 
 const clean = () => JSON.stringify({...form, apiKey:''});
 const dirty = computed(() => clean() !== baseline.value || Boolean(form.apiKey));
+const baseUrl = computed(() => form.baseUrl.trim().replace(/\/+$/, ''));
+const targetChanged = computed(() => !!editing.value && (
+  form.providerCode.trim().toLowerCase() !== editing.value.providerCode
+  || form.protocol !== editing.value.protocol || baseUrl.value !== editing.value.baseUrl
+));
+const needsKey = computed(() => !editing.value?.keyConfigured || targetChanged.value);
+const endpoint = computed(() => {
+  const base = baseUrl.value;
+  const suffix = protocols[form.protocol]?.suffix;
+  const invalid = { error:'请填写有效的 HTTP 或 HTTPS 地址，不含账号、参数或片段。', path:'' };
+  if (!base) return { error:'', path:'' };
+  if (!/^https?:\/\/[^\s/?#@\\]+(?:\/[^\s?#\\]*)?$/i.test(base)) return invalid;
+  try {
+    const url = new URL(base);
+    if (!url.hostname || url.port === '0') return invalid;
+    if (!suffix) return { error:'', path:'' };
+    const path = url.pathname.replace(/\/+$/, '');
+    const full = Object.values(protocols).find(p => p.suffix && path.endsWith(p.suffix));
+    if (full && full.suffix !== suffix) return { error:'地址与协议不匹配，请改用基础地址或对应的完整接口地址。', path:'' };
+    return { error:'', path:full ? path : (path || '/v1') + suffix };
+  } catch { return invalid; }
+});
 const valid = computed(() =>
   !!form.displayName.trim()
   && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(form.modelCode.trim().toLowerCase())
   && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(form.providerCode.trim().toLowerCase())
   && !!form.providerName.trim()
   && !!form.providerModelId.trim()
-  && /^https?:\/\/[^\s/?#]+(?:\/[^\s?#]*)?$/.test(form.baseUrl.trim())
+  && !!baseUrl.value && !endpoint.value.error
   && form.timeoutMs >= 1000 && form.timeoutMs <= 300000
   && form.maxRetries >= 0 && form.maxRetries <= 5
-  && (!!form.apiKey.trim() || Boolean(editing.value?.keyConfigured))
+  && (!!form.apiKey.trim() || !needsKey.value)
 );
 
 function setForm(model?:AiTagModelSettings) {
@@ -93,7 +122,7 @@ async function save() {
     displayName:form.displayName.trim(), modelCode:form.modelCode.trim().toLowerCase(),
     providerCode:form.providerCode.trim().toLowerCase(), providerName:form.providerName.trim(),
     providerModelId:form.providerModelId.trim(), protocol:form.protocol,
-    baseUrl:form.baseUrl.trim().replace(/\/+$/, ''), apiKey:form.apiKey,
+    baseUrl:baseUrl.value, apiKey:form.apiKey,
     timeoutMs:Number(form.timeoutMs), maxRetries:Number(form.maxRetries), enabled:form.enabled,
     ...(editing.value ? { expectedVersion:editing.value.version } : {}),
   };
@@ -134,7 +163,7 @@ async function remove(model:AiTagModelSettings) {
 }
 
 async function testModel(model:AiTagModelSettings) {
-  if (!props.canWrite || busy.value || !model.configured || model.protocol !== 'openai_chat') return;
+  if (!props.canWrite || busy.value || !model.configured || !supported(model.protocol)) return;
   testingId.value = model.id;
   error.value = notice.value = '';
   probe.value = undefined;
@@ -180,15 +209,15 @@ onMounted(load);
         <thead><tr><th>模型显示名</th><th>厂商</th><th>厂商模型名称</th><th>API Base URL</th><th>配置状态</th><th>启用</th><th>操作</th></tr></thead>
         <tbody>
           <tr v-for="model in models" :key="model.id">
-            <td><strong>{{model.displayName}}</strong><br><span class="muted mono">{{model.modelCode}}</span><br><span class="muted">{{model.protocol === 'openai_chat' ? 'OpenAI 兼容 Chat Completions' : '自定义兼容协议'}}</span></td>
+            <td><strong>{{model.displayName}}</strong><br><span class="muted mono">{{model.modelCode}}</span><br><span class="muted">{{protocols[model.protocol]?.label || '未知协议'}}</span></td>
             <td data-label="厂商">{{model.providerName}}<br><span class="muted mono">{{model.providerCode}}</span></td>
             <td data-label="模型 ID" class="mono">{{model.providerModelId}}</td>
             <td data-label="API 地址" class="mono ai-tag-model-url-cell" :title="model.baseUrl">{{model.baseUrl}}</td>
             <td><span class="status" :class="model.configured ? 'ok' : 'wait'">{{model.configured ? '已配置' : '未完成'}}</span></td>
             <td><button type="button" class="switch" :class="{on:model.status === 'active'}" role="switch" :aria-checked="model.status === 'active'" :aria-label="`启用${model.displayName}`" :disabled="!canWrite||busy" @click="toggle(model)"><span class="switch-thumb"></span></button></td>
             <td><div class="ai-tag-model-row-actions">
-              <button class="link" type="button" :disabled="!canWrite||busy||!model.configured||model.protocol!=='openai_chat'"
-                      :title="model.protocol!=='openai_chat'?'该协议暂不支持测试分析':!model.configured?'请先完善模型配置':'仅使用系统示例进行一次分析'"
+              <button class="link" type="button" :disabled="!canWrite||busy||!model.configured||!supported(model.protocol)"
+                      :title="!supported(model.protocol)?'该协议暂不支持测试分析':!model.configured?'请先完善模型配置':'仅使用系统示例进行一次分析'"
                       @click="testModel(model)">{{testingId===model.id?'分析中…':'测试分析'}}</button>
               <button class="link" type="button" :aria-disabled="busy" @click="openModel($event, model)">编辑配置</button>
               <button class="link danger-text" type="button" :disabled="!canWrite||busy" @click="remove(model)">删除</button>
@@ -208,9 +237,29 @@ onMounted(load);
         <fieldset :disabled="!canWrite||saving" class="ai-tag-model-fieldset">
           <div class="grid-2"><label class="field">模型显示名称<input v-model="form.displayName" class="input" maxlength="128" required></label><label class="field">内部模型编码<input v-model="form.modelCode" class="input" maxlength="64" required></label></div>
           <div class="grid-2"><label class="field">厂商编码<input v-model="form.providerCode" class="input" maxlength="64" placeholder="例如 openai" required></label><label class="field">厂商名称<input v-model="form.providerName" class="input" maxlength="128" required></label></div>
-          <div class="grid-2"><label class="field">厂商模型名称 / ID<input v-model="form.providerModelId" class="input" maxlength="128" required></label><label class="field">协议<select v-model="form.protocol" class="select"><option value="openai_chat">OpenAI 兼容 Chat Completions</option><option value="custom">自定义兼容协议</option></select></label></div>
-          <label class="field">API Base URL<input v-model="form.baseUrl" class="input" type="url" maxlength="2048" placeholder="https://api.example.com/v1" required></label>
-          <div class="grid-2"><label class="field">API Key<input v-model="form.apiKey" class="input" type="password" autocomplete="new-password" spellcheck="false" :placeholder="editing?.keyConfigured ? '已加密保存，留空保持原值' : '请输入 API Key'" :required="!editing?.keyConfigured"></label><label class="field inline ai-tag-model-enable"><input v-model="form.enabled" type="checkbox"> 启用模型</label></div>
+          <div class="grid-2">
+            <label class="field">厂商模型名称 / ID<input v-model="form.providerModelId" class="input" maxlength="128" required></label>
+            <label class="field">协议<select v-model="form.protocol" class="select" aria-describedby="tag-endpoint">
+              <option v-for="(item, code) in protocols" :key="code" :value="code">{{item.label}}</option>
+            </select></label>
+          </div>
+          <div class="field">
+            <label for="tag-base-url">API Base URL</label>
+            <input id="tag-base-url" v-model="form.baseUrl" class="input" type="url" maxlength="2048" placeholder="https://api.example.com/v1"
+                   required aria-describedby="tag-endpoint" :aria-invalid="!!endpoint.error">
+            <span id="tag-endpoint" class="meta tag-endpoint" :class="{invalid:endpoint.error}" aria-live="polite">
+              <template v-if="endpoint.error">{{endpoint.error}}</template>
+              <template v-else-if="!supported(form.protocol)">自定义协议仅供保存，暂不支持测试和自动分析。</template>
+              <template v-else>请求路径 <code>{{endpoint.path || '/v1' + protocols[form.protocol].suffix}}</code></template>
+            </span>
+          </div>
+          <div class="grid-2">
+            <label class="field">API Key<input v-model="form.apiKey" class="input" type="password" autocomplete="new-password" spellcheck="false"
+              :placeholder="needsKey ? '请输入 API Key' : '已加密保存，留空保持原值'" :required="needsKey">
+              <span v-if="targetChanged && !form.apiKey.trim()" class="meta tag-endpoint">厂商、协议或地址变更后需重新填写密钥。</span>
+            </label>
+            <label class="field inline ai-tag-model-enable"><input v-model="form.enabled" type="checkbox"> 启用模型</label>
+          </div>
           <div class="grid-2"><label class="field">超时（毫秒）<input v-model.number="form.timeoutMs" class="input" type="number" min="1000" max="300000" step="1000" required></label><label class="field">失败重试次数<input v-model.number="form.maxRetries" class="input" type="number" min="0" max="5" required></label></div>
         </fieldset>
         <p v-if="error" class="settings-inline-error" role="alert">{{error}}</p>
@@ -221,6 +270,9 @@ onMounted(load);
 </template>
 
 <style scoped>
+.tag-endpoint { margin: 0; font-weight: 400; line-height: 1.55; overflow-wrap: anywhere; }
+.tag-endpoint code { color: var(--text); }
+.tag-endpoint.invalid { color: var(--red); }
 .ai-tag-probe { margin: 14px 20px; padding: 14px 16px; border-radius: 10px; background: var(--surface-2); overflow-wrap: anywhere; }
 .ai-tag-probe, .ai-tag-model-error { scroll-margin-block: 90px 16px; }
 .ai-tag-probe p { margin: 6px 0 10px; line-height: 1.6; color: var(--muted); }
