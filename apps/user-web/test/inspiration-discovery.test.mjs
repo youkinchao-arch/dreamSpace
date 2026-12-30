@@ -30,6 +30,19 @@ test('a tag filters by ID alone, text and cursor stay encoded and category scope
   assert.equal(params(all).has('q'), false);
 });
 
+test('selecting an AI suggestion searches by real text with category and paging preserved', async () => {
+  const { discovery, requests, suggestions } = fixture();
+  const ai = { source: 'ai', name: '雪山湖边倒影' };
+  const first = discovery.suggest({ ...design, query: '＃湖边' });
+  assert.equal(new URL(requests[0].url, 'http://localhost').searchParams.get('q'), '＃湖边');
+  requests[0].resolve(reply([tag, ai, { name: 'unknown' }, { source: 'ai', name: ' ' },
+    { source: 'ai', name: 42 }, { source: 'ai', name: 'bad', id: 'fake' }]));
+  await first;
+  assert.deepEqual(suggestions.at(-1), [tag, ai]);
+  const params = new URL(discoveryUrl({ ...design, tag: ai }, 'next'), 'http://localhost').searchParams;
+  assert.deepEqual(Object.fromEntries(params), { category: 'design', limit: '24', q: ai.name, cursor: 'next' });
+});
+
 test('switching category cancels a late first page, including its failure state', async () => {
   const { discovery, updates, requests } = fixture();
   const first = discovery.load(all);

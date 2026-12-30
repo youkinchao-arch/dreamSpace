@@ -69,6 +69,12 @@ class PublicAuthorHttpTest {
     mvc.perform(get("/api/user/inspirations/tags").param("category","design").param("q","des").param("limit","12"))
         .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
         .andExpect(jsonPath("$[0].slug").value("design"));
+    when(service.inspirationTagSuggestions("design","＃海报",12)).thenReturn(
+        List.of(java.util.Map.of("source","ai","name","复古海报")));
+    mvc.perform(get("/api/user/inspirations/tags").param("category","design").param("q","＃海报"))
+        .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+        .andExpect(jsonPath("$[0].name").value("复古海报")).andExpect(jsonPath("$[0].source").value("ai"))
+        .andExpect(jsonPath("$[0].id").doesNotExist()).andExpect(jsonPath("$[0].slug").doesNotExist());
     for (String endpoint : List.of("feed", "tags")) {
       mvc.perform(get("/api/user/inspirations/" + endpoint).param("limit", "bad"))
           .andExpect(status().isBadRequest()).andExpect(header().string("Cache-Control","no-store"));

@@ -6,7 +6,7 @@ import java.io.IOException;
 import java.util.List;
 import java.util.Map;
 
-/** Common read projection for the detail panels. Discovery filters still use system tag IDs only. */
+/** Shared projections for artwork metadata. Only manual tags have system IDs. */
 public final class ArtworkTags {
   private ArtworkTags() {}
   private static final ObjectMapper JSON = new ObjectMapper();
@@ -19,14 +19,16 @@ public final class ArtworkTags {
         from generation_task_tags tt join inspiration_tags tag on tag.id=tt.tag_id and tag.status='active'
         where tt.task_id=t.id),'[]'::jsonb)::text as tags_json,
       """;
-  private static final String ANALYZED = """
-      (select array_to_json(j.tags)::text from generation_tag_analyses j
-       where j.task_id=t.id and j.status='succeeded')
-      """;
-  public static final String OWNER_COLUMNS = SYSTEM + ANALYZED + " as ai_tags_json ";
-  // A public prompt can differ from the original. Never reveal labels inferred from withheld text.
-  public static final String PUBLIC_COLUMNS = SYSTEM
-      + " case when i.public_prompt=t.prompt and not t.is_private then " + ANALYZED + " end as ai_tags_json ";
+  private static final String ANALYZED = "j.task_id=t.id and j.status='succeeded'";
+  // Match exactly the same analysis in public details, text search and suggestions.
+  static final String PUBLIC_ANALYSIS = ANALYZED + " and not t.is_private and i.public_prompt=t.prompt";
+  public static final String OWNER_COLUMNS = columns(ANALYZED);
+  public static final String PUBLIC_COLUMNS = columns(PUBLIC_ANALYSIS);
+
+  private static String columns(String analysis) {
+    return SYSTEM + " (select array_to_json(j.tags)::text from generation_tag_analyses j where "
+        + analysis + ") as ai_tags_json ";
+  }
 
   public static List<Map<String,Object>> manual(String raw) {
     try { return raw == null ? List.of() : JSON.readValue(raw, MANUAL); }

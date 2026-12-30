@@ -1490,7 +1490,7 @@ paths:
       description: Recommended covers all currently visible works. Other categories narrow the search. Results use editorial order, publication time, creation time and ID in descending order. Missing publication dates sort last within each editorial priority.
       parameters:
         - { in: query, name: category, schema: { $ref: '#/components/schemas/InspirationCategory' } }
-        - { in: query, name: q, description: 'Literal match on public title, author, published prompt or enabled tag name, slug or alias', schema: { type: string, maxLength: 120 } }
+        - { in: query, name: q, description: 'Case-insensitive literal substring of public title, author, published prompt, enabled system tag name, slug or alias, or a public AI label. An optional leading # or ＃ is ignored.', schema: { type: string, maxLength: 120 } }
         - { in: query, name: tag, description: 'Exact enabled tag UUID or registered name, slug or alias. Combined with the other filters.', schema: { type: string } }
         - { in: query, name: cursor, description: Opaque nextCursor from the preceding page with identical filters, schema: { type: string, maxLength: 180 } }
         - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 48, default: 24 } }
@@ -1504,7 +1504,7 @@ paths:
     get:
       operationId: publicInspirationTagSuggestions
       security: []
-      description: Enabled tags with at least one currently visible work in the selected category. Omit q to list suggestions.
+      description: Enabled system tags and public AI labels on currently visible works in this category. AI labels require a successful analysis of the unchanged public prompt. Omit q to list suggestions. Ignore one leading hash as in feed. Exact names come first and duplicate names prefer a system ID. Use tag for system IDs and q for AI text.
       parameters:
         - { in: query, name: category, schema: { $ref: '#/components/schemas/InspirationCategory' } }
         - { in: query, name: q, schema: { type: string, maxLength: 120 } }
@@ -1513,7 +1513,7 @@ paths:
         '200':
           description: Matching public tags
           headers: { Cache-Control: { schema: { type: string, const: no-store } } }
-          content: { application/json: { schema: { type: array, maxItems: 20, items: { $ref: '#/components/schemas/PublicInspirationTag' } } } }
+          content: { application/json: { schema: { type: array, maxItems: 20, items: { $ref: '#/components/schemas/InspirationTagSuggestion' } } } }
         '400': { description: Invalid category, query length or non-integer limit }
   /api/user/authors/{id}:
     get:
@@ -2165,6 +2165,15 @@ components:
         id: { type: string, format: uuid }
         slug: { type: string, maxLength: 64 }
         name: { type: string, maxLength: 64 }
+    InspirationTagSuggestion:
+      oneOf:
+        - $ref: '#/components/schemas/PublicInspirationTag'
+        - type: object
+          additionalProperties: false
+          required: [source, name]
+          properties:
+            source: { type: string, const: ai }
+            name: { type: string, minLength: 1, maxLength: 24 }
     InspirationPage:
       type: object
       required: [items, nextCursor]

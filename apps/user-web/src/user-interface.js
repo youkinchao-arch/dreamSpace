@@ -656,11 +656,13 @@ const demoArtworks = [
 
     function selectInspirationTag(tag, fromDetail = false) {
       updateInspirationSearch('', tag);
+      if (!fromDetail && !workspace.compact) searchInput.focus({ preventScroll: true });
       closeSearchPanel();
       if (fromDetail) {
         filters.category = 'recommended';
         route('inspiration', { skipAuth: true, newSearch: true });
         syncInspirationCategory(filters.category);
+        document.querySelector('.inspiration-category.active').focus({ preventScroll: true });
       } else {
         if (workspace.compact) searchInput.blur();
         void discovery.load(filters);

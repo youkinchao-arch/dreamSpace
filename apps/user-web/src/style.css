@@ -240,7 +240,7 @@
     .search-suggestion-label { color: var(--muted); font-size: 12px; margin-bottom: 8px; }
     .search-tag-list { display: flex; flex-wrap: wrap; gap: 8px; }
     .search-tag-chip, .detail-tag-chip { height: 32px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border: 1px solid var(--border); border-radius: 999px; padding: 0 11px; background: var(--surface); color: var(--text); cursor: pointer; font-size: 12px; }
-    .search-tag-chip:hover, .search-tag-chip:focus-visible, button.detail-tag-chip:hover, button.detail-tag-chip:focus-visible { background: var(--primary-soft); border-color: var(--primary); color: var(--primary); }
+    .search-tag-chip:hover, .search-tag-chip:focus-visible, button.detail-tag-chip:hover, button.detail-tag-chip:focus-visible { background: var(--primary-soft); border-color: var(--account-accent); color: var(--account-accent); }
     .masonry { columns: 6 260px; column-gap: 4px; padding: 0 16px 48px; }
     .art-card {
       width: 100%;
@@ -281,9 +281,9 @@
     .inspiration-feed-footer button:disabled, .search-history-clear:disabled { opacity: .6; cursor: default; }
     .inspiration-feed-footer button { color: var(--text); }
     .inspiration-feed-footer p { margin: 0; font-size: 12px; }
-    .detail-tags .detail-tag-chip { display: block; text-align: start; height: auto; min-height: 32px; padding-block: 6px; line-height: 18px; white-space: normal; overflow-wrap: anywhere; color: var(--primary); background: var(--primary-soft); border-color: transparent; }
+    .detail-tags .detail-tag-chip { display: block; text-align: start; height: auto; min-height: 32px; padding-block: 6px; line-height: 18px; white-space: normal; overflow-wrap: anywhere; color: var(--account-accent); background: var(--primary-soft); border-color: transparent; }
     .detail-tags span.detail-tag-chip { cursor: default; }
-    .detail-tags button.detail-tag-chip:hover, .detail-tags button.detail-tag-chip:focus-visible { border-color: var(--primary); }
+    .detail-tags button.detail-tag-chip:hover, .detail-tags button.detail-tag-chip:focus-visible { border-color: var(--account-accent); }
     .detail-tags { min-width: 0; margin: 20px 0; scroll-margin-bottom: calc(84px + env(safe-area-inset-bottom, 0px)); }
     .detail-tags-list { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 
