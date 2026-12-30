@@ -62,6 +62,8 @@ check_host() {
   test "$(psql -XAtc 'select count(*) from generation_tasks')" = 0
   test "$(psql -XAtc 'select count(*) from credit_transactions')" = 0
   test "$(psql -XAtc 'select count(*) from generation_tag_analyses')" = 0
+  test "$(psql -XAtc "SELECT character_maximum_length,is_nullable FROM information_schema.columns
+    WHERE table_schema='public' AND table_name='generation_tag_analyses' AND column_name='title'")" = "15|YES"
   test "$(psql -XAtc "SELECT count(*) FROM pg_constraint WHERE conname IN ('ai_tag_model_config_protocol_check',
     'ai_tag_model_configs_protocol_check') AND convalidated AND pg_get_constraintdef(oid) LIKE '%openai_responses%'")" = 2
   test "$(psql -XAtc 'select enabled from system_tag_analysis_settings where id=1')" = f

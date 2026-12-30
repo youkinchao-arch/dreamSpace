@@ -19,16 +19,7 @@ public final class ArtworkTags {
         from generation_task_tags tt join inspiration_tags tag on tag.id=tt.tag_id and tag.status='active'
         where tt.task_id=t.id),'[]'::jsonb)::text as tags_json,
       """;
-  private static final String ANALYZED = "j.task_id=t.id and j.status='succeeded'";
-  // Match exactly the same analysis in public details, text search and suggestions.
-  static final String PUBLIC_ANALYSIS = ANALYZED + " and not t.is_private and i.public_prompt=t.prompt";
-  public static final String OWNER_COLUMNS = columns(ANALYZED);
-  public static final String PUBLIC_COLUMNS = columns(PUBLIC_ANALYSIS);
-
-  private static String columns(String analysis) {
-    return SYSTEM + " (select array_to_json(j.tags)::text from generation_tag_analyses j where "
-        + analysis + ") as ai_tags_json ";
-  }
+  public static final String COLUMNS = SYSTEM + " array_to_json(j.tags)::text as ai_tags_json ";
 
   public static List<Map<String,Object>> manual(String raw) {
     try { return raw == null ? List.of() : JSON.readValue(raw, MANUAL); }

@@ -1,5 +1,5 @@
 import { renderArtworkTags } from './artwork-tags.js';
-import { draftFromWork, workSettings, fileDescription, imageMime, imageExtension, downloadWork } from './work-image.js';
+import { artworkTitle, draftFromWork, workSettings, fileDescription, imageMime, imageExtension, downloadWork } from './work-image.js';
 import { dateHtml, errorText, t, h, bindText, bindAttr, getLocale, onLocaleChange, refreshMessages, formatDate, displayValue, apiError, UiError } from './i18n.js';
 import { createPaymentUi, paymentReturnOrder, paypalReturnContext } from './payment-ui.js';
 import { mountRechargeRedeem } from './recharge-redeem.js';
@@ -865,14 +865,15 @@ const demoArtworks = [
         else bindText(document.getElementById('detailFile'), () => t('errors.imageDisplay'));
       };
       image.src = item.image;
-      image.alt = item.title;
+      const title = artworkTitle(item);
+      image.alt = title;
       bindText(document.getElementById('detailAuthor'),()=>item.authorIsDefault?t('profile.creator'):item.author);
       const avatar = document.getElementById('detailAvatar'); bindText(avatar, () => item.authorIsDefault?t('profile.creatorInitial'):[...item.author][0] || t("profile.creatorInitial"));
       if (item.authorAvatar) { const image = document.createElement('img'); image.src = item.authorAvatar; image.alt = ''; image.addEventListener('error', () => image.remove(), { once: true }); avatar.append(image); }
       const authorLink = document.getElementById('detailAuthorLink');
       authorLink.href = item.authorId ? `#author/${item.authorId}` : '#inspiration';
       bindAttr(authorLink, 'aria-label', () => t("profile.viewNamedAuthor", {p0: item.authorIsDefault?t('profile.creator'):item.author}));
-      document.getElementById('detailTitle').textContent = item.title;
+      document.getElementById('detailTitle').textContent = title;
       bindText(document.getElementById('detailDate'), () => item.publishedAt ? (t("explore.publishedDate", {p0: new Date(item.publishedAt).toLocaleDateString(getLocale())})) : (t("explore.publicInspiration")));
       renderArtworkTags(document.getElementById('detailTagsSection'), item, tag => selectInspirationTag(tag, true));
       document.getElementById('detailPrompt').textContent = item.prompt;

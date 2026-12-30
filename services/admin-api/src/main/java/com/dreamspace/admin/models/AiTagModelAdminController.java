@@ -260,7 +260,7 @@ public class AiTagModelAdminController {
       if (model.get("encrypted_api_key") == null) throw bad("请先保存完整的模型配置。");
       long start = System.nanoTime();
       var tags = new TagAnalysisClient(cipher).analyze(protocol, (String)model.get("base_url"), (String)model.get("provider_model_id"),
-          (String)model.get("encrypted_api_key"), (int)model.get("timeout_ms"), SAMPLE);
+          (String)model.get("encrypted_api_key"), (int)model.get("timeout_ms"), SAMPLE).tags();
       return new ProbeResult(SAMPLE, tags, (System.nanoTime() - start) / 1_000_000);
     } catch (EmptyResultDataAccessException missing) {
       throw new ResponseStatusException(HttpStatus.NOT_FOUND, "标签分析模型不存在");

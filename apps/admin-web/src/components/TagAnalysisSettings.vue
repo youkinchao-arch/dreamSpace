@@ -40,7 +40,7 @@ onMounted(load);
     <header class="settings-card-head">
       <div class="settings-heading">
         <span class="settings-section-icon"><Sparkles aria-hidden="true"/></span>
-        <div><h2 id="tag-analysis-title">AI 标签自动分析</h2><p>为作品提取 3～5 个标签，保留用户手动选择的标签。</p></div>
+        <div><h2 id="tag-analysis-title">AI 标签自动分析</h2><p>一次分析生成 15 字以内的中文作品标题和 3～5 个标签，保留已有标题和手选标签。</p></div>
       </div>
       <button class="btn" type="button" :disabled="loading||saving" @click="load">
         <RefreshCw class="ui-icon" :class="{'settings-spin':loading}" aria-hidden="true"/>刷新
@@ -61,7 +61,7 @@ onMounted(load);
             <span class="switch-thumb"></span>
           </button>
         </div>
-        <p id="tag-analysis-hint">开启后，新建的非私密作品通过审核时，会将提示词发送给分析服务商，可能产生调用费用。关闭后停止新的分析，保留已有标签。</p>
+        <p id="tag-analysis-hint">开启后，新建的非私密作品通过审核时，会将提示词发送给分析服务商，可能产生调用费用。关闭后停止新的分析，保留已有标题和标签。</p>
         <button v-if="!value.available" class="link" type="button" @click="onNavigateModels">前往模型配置</button>
         <p class="meta">配置版本 {{value.version}}<span v-if="value.updatedAt"> · 更新于 {{new Date(value.updatedAt).toLocaleString('zh-CN')}}</span></p>
       </template>

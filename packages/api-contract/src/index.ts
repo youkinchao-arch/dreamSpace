@@ -146,7 +146,7 @@ export interface WorkImageInfo {
 export interface ArtworkTags { tags: PublicInspirationTag[]; aiTags: string[] }
 export interface OwnCreation extends WorkImageInfo, ArtworkTags {
   assetId: string; taskId: string; sessionId: string | null; assetIndex: number;
-  prompt: string; aspectRatio: string; resolution: string; imageCount: number;
+  title: string; prompt: string; aspectRatio: string; resolution: string; imageCount: number;
   createdAt: string; privateContent: boolean; published: boolean; imageUrl: string;
 }
 export interface OwnCreationsPage { items: OwnCreation[]; nextCursor: string | null; total: number; timeFiltered: boolean }

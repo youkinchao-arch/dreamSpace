@@ -28,6 +28,8 @@ test('switch persists the displayed version once, waits for confirmation and can
       return {...initial,enabled:body.enabled,version:body.expectedVersion+1};
     }
   },async(root,toggle)=>{
+    assert.match(content(root), /一次分析生成 15 字以内的中文作品标题和 3～5 个标签/);
+    assert.match(content(root), /保留已有标题和标签/);
     assert.equal(toggle().props.disabled,false);
     for(const enabled of [true,false]){
       const pending=toggle().props.onClick();

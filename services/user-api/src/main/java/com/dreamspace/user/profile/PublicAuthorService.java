@@ -1,5 +1,6 @@
 package com.dreamspace.user.profile;
 
+import com.dreamspace.shared.tags.ArtworkMetadata;
 import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -18,10 +19,11 @@ import org.springframework.web.server.ResponseStatusException;
 @Service
 public class PublicAuthorService {
   private final JdbcTemplate jdbc;
-  private static final String FROM = """
+  private static final String BASE_FROM = """
        from inspiration_items i join generation_assets a on a.id=i.asset_id
        join generation_tasks t on t.id=a.task_id join users u on u.id=t.user_id
       """;
+  private static final String FROM = BASE_FROM + ArtworkMetadata.PUBLIC_JOIN;
   private static final String VISIBLE = """
        where not t.is_private and a.storage_deleted_at is null
          and i.publish_status='published' and i.review_status='approved' and a.review_status='approved'
@@ -29,11 +31,11 @@ public class PublicAuthorService {
   private static final String NAME = "coalesce(u.nickname,'用户' || right(replace(u.id::text,'-',''),8))";
   private static final String AVATAR = "case when u.avatar_object_key is not null then '/api/user/authors/' || u.id || '/avatar' end";
   // The share endpoint and discovery feed expose the same public fields and publication rules.
-  private static final String PUBLIC_COLUMNS = "i.id,i.title,i.public_prompt,i.category,i.aspect_ratio,i.resolution,i.image_count,i.published_at,"
+  private static final String PUBLIC_COLUMNS = "i.id," + ArtworkMetadata.TITLE_COLUMN + "i.public_prompt,i.category,i.aspect_ratio,i.resolution,i.image_count,i.published_at,"
         + "t.image_parameters->>'quality' as quality,t.image_parameters->>'outputFormat' as output_format,a.pixel_width,a.pixel_height,a.content_type,"
         + "'/api/user/inspirations/' || i.asset_id || '/image' as image_url,u.id as author_id," + NAME + " as author_nickname," + AVATAR + " as author_avatar_url,"
         + "(select count(*) from inspiration_likes x where x.inspiration_id=i.id) as like_count,(select count(*) from inspiration_favorites x where x.inspiration_id=i.id) as favorite_count,"
-        + ArtworkTags.PUBLIC_COLUMNS;
+        + ArtworkTags.COLUMNS;
   private static final Map<String,String> CATEGORY_NAMES = Map.of(
       "design", "设计", "portrait", "人像", "anime", "动漫",
       "photography", "摄影", "illustration", "插画");
@@ -42,7 +44,7 @@ public class PublicAuthorService {
 
   public List<Map<String,Object>> feed() {
     // Preserve the established snake_case feed contract and ordering; only add public author fields.
-    return jdbc.queryForList("select i.id,i.title,i.public_prompt,i.aspect_ratio,i.resolution,i.image_count,i.published_at,"
+    return jdbc.queryForList("select i.id," + ArtworkMetadata.TITLE_COLUMN + "i.public_prompt,i.aspect_ratio,i.resolution,i.image_count,i.published_at,"
         + "t.image_parameters->>'quality' as quality,t.image_parameters->>'outputFormat' as output_format,a.pixel_width,a.pixel_height,a.content_type,"
         + "'/api/user/inspirations/' || i.asset_id || '/image' as image_url,u.id as author_id," + NAME + " as author_nickname," + AVATAR + " as author_avatar_url,"
         + "(select count(*) from inspiration_likes x where x.inspiration_id=i.id) as like_count,(select count(*) from inspiration_favorites x where x.inspiration_id=i.id) as favorite_count"
@@ -74,7 +76,7 @@ public class PublicAuthorService {
     }
     if (!term.isBlank()) {
       String pattern = "%" + escapeLike(term) + "%";
-      where.append(" and (i.title ilike ? escape '\\' or i.public_prompt ilike ? escape '\\' or ")
+      where.append(" and (").append(ArtworkMetadata.TITLE).append(" ilike ? escape '\\' or i.public_prompt ilike ? escape '\\' or ")
           .append(NAME).append("""
                ilike ? escape '\\' or exists (
                  select 1 from generation_task_tags search_tt
@@ -83,10 +85,8 @@ public class PublicAuthorService {
                  where search_tt.task_id=t.id and (search_tag.name ilike ? escape '\\'
                    or search_tag.slug ilike ? escape '\\' or search_alias.alias ilike ? escape '\\'
                    or search_alias.normalized_alias ilike ? escape '\\'))
-               or exists (select 1 from generation_tag_analyses j
-                 cross join lateral unnest(j.tags) as ai(label)
-                 where %s and ai.label ilike ? escape '\\'))
-              """.formatted(ArtworkTags.PUBLIC_ANALYSIS));
+               or exists (select 1 from unnest(j.tags) as ai(label) where ai.label ilike ? escape '\\'))
+              """);
       args.addAll(java.util.Collections.nCopies(8, pattern));
     }
     // Continue an in-flight two-field cursor using its original order, including further pages.
@@ -167,7 +167,6 @@ public class PublicAuthorService {
             and exists (select 1 %s join generation_task_tags tt on tt.task_id=t.id and tt.tag_id=tag.id %s)
           union all
           select null,null,ai.label %s
-          join generation_tag_analyses j on %s
           cross join lateral unnest(j.tags) as ai(label)
           %s and ai.label ilike ? escape '\\'
         ), unique_tags as (
@@ -176,7 +175,7 @@ public class PublicAuthorService {
         )
         select id,slug,name from unique_tags
         order by (lower(name)=lower(?)) desc,id is null,name,id limit ?
-        """.formatted(FROM, VISIBLE + scope, FROM, ArtworkTags.PUBLIC_ANALYSIS, VISIBLE + scope);
+        """.formatted(BASE_FROM, VISIBLE + scope, FROM, VISIBLE + scope);
     return jdbc.query(sql, (rs,n) -> {
       UUID id = rs.getObject("id",UUID.class);
       String name = rs.getString("name");
@@ -250,12 +249,12 @@ public class PublicAuthorService {
     }
     args.add(limit+1);
     var rows=jdbc.query("""
-        select i.id,i.title,i.public_prompt,i.aspect_ratio,i.resolution,i.image_count,
+        select i.id,i.public_prompt,i.aspect_ratio,i.resolution,i.image_count,
                t.image_parameters->>'quality' as quality,t.image_parameters->>'outputFormat' as output_format,a.pixel_width,a.pixel_height,a.content_type,
                i.category,
                coalesce(i.published_at,i.created_at) as published_at,
                '/api/user/inspirations/' || i.asset_id || '/image' as image_url,
-        """ + ArtworkTags.PUBLIC_COLUMNS + FROM + VISIBLE + " and u.id=?" + after + " order by coalesce(i.published_at,i.created_at) desc,i.id desc limit ?",
+        """ + ArtworkMetadata.TITLE_COLUMN + ArtworkTags.COLUMNS + FROM + VISIBLE + " and u.id=?" + after + " order by coalesce(i.published_at,i.created_at) desc,i.id desc limit ?",
         (rs,n) -> new Work(rs.getObject("id",UUID.class),rs.getString("title"),rs.getString("public_prompt"),
             rs.getString("aspect_ratio"),rs.getString("resolution"),(Integer)rs.getObject("image_count"),rs.getTimestamp("published_at").toInstant(),rs.getString("image_url"),
             rs.getString("quality"), rs.getString("output_format"), rs.getObject("pixel_width", Integer.class), rs.getObject("pixel_height", Integer.class), rs.getString("content_type"),
@@ -266,7 +265,7 @@ public class PublicAuthorService {
   }
 
   private long count(UUID id) {
-    Long count=jdbc.queryForObject("select count(*)"+FROM+VISIBLE+" and u.id=?",Long.class,id); return count==null?0:count;
+    Long count=jdbc.queryForObject("select count(*)"+BASE_FROM+VISIBLE+" and u.id=?",Long.class,id); return count==null?0:count;
   }
   public String avatarKey(UUID id) {
     var rows=jdbc.queryForList("select avatar_object_key from users where id=?",id);

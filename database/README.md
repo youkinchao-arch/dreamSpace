@@ -1,6 +1,6 @@
 # PostgreSQL 数据库
 
-要求 PostgreSQL 15+、UTF-8 和 pgcrypto。仅 [migrations](migrations) 是执行目录。按整数版本号升序执行 54 个文件，最高 V57。保留版本间隔及 V20 和 V23 的幂等重复列语句。[历史目录](legacy-migrations/README.md) 中的 SQL 不参加迁移。V15 含显式事务边界。
+要求 PostgreSQL 15+、UTF-8 和 pgcrypto。仅 [migrations](migrations) 是执行目录。按整数版本号升序执行 55 个文件，最高 V58。保留版本间隔及 V20 和 V23 的幂等重复列语句。[历史目录](legacy-migrations/README.md) 中的 SQL 不参加迁移。V15 含显式事务边界。
 
 ## 主机安装
 
@@ -55,3 +55,5 @@ psql -X -v ON_ERROR_STOP=1 -f database/tests/V1_constraints_test.sql
 ## 现有数据库
 
 不要对已有数据库执行以上循环。先查原有部署记录、版本校验值与实际结构。没有可靠历史时暂停自动升级，安排隔离恢复与比对。旧 SQL 不能依靠文件是否存在判断是否已经应用。迁移失败时保留日志，在独立测试库重演。升级和备份见[运行手册](../docs/operations/runbook.md)。
+
+[V58](migrations/V58__artwork_analysis_title.sql) 为 `generation_tag_analyses` 新增无默认值的可空 `title varchar(15)`，有值时必须属于成功记录且去掉两端普通空格后不为空。迁移会锁表并校验约束，先停写、排空并验证恢复。旧记录的标题保持 NULL，不重投、不改发布快照。原管理机迁移后再更新其余节点。已提交 V58 的账本不能直接切回 V57，见[核验与恢复](../docs/operations/deployment.md#v58-作品标题)。

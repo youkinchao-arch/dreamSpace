@@ -303,7 +303,8 @@
     .follow-btn { height: 26px; padding: 0 9px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 12px; cursor: pointer; }
     .follow-btn:hover, .follow-btn.active { background: var(--surface-strong); }
     .panel-actions { grid-area: social; margin-left: auto; display: flex; align-items: center; gap: 8px; }
-    .detail-copy { grid-area: title; overflow-wrap: anywhere; color: var(--muted); margin: 28px 0 8px; }
+    .detail-copy { grid-area: title; min-width: 0; overflow-wrap: anywhere; text-wrap: balance; color: var(--text); margin: 18px 0 4px; font-size: 18px; font-weight: 600; line-height: 1.45; }
+    .detail-copy:empty { display: none; }
     .detail-date { grid-area: date; color: var(--muted); font-size: 12px; margin: 0; }
     .share-artwork { grid-area: share; justify-self: end; display: inline-flex; align-items: center; justify-content: center; flex: none; gap: 6px; padding: 0 10px; min-height: 44px; border: none; background: transparent; color: var(--text); border-radius: var(--radius); cursor: pointer; font-size: 13px; }
     .share-artwork svg { width: 16px; height: 16px; }

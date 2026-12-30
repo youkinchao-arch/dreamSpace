@@ -1,5 +1,6 @@
 package com.dreamspace.user.social;
 
+import com.dreamspace.shared.tags.ArtworkMetadata;
 import com.dreamspace.user.profile.ArtworkTags;
 import com.dreamspace.user.profile.GalleryQuery;
 import java.nio.charset.StandardCharsets;
@@ -70,7 +71,7 @@ public class SocialService {
   private static final String WORK_JOINS = """
        join generation_assets a on a.id=i.asset_id
        join generation_tasks t on t.id=a.task_id join users u on u.id=t.user_id
-      """;
+      """ + ArtworkMetadata.PUBLIC_JOIN;
 
   @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
   public SavedPage saved(UUID userId, String kind, GalleryQuery query) {
@@ -105,7 +106,7 @@ public class SocialService {
     var args = new ArrayList<>(filters);
     String page = query.page(sortTime, sortId, args);
     var rows = jdbc.query("""
-        select i.id,i.title,i.public_prompt,i.aspect_ratio,i.resolution,i.image_count,
+        select i.id,i.public_prompt,i.aspect_ratio,i.resolution,i.image_count,
                t.image_parameters->>'quality' as quality,t.image_parameters->>'outputFormat' as output_format,
                a.pixel_width,a.pixel_height,a.content_type,
                coalesce(i.published_at,i.created_at) as published_at,
@@ -114,7 +115,7 @@ public class SocialService {
                case when u.avatar_object_key is not null then '/api/user/authors/' || u.id || '/avatar' end as author_avatar_url,
                (select count(*) from inspiration_likes x where x.inspiration_id=i.id) as like_count,
                (select count(*) from inspiration_favorites x where x.inspiration_id=i.id) as favorite_count,
-        """ + ArtworkTags.PUBLIC_COLUMNS + "," + sortTime + " as sort_time," + flags + visible + page,
+        """ + ArtworkMetadata.TITLE_COLUMN + ArtworkTags.COLUMNS + "," + sortTime + " as sort_time," + flags + visible + page,
         (rs, n) -> new WorkRow(new SavedWork(rs.getObject("id", UUID.class), rs.getString("title"),
             rs.getString("public_prompt"), rs.getString("aspect_ratio"), rs.getString("resolution"),
             (Integer) rs.getObject("image_count"), rs.getTimestamp("published_at").toInstant(), rs.getString("image_url"),

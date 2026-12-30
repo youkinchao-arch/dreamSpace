@@ -1,6 +1,6 @@
 # PostgreSQL 字段和外键索引
 
-以下结构来自 PostgreSQL 17 空库执行 54 个活动迁移（最高 V57）后的 public 模式。共 74 张业务与运维表、647 个字段、71 条外键。未采集行数据。非空指数据库 NOT NULL 标记，写入时还应核对默认值、索引和检查约束。安装器自己的 `dreamspace_deployment` 与 `dreamspace_schema_history` 不列入下方业务表清单。
+以下结构来自 PostgreSQL 17 空库执行 55 个活动迁移（最高 V58）后的 public 模式。共 74 张业务与运维表、648 个字段、71 条外键。未采集行数据。非空指数据库 NOT NULL 标记，写入时还应核对默认值、索引和检查约束。安装器自己的 `dreamspace_deployment` 与 `dreamspace_schema_history` 不列入下方业务表清单。
 
 [业务含义](data-dictionary.md) · [索引和约束原文](../../database/migrations)
 
@@ -378,9 +378,9 @@ V51 的旧单条配置审计表，保留用于回退和历史核对。
 
 </details>
 
-<details><summary>generation_tag_analyses · 12 个字段</summary>
+<details><summary>generation_tag_analyses · 13 个字段</summary>
 
-每个任务只保留一条分析记录。领取令牌隔离过期响应。成功时按相关性存储 3～5 个词，其余状态标签为空。模型编号用于追溯，删除模型配置不删除结果。
+每个任务只保留一条分析记录。领取令牌隔离过期响应。成功时按相关性存储 3～5 个词，其余状态标签为空。V58 的可选标题仅在成功时有值，历史记录不回填。模型编号用于追溯，删除模型配置不删除结果。
 
 | 字段 | 类型 | 非空 |
 | --- | --- | --- |
@@ -396,8 +396,10 @@ V51 的旧单条配置审计表，保留用于回退和历史核对。
 | `failure_code` | character varying(32) | 否 |
 | `created_at` | timestamp with time zone | 是 |
 | `updated_at` | timestamp with time zone | 是 |
+| `title` | character varying(15) | 否 |
 
 - `FOREIGN KEY (task_id) REFERENCES generation_tasks(id) ON DELETE CASCADE`
+- `CHECK (title IS NULL OR (status = 'succeeded' AND btrim(title) <> ''))`
 
 </details>
 

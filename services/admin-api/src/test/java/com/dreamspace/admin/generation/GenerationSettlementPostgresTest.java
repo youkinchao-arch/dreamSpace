@@ -314,6 +314,32 @@ class GenerationSettlementPostgresTest {
     assertEquals(1,number("select count(*) from credit_transactions where task_id=? and type='charge'",f.task()));
   }
 
+  @Test @SuppressWarnings("unchecked")
+  void inspirationManagementResolvesLateAnalysisWithoutWritingOverPublicationSnapshots() {
+    Fixture f=fixture(2,2);
+    f.assets().forEach(asset->approve(asset,true));
+    publishInspiration(f,0,"test");
+    var one = f.assets().getFirst();
+    var two = f.assets().getLast();
+    java.util.function.Function<UUID,String> title = asset -> (String)
+        ((List<Map<String,Object>>)review.inspirations("published")).stream()
+        .filter(row->asset.equals(row.get("asset_id"))).findFirst().orElseThrow().get("title");
+    assertEquals("",title.apply(one));
+    jdbc.update("""
+        insert into generation_tag_analyses(task_id,settings_version,status,attempts,tags,title)
+        values(?,1,'succeeded',1,array['春日','桥畔','水彩'],'桥畔春日')
+        """,f.task());
+    review.publishInspirationsFromTasks(new GenerationReviewController.InspirationBatchTaskRequest(List.of(f.task())));
+    assertEquals("桥畔春日",title.apply(one));
+    assertEquals("桥畔春日",title.apply(two));
+    assertEquals(2,number("select count(*) from inspiration_items where asset_id in (?,?) and title=''",one,two));
+    jdbc.update("update inspiration_items set title='原有标题' where asset_id=?",one);
+    jdbc.update("update inspiration_items set public_prompt='edited' where asset_id in (?,?)",one,two);
+    assertEquals("原有标题",title.apply(one));
+    assertEquals("",title.apply(two));
+    assertEquals(1,number("select count(*) from credit_transactions where task_id=? and type='charge'",f.task()));
+  }
+
   @Test void batchPublishCreatesOnlyEligibleInspirationsAndSkipsPrivateAndRepeatedAssets() {
     Fixture visible=fixture(2,2);visible.assets().forEach(asset->approve(asset,true));
     Fixture privateSource=fixture(2,2);privateSource.assets().forEach(asset->approve(asset,true));

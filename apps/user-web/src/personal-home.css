@@ -33,6 +33,8 @@
 .home-work-badge { position: absolute; z-index: 2; top: 8px; left: 8px; display: inline-flex; align-items: center; gap: 4px; padding: 4px 7px; border-radius: 5px; background: #121516bb; color: #fff; font-size: 10px; }
 .home-work-badge svg { width: 11px; height: 11px; }
 .home-work-prompt { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 10px 0 5px; font-size: 12px; line-height: 1.5; }
+.author-work .home-work-prompt { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.author-work .home-work-media + .home-work-meta { margin-top: 8px; }
 .home-work-meta { display: block; color: var(--muted); font-size: 11px; }
 .home-gallery-state { min-height: 300px; display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center; gap: 10px; color: var(--muted); }
 .home-gallery-state > svg { width: 30px; height: 30px; margin-bottom: 6px; stroke-width: 1.3; }
@@ -64,6 +66,9 @@
 .home-work-status { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
 .home-work-status svg { width: 14px; height: 14px; }
 .creation-detail-info h3 { font-size: 14px; margin: 24px 0 10px; }
+.creation-detail-info .creation-artwork-title { margin: 12px 0 0; font-size: 18px; font-weight: 600; line-height: 1.45; overflow-wrap: anywhere; text-wrap: balance; }
+.creation-artwork-title:empty { display: none; }
+.creation-artwork-title:not(:empty) + h3 { margin-top: 18px; }
 .creation-detail-prompt { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.85; font-size: 13px; margin: 0; max-height: 220px; overflow-y: auto; }
 .creation-detail-parameters { display: grid; gap: 12px; margin: 24px 0; font-size: 12px; }
 .creation-detail-parameters > div { display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 12px; }

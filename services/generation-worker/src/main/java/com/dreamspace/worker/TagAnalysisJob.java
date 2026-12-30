@@ -6,7 +6,6 @@ import com.dreamspace.shared.tags.TagAnalysisProtocol;
 import jakarta.annotation.PreDestroy;
 import java.sql.Timestamp;
 import java.time.Instant;
-import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -137,22 +136,22 @@ public final class TagAnalysisJob {
         where j.task_id=? and j.claim_token=? and j.due_at>now() and
         """ + ELIGIBLE, claim.task(), claim.token());
     if (inputs.isEmpty()) {
-      finish(claim, "skipped", "INELIGIBLE", List.of());
+      finish(claim, "skipped", "INELIGIBLE", null);
       return;
     }
     var input = inputs.getFirst();
     try {
       var protocol = TagAnalysisProtocol.find((String)input.get("protocol")).orElseThrow();
-      var tags = client.analyze(protocol, (String)input.get("base_url"), (String)input.get("provider_model_id"),
+      var result = client.analyze(protocol, (String)input.get("base_url"), (String)input.get("provider_model_id"),
           (String)input.get("encrypted_api_key"), (int)input.get("timeout_ms"), (String)input.get("prompt"));
-      finish(claim, "succeeded", null, tags);
+      finish(claim, "succeeded", null, result);
     } catch (TagAnalysisClient.Failure failure) {
       boolean retry = failure.error.retryable && claim.attempt() <= claim.maxRetries();
-      finish(claim, retry ? "pending" : "failed", failure.error.name(), List.of());
+      finish(claim, retry ? "pending" : "failed", failure.error.name(), null);
     }
   }
 
-  private void finish(Claim claim, String status, String failure, List<String> tags) {
+  private void finish(Claim claim, String status, String failure, TagAnalysisClient.Analysis result) {
     // A late result cannot overwrite a newer claim, a disabled epoch or a change to private.
     jdbc.update("""
         with current_task as (
@@ -165,9 +164,12 @@ public final class TagAnalysisJob {
         update generation_tag_analyses j
         set status=case when c.eligible then ? else 'skipped' end, claim_token=null,
             failure_code=case when c.eligible then ? else 'INELIGIBLE' end,
+            title=case when c.eligible then ? end,
             tags=case when c.eligible then ?::text[] else '{}'::text[] end,
             due_at=now()+?*interval '1 second', updated_at=now()
         from current_task c where j.task_id=c.id and j.claim_token=?
-        """, claim.task(), status, failure, new SqlArrayValue("text", tags.toArray()), 1 << claim.attempt(), claim.token());
+        """, claim.task(), status, failure, result == null ? null : result.title(),
+        new SqlArrayValue("text", result == null ? new Object[0] : result.tags().toArray()),
+        1 << claim.attempt(), claim.token());
   }
 }

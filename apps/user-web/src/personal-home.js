@@ -1,5 +1,5 @@
 import { renderArtworkTags } from './artwork-tags.js';
-import { workSettings, fileDescription, imageMime, downloadWork } from './work-image.js';
+import { artworkTitle, workSettings, fileDescription, imageMime, downloadWork } from './work-image.js';
 import { errorText, t, h, bindText, bindAttr, getLocale, onLocaleChange, formatDate, formatNumber, displayValue, UiError } from './i18n.js';
 import { mountAccountPicker, renderCredits, reservationWatch } from './account-center.js';
 
@@ -88,6 +88,7 @@ export function mountPersonalHome({ state, request, signal, showToast, refreshBa
 
   function closeDetail(restoreFocus = true) {
     selected = null; backdrop.classList.add('hidden');
+    byId('creationArtworkTitle').textContent = '';
     renderArtworkTags(byId('creationDetailTags'), {});
     const image = byId('creationDetailImage');
     image.onload = image.onerror = null;
@@ -260,9 +261,10 @@ export function mountPersonalHome({ state, request, signal, showToast, refreshBa
         for (const item of items) {
           const update = fresh.get(item.assetId);
           if (!update) continue;
+          item.title = update.title;
           item.tags = update.tags;
           item.aiTags = update.aiTags;
-          if (item === selected) showTags(item);
+          if (item === selected) showMetadata(item);
         }
         items.unshift(...unique);
         // If an entire page arrived in between, keep a path to any intervening rows.
@@ -429,7 +431,8 @@ export function mountPersonalHome({ state, request, signal, showToast, refreshBa
     if (!loading && (refreshPending || !items.length)) void loadCreations();
   }
 
-  function showTags(item) {
+  function showMetadata(item) {
+    byId('creationArtworkTitle').textContent = artworkTitle(item);
     renderArtworkTags(byId('creationDetailTags'), item, onSelectTag && (tag => {
       closeDetail(false);
       onSelectTag(tag);
@@ -439,7 +442,7 @@ export function mountPersonalHome({ state, request, signal, showToast, refreshBa
   async function openDetail(item, trigger) {
     selected = item; detailTrigger = trigger;
     const image = byId('creationDetailImage'); image.removeAttribute('src');
-    showTags(item);
+    showMetadata(item);
     bindText(byId('creationDetailPrompt'), () => item.prompt || t("common.noRecords"));
     for (const [id, key] of Object.entries({ Ratio: 'ratio', Resolution: 'resolution', Count: 'count', Quality: 'quality', Format: 'outputFormat' })) {
       bindText(byId('creationDetail' + id), () => workSettings(item)[key]);

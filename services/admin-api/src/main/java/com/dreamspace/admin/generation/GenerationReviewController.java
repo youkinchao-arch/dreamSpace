@@ -1,5 +1,6 @@
 package com.dreamspace.admin.generation;
 
+import com.dreamspace.shared.tags.ArtworkMetadata;
 import com.dreamspace.shared.credits.GenerationSettlementService;
 import com.dreamspace.shared.credits.GenerationReconciliationService;
 import com.dreamspace.shared.storage.ObjectStorage;
@@ -245,9 +246,10 @@ public class GenerationReviewController {
   @GetMapping("/inspirations") public Object inspirations(@RequestParam(defaultValue = "") String status) {
     if (!status.isBlank() && !Set.of("draft", "published", "off_shelf").contains(status))
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "不支持的灵感状态");
-    return jdbc.queryForList("select i.id,i.asset_id,i.title,i.public_prompt,i.aspect_ratio,i.resolution,i.image_count,"
+    return jdbc.queryForList("select i.id,i.asset_id," + ArtworkMetadata.TITLE_COLUMN + "i.public_prompt,i.aspect_ratio,i.resolution,i.image_count,"
         + "t.image_parameters->>'quality' as quality,t.image_parameters->>'outputFormat' as output_format,ga.pixel_width,ga.pixel_height,ga.content_type,ga.byte_size,"
-        + "i.authorization_status,i.review_status,i.publish_status,i.sort_order,i.published_at,ga.object_key,coalesce(u.nickname,'用户'||right(replace(u.id::text,'-',''),8)) author from inspiration_items i join generation_assets ga on ga.id=i.asset_id join generation_tasks t on t.id=ga.task_id join users u on u.id=t.user_id where (?='' or i.publish_status=?) order by i.sort_order desc,i.published_at desc nulls last", status, status);
+        + "i.authorization_status,i.review_status,i.publish_status,i.sort_order,i.published_at,ga.object_key,coalesce(u.nickname,'用户'||right(replace(u.id::text,'-',''),8)) author from inspiration_items i join generation_assets ga on ga.id=i.asset_id join generation_tasks t on t.id=ga.task_id join users u on u.id=t.user_id"
+        + ArtworkMetadata.PUBLIC_JOIN + "where (?='' or i.publish_status=?) order by i.sort_order desc,i.published_at desc nulls last", status, status);
   }
   @PostMapping("/tasks/{taskId}/inspirations")
   public Object publishInspiration(@PathVariable UUID taskId, @RequestBody InspirationRequest request) {
