@@ -656,6 +656,8 @@
     .wechat-feedback:focus-visible { outline: 2px solid var(--primary); outline-offset: 4px; }
     .wechat-pending { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px;
       align-items: center; margin: -10px 0 14px; padding-block: 0; }
+    .wechat-account-hint { margin: 0 0 16px; font-size: 13px; line-height: 1.6; color: var(--muted); overflow-wrap: anywhere; }
+    .login-form:has(.wechat-pending:not(.hidden)) .login-subtitle { margin-bottom: 20px; line-height: 1.55; }
     .wechat-pending p { margin: 0; display: flex; align-items: center; gap: 7px; }
     .wechat-pending p::before { content: ""; height: 7px; width: 7px; border-radius: 50%; background: #159853; }
     .wechat-pending button { min-height: 44px; text-align: left; }
@@ -697,6 +699,20 @@
     .profile-facts div { min-width: 0; padding: 12px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface-strong); }
     .profile-facts dt { color: var(--muted); font-size: 12px; }
     .profile-facts dd { margin: 5px 0 0; overflow-wrap: anywhere; font-size: 13px; }
+    .profile-email-intro { display: flex; gap: 16px; justify-content: space-between; align-items: center; flex-wrap: wrap; }
+    .profile-email-intro > div { flex: 1 1 215px; }
+    .profile-email-intro h3 { margin: 0; font-size: 15px; }
+    .profile-email-intro p { color: var(--muted); font-size: 13px; margin: 5px 0 0; line-height: 1.55; }
+    .profile-email-intro button, .profile-email-actions button { min-height: 44px; }
+    .profile-email-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+    .profile-email-panel .profile-password-form { margin-top: 16px; grid-template-columns: minmax(0,1fr); }
+    .profile-email-panel .code-row { margin-top: 7px; grid-template-columns: minmax(0,1fr) minmax(94px,38%); }
+    .profile-email-panel .profile-password-form .code-btn { width: 100%; padding: 0 6px; font-size: 13px; }
+    .profile-email-panel .profile-password-form .input { min-width: 0; height: 44px; }
+    .profile-email-panel .profile-password-form .input[aria-invalid="true"] { border-color: var(--danger); }
+    .profile-email-panel .profile-password-form .notice { color: var(--muted); }
+    .profile-email-panel :focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+    .profile-email-panel .form-error { overflow-wrap: anywhere; }
     .profile-password-form { display: grid; gap: 12px; }
     .profile-password-form h3 { margin: 0 0 2px; }
     .profile-password-form label { display: grid; gap: 7px; font-size: 13px; font-weight: 500; }

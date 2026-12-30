@@ -9,7 +9,7 @@ const draft = reactive({ checkinPoints:'', invitePoints:'' });
 const loading = ref(false), saving = ref(false), error = ref(''), notice = ref('');
 const fields = [
   { key:'checkinPoints', label:'每日签到（点）', help:'按北京时间每天手动签到一次。' },
-  { key:'invitePoints', label:'邀请新用户（点）', help:'新用户通过邮箱验证并注册后，仅奖励邀请人。' }
+  { key:'invitePoints', label:'邀请新用户（点）', help:'新用户通过邮箱或微信注册后，仅奖励邀请人。' }
 ] as const;
 const valid = (value:string) => /^\d{1,6}$/.test(value) && Number(value)<=100000;
 const dirty = computed(() => !!saved.value && fields.some(f => String(saved.value![f.key]) !== draft[f.key]));

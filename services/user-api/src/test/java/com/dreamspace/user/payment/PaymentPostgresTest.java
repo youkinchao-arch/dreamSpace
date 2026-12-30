@@ -67,7 +67,7 @@ class PaymentPostgresTest {
     }else if(url.contains("creem")){var request=PaymentGateways.JSON.readTree(body);assertEquals("prod_test",request.path("product_id").asText());response=Map.of("id","ch_"+request.path("request_id").asText(),"checkout_url","https://checkout.creem.test/session");}
     else if(url.contains("waffo.ai")){
       String path=java.net.URI.create(url).getPath();PaymentGateways.rsaVerify("POST\n"+path+"\n"+headers.get("X-Timestamp")+"\n"+body,headers.get("X-Signature"),publicKey);assertNotNull(headers.get("X-Idempotency-Key"));
-      if(url.contains("issue-session-token"))response=Map.of("data",Map.of("token","buyer-token"));else {var request=PaymentGateways.JSON.readTree(body);assertEquals("CNY",request.path("currency").asText());assertEquals("10.00",request.path("priceSnapshot").path("amount").asText());response=Map.of("data",Map.of("sessionId","sess_mock","checkoutUrl","https://checkout.waffo.test/session"));}
+      if(url.contains("issue-session-token"))response=Map.of("data",Map.of("token","buyer-token"));else {var request=PaymentGateways.JSON.readTree(body);assertEquals("CNY",request.path("currency").asText());assertEquals("10.00",request.path("priceSnapshot").path("amount").asText());response=Map.of("data",Map.of("sessionId","sess_"+request.path("orderMerchantExternalId").asText(),"checkoutUrl","https://checkout.waffo.test/session"));}
     }else {PaymentGateways.rsaVerify(body,headers.get("X-SIGNATURE"),publicKey);var request=PaymentGateways.JSON.readTree(body);assertEquals("CNY",request.path("orderCurrency").asText());response=Map.of("code","0","data",Map.of("merchantOrderId",request.path("merchantOrderId").asText(),"acquiringOrderId","acq_"+request.path("merchantOrderId").asText(),"orderAction",PaymentGateways.write(Map.of("webUrl","https://checkout.waffo.test/pay"))));}
     return new PaymentGateways.Reply(200,PaymentGateways.write(response),Map.of());
   }
@@ -96,6 +96,38 @@ class PaymentPostgresTest {
   }
   void deliver(Event e){service.webhook(provider,e.signature,e.raw,e.headers,e.directId);}
   long balance(){return jdbc.queryForObject("select available_points from credit_accounts where user_id=?",Long.class,user);}
+  @ParameterizedTest @ValueSource(strings={"creem","waffo_pancake","waffo"})
+  void emailCheckoutRequiresLinkBeforeANewOrderButExistingOrderKeepsItsSnapshot(String gateway) throws Exception {
+    configure(gateway);
+    var old = create("original");
+    int sent = calls.get();
+    jdbc.update("update users set email=null,password_hash=null where id=?",user);
+    assertEquals(true,service.methods(user).getFirst().get("requiresEmailLink"));
+    assertEquals(false,service.methods(other).getFirst().get("requiresEmailLink"));
+    assertEquals(409,assertThrows(ResponseStatusException.class,()->create("next")).getStatusCode().value());
+    assertEquals(1,jdbc.queryForObject("select count(*) from payment_orders",Integer.class));
+    assertEquals(old.get("id"),create("original").get("id"));
+    assertEquals(sent,calls.get());
+    deliver(event((UUID) old.get("id"),"evt_old",1000));
+    assertEquals(500,balance());
+    jdbc.update("update users set email='linked@example.test',password_hash='test' where id=?",user);
+    assertEquals(false,service.methods(user).getFirst().get("requiresEmailLink"));
+    assertNotEquals(old.get("id"),create("next").get("id"));
+  }
+
+  @ParameterizedTest @ValueSource(strings={"stripe","epay","wechat","alipay"})
+  void emailLessAccountsCanUseOtherGateways(String gateway) throws Exception {
+    if (Set.of("wechat","alipay").contains(gateway)) configureDirect(gateway); else configure(gateway);
+    jdbc.update("update users set email=null,password_hash=null where id=?",user);
+    assertEquals(false,service.methods(user).getFirst().get("requiresEmailLink"));
+    var id = (UUID) create("without-email").get("id");
+    assertEquals(id,create("without-email").get("id"));
+    var callback = event(id,"evt_without_email",1000);
+    deliver(callback);
+    deliver(callback);
+    assertEquals(500,balance());
+  }
+
   @ParameterizedTest @ValueSource(strings={"epay","stripe","creem","waffo_pancake","waffo"}) void fullCheckoutCreditsOnceAndSurvivesConfigurationChanges(String gateway)throws Exception{
     configure(gateway);var order=create("purchase");UUID id=(UUID)order.get("id");assertNotNull(order.get("checkout_url"));int sent=calls.get();assertEquals(id,create("purchase").get("id"));assertEquals(sent,calls.get());
     Event event=event(id,"evt_first",1000);jdbc.update("update system_payment_settings set enabled=false,gateway_configs='{}'::jsonb,payment_methods='[]'::jsonb");deliver(event);deliver(event);
@@ -111,7 +143,7 @@ class PaymentPostgresTest {
       var e=event(id,"evt_parallel",1000);var notifications=new ArrayList<Callable<Void>>();for(int i=0;i<6;i++)notifications.add(()->{deliver(e);return null;});for(var f:pool.invokeAll(notifications))f.get();assertEquals(500,balance());
     }finally{pool.shutdownNow();}
   }
-  @Test void unavailableMethodsAreNotAdvertisedAndDoNotCreateOrders(){jdbc.update("update system_payment_settings set gateway_configs='{}'::jsonb");assertTrue(service.methods().isEmpty());assertThrows(ResponseStatusException.class,()->create("disabled"));assertEquals(0,jdbc.queryForObject("select count(*) from payment_orders",Integer.class));}
+  @Test void unavailableMethodsAreNotAdvertisedAndDoNotCreateOrders(){jdbc.update("update system_payment_settings set gateway_configs='{}'::jsonb");assertTrue(service.methods(user).isEmpty());assertThrows(ResponseStatusException.class,()->create("disabled"));assertEquals(0,jdbc.queryForObject("select count(*) from payment_orders",Integer.class));}
   @ParameterizedTest @ValueSource(strings={"stripe","creem","waffo_pancake"}) void environmentMismatchCannotCrossCredit(String gateway)throws Exception{configure(gateway);UUID id=(UUID)create("environment").get("id");Event e=event(id,"evt_environment",1000);String raw=provider.equals("stripe")?e.raw.replace("\"livemode\":false","\"livemode\":true"):e.raw.replace("\"mode\":\"test\"","\"mode\":\"prod\"");assertNotEquals(e.raw,raw);var mismatch=signed(raw);assertThrows(ResponseStatusException.class,()->deliver(mismatch));assertEquals(0,balance());}
   @Test void pancakeBuyerAndStoreAreVerified()throws Exception{configure("waffo_pancake");UUID id=(UUID)create("buyer").get("id");Event e=event(id,"evt_buyer",1000);for(String raw:List.of(e.raw.replace(user.toString(),other.toString()),e.raw.replace("store_test","wrong_store"))){var mismatch=signed(raw);assertThrows(ResponseStatusException.class,()->deliver(mismatch));}assertEquals(0,balance());}
   @Test void lateSuccessIsAcceptedAndLaterFailuresCannotUndoCredit()throws Exception{UUID id=(UUID)create("late").get("id");Event e=event(id,"evt_success",1000);var failed=signed(e.raw.replace("evt_success","evt_failed").replace("checkout.session.completed","checkout.session.expired").replace("\"payment_status\":\"paid\"","\"payment_status\":\"unpaid\""));deliver(failed);assertEquals("failed",service.order(user,id).get("status"));deliver(e);assertEquals(500,balance());deliver(signed(failed.raw.replace("evt_failed","evt_later")));assertEquals("credited",service.order(user,id).get("status"));assertEquals(500,balance());}

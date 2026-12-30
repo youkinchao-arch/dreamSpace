@@ -42,7 +42,7 @@ public class UserAdminController {
     String orderDirection = "asc".equalsIgnoreCase(direction) ? "asc" : "desc";
     String term=q==null?"":q.trim(), st=status==null?"":status.trim();
     long offset=(long)(page-1)*pageSize;
-    String filter="(?='' or lower(u.email) like lower(?) or cast(u.id as text) like ?) and (?='' or u.status=?) and (?='' or u.created_at>=?::date) and (?='' or u.created_at<(?::date + interval '1 day'))";
+    String filter="(?='' or lower(u.email) like lower(?) or coalesce(u.nickname,'') ilike ? or cast(u.id as text) like ?) and (?='' or u.status=?) and (?='' or u.created_at>=?::date) and (?='' or u.created_at<(?::date + interval '1 day'))";
     String select="""
       select u.id,u.email,u.nickname,u.status,u.banned_until,u.created_at,u.updated_at,
              coalesce(ca.available_points,0) available_points,coalesce(ca.frozen_points,0) frozen_points,
@@ -51,8 +51,8 @@ public class UserAdminController {
              (select max(gt3.created_at) from generation_tasks gt3 where gt3.user_id=u.id) last_generation_at
       from users u left join credit_accounts ca on ca.user_id=u.id
       where """ + filter + " order by " + orderColumn + " " + orderDirection + ", u.id " + orderDirection + " limit ? offset ?";
-    List<Map<String,Object>> items=jdbc.queryForList(select,term,"%"+term+"%","%"+term+"%",st,st,from==null?"":from,from==null?"":from,to==null?"":to,to==null?"":to,pageSize,offset);
-    long total=count("select count(*) from users u where "+filter,term,"%"+term+"%","%"+term+"%",st,st,from==null?"":from,from==null?"":from,to==null?"":to,to==null?"":to);
+    List<Map<String,Object>> items=jdbc.queryForList(select,term,"%"+term+"%","%"+term+"%","%"+term+"%",st,st,from==null?"":from,from==null?"":from,to==null?"":to,to==null?"":to,pageSize,offset);
+    long total=count("select count(*) from users u where "+filter,term,"%"+term+"%","%"+term+"%","%"+term+"%",st,st,from==null?"":from,from==null?"":from,to==null?"":to,to==null?"":to);
     return Map.of("items",items,"total",total,"page",page,"pageSize",pageSize,"sort",sort,"direction",orderDirection,"query",term,"status",st,"from",from==null?"":from,"to",to==null?"":to);
   }
 
@@ -60,7 +60,7 @@ public class UserAdminController {
       @RequestParam(required=false) String from, @RequestParam(required=false) String to) {
     validateDateRange(from,to);
     String term=q==null?"":q.trim(), st=status==null?"":status.trim();
-    String filter="(?='' or lower(u.email) like lower(?) or cast(u.id as text) like ?) and (?='' or u.status=?) and (?='' or u.created_at>=?::date) and (?='' or u.created_at<(?::date + interval '1 day'))";
+    String filter="(?='' or lower(u.email) like lower(?) or coalesce(u.nickname,'') ilike ? or cast(u.id as text) like ?) and (?='' or u.status=?) and (?='' or u.created_at>=?::date) and (?='' or u.created_at<(?::date + interval '1 day'))";
     String generationFilter=filter.replace("u.","ux.");
     String imageFilter=filter.replace("u.","ux2.");
     String sql="select count(*) total_users, count(*) filter (where u.status='active') active_users, "
@@ -70,9 +70,9 @@ public class UserAdminController {
       + "(select count(*) from generation_assets ga join generation_tasks gt2 on gt2.id=ga.task_id join users ux2 on ux2.id=gt2.user_id where ga.review_status='approved' and " + imageFilter + ") approved_image_count "
       + "from users u left join credit_accounts ca on ca.user_id=u.id where " + filter;
     return jdbc.queryForMap(sql,
-      term,"%"+term+"%","%"+term+"%",st,st,from==null?"":from,from==null?"":from,to==null?"":to,to==null?"":to,
-      term,"%"+term+"%","%"+term+"%",st,st,from==null?"":from,from==null?"":from,to==null?"":to,to==null?"":to,
-      term,"%"+term+"%","%"+term+"%",st,st,from==null?"":from,from==null?"":from,to==null?"":to,to==null?"":to);
+      term,"%"+term+"%","%"+term+"%","%"+term+"%",st,st,from==null?"":from,from==null?"":from,to==null?"":to,to==null?"":to,
+      term,"%"+term+"%","%"+term+"%","%"+term+"%",st,st,from==null?"":from,from==null?"":from,to==null?"":to,to==null?"":to,
+      term,"%"+term+"%","%"+term+"%","%"+term+"%",st,st,from==null?"":from,from==null?"":from,to==null?"":to,to==null?"":to);
   }
 
   /** Bounded UTF-8 CSV export using the same filter semantics as the paginated list. */
@@ -84,7 +84,7 @@ public class UserAdminController {
     validateDateRange(from,to);
     String term=q==null?"":q.trim(), st=status==null?"":status.trim();
     long offset=(long)(page-1)*pageSize;
-    String filter="(?='' or lower(u.email) like lower(?) or cast(u.id as text) like ?) and (?='' or u.status=?) and (?='' or u.created_at>=?::date) and (?='' or u.created_at<(?::date + interval '1 day'))";
+    String filter="(?='' or lower(u.email) like lower(?) or coalesce(u.nickname,'') ilike ? or cast(u.id as text) like ?) and (?='' or u.status=?) and (?='' or u.created_at>=?::date) and (?='' or u.created_at<(?::date + interval '1 day'))";
     List<Map<String,Object>> rows=jdbc.queryForList("""
       select u.id,u.email,u.status,u.created_at,coalesce(ca.available_points,0) available_points,
              coalesce(ca.frozen_points,0) frozen_points,
@@ -92,7 +92,7 @@ public class UserAdminController {
              (select count(*) from generation_assets ga join generation_tasks gt2 on gt2.id=ga.task_id where gt2.user_id=u.id and ga.review_status='approved') approved_image_count
       from users u left join credit_accounts ca on ca.user_id=u.id
       where """ + filter + " order by u.created_at desc,u.id desc limit ? offset ?",
-      term,"%"+term+"%","%"+term+"%",st,st,from==null?"":from,from==null?"":from,to==null?"":to,to==null?"":to,pageSize,offset);
+      term,"%"+term+"%","%"+term+"%","%"+term+"%",st,st,from==null?"":from,from==null?"":from,to==null?"":to,to==null?"":to,pageSize,offset);
     StringBuilder csv=new StringBuilder("\ufeff用户ID,邮箱,状态,可用点数,冻结点数,任务数,审核通过图片,注册时间\n");
     for (Map<String,Object> row : rows) {
       csv.append(csvValue(row.get("id"))).append(',').append(csvValue(row.get("email"))).append(',')
@@ -142,7 +142,16 @@ public class UserAdminController {
     UUID id=jdbc.queryForObject("insert into users(email,password_hash,status) values(?,?,?) returning id",UUID.class,req.email().trim(),bcrypt.encode(req.password()),normalize(req.status())); jdbc.update("insert into credit_accounts(user_id) values(?)",id); return detail(id);
   }
   @PatchMapping("/{id}") @Transactional public Map<String,Object> update(@PathVariable UUID id,@RequestBody UserRequest req) {
-    validate(req,true); ensure(id); if(jdbc.queryForObject("select count(*) from users where lower(email)=lower(?) and id<>?",Integer.class,req.email().trim(),id)>0) throw bad("邮箱已存在");
+    var rows=jdbc.queryForList("select email from users where id=? for update",id);
+    if (rows.isEmpty()) throw notFound();
+    if (rows.getFirst().get("email")==null) {
+      if (req==null || req.status()==null || req.status().isBlank()
+          || (req.email()!=null && !req.email().isBlank()) || (req.password()!=null && !req.password().isEmpty()))
+        throw bad("该用户尚未绑定邮箱，仅可修改状态");
+      jdbc.update("update users set status=?,updated_at=now() where id=?",normalize(req.status()),id);
+      return detail(id);
+    }
+    validate(req,true); if(jdbc.queryForObject("select count(*) from users where lower(email)=lower(?) and id<>?",Integer.class,req.email().trim(),id)>0) throw bad("邮箱已存在");
     jdbc.update("update users set email=?,status=?,updated_at=now() where id=?",req.email().trim(),normalize(req.status()),id); if(req.password()!=null&&!req.password().isBlank()) jdbc.update("update users set password_hash=?,updated_at=now() where id=?",bcrypt.encode(req.password()),id); return detail(id);
   }
   @PostMapping("/{id}/ban") @Transactional public Map<String,Object> ban(@PathVariable UUID id){ensure(id); jdbc.update("update users set status='banned',banned_until='2099-12-31 23:59:59+08',updated_at=now() where id=?",id); return detail(id);}

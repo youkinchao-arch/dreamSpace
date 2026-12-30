@@ -69,6 +69,7 @@ test('new application needs its own secret, missing site blocks activation but n
     assert.match(content(root),/USER_PUBLIC_URL/);
     change('websiteAppId',serviceAppId);await flush();assert.match(content(root),/对应的密钥/);assert.ok(disabled());
     toggle();await flush();assert.ok(disabled());
+    assert.match(content(root),/仅使用微信登录的用户将无法再次登录/);
     change('websiteAppId',websiteAppId);await flush();assert.equal(disabled(),false);
     await save();await flush();toggle();await flush();assert.ok(disabled());await save();
     assert.deepEqual(requests,[{version:2,enabled:false,websiteAppId,serviceAppId:''}]);

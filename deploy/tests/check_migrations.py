@@ -182,6 +182,88 @@ def check_v54_upgrade(work, sql, inventory, check, db):
     print("PASS V53 to V54: login off by default, identities, balances, reward settings, rollback, retry and downgrade refusal")
 
 
+def check_identity_schema(db, sql):
+    assert sql(db, """SELECT count(*) FROM information_schema.columns
+        WHERE table_schema='public' AND table_name='users'
+        AND column_name IN ('email','password_hash') AND is_nullable='YES'""") == "2"
+    assert sql(db, """SELECT count(*) FROM pg_constraint
+        WHERE conrelid='public.users'::regclass AND conname='users_email_credentials_ck' AND convalidated""") == "1"
+    assert sql(db, "SELECT count(*) FROM user_identity_audits") == "0"
+    assert sql(db, """SELECT indisvalid FROM pg_index
+        WHERE indexrelid='public.user_identity_audits_user_idx'::regclass""") == "t"
+
+
+def check_v55_upgrade(work, sql, inventory, check, db):
+    v55 = work / "database/migrations/V55__optional_email_login_identities.sql"
+    target = {"DATABASE_URL": "jdbc:postgresql://127.0.0.1:55493/" + db}
+    sql(db, """INSERT INTO user_auth_identities(user_id,provider,provider_subject)
+        SELECT id,'wechat_open','wx1111111111111111:legacy' FROM users WHERE email='legacy@example.test'""")
+    ledger = "SELECT * FROM dreamspace_schema_history ORDER BY version"
+    history = sql(db, ledger)
+
+    def accounts():
+        return [sql(db, "SELECT * FROM " + name + " ORDER BY 1") for name in
+                ("users", "user_auth_identities", "credit_accounts", "credit_transactions", "credit_grants",
+                 "system_reward_settings", "system_wechat_login_settings", "wechat_login_setting_audits")]
+
+    before = accounts()
+    (work / v55.name).rename(v55)
+    failure = v55.parent / "V999__failure.sql"
+    failure.write_text("SELECT 1/0;")
+    inventory()
+    assert "V999" in check("upgrade", target, fail=True)
+    assert sql(db, ledger) == history and accounts() == before
+    assert sql(db, "SELECT to_regclass('public.user_identity_audits') IS NULL") == "t"
+    assert sql(db, """SELECT count(*) FROM pg_attribute WHERE attrelid='users'::regclass
+        AND attname IN ('email','password_hash') AND attnotnull""") == "2"
+    failure.unlink()
+    inventory()
+    check("upgrade", target)
+    check_identity_schema(db, sql)
+    assert sql(db, "SELECT * FROM dreamspace_schema_history WHERE version<=54 ORDER BY version") == history
+    assert sql(db, "SELECT filename,sha256 FROM dreamspace_schema_history WHERE version=55") == (
+        v55.name + "|" + hashlib.sha256(v55.read_bytes()).hexdigest())
+    assert accounts() == before
+    # Both old and new credential rules are checked by PostgreSQL itself.
+    sql(db, """DO $$ BEGIN
+        BEGIN
+            INSERT INTO users(email) VALUES ('incomplete@example.test');
+            RAISE EXCEPTION 'email without password accepted';
+        EXCEPTION WHEN check_violation THEN NULL; END;
+        BEGIN
+            INSERT INTO users(password_hash) VALUES ('fixture');
+            RAISE EXCEPTION 'password without email accepted';
+        EXCEPTION WHEN check_violation THEN NULL; END;
+        BEGIN
+            INSERT INTO users(email,password_hash) VALUES ('LEGACY@example.test','fixture');
+            RAISE EXCEPTION 'case-insensitive uniqueness lost';
+        EXCEPTION WHEN unique_violation THEN NULL; END;
+    END $$;
+    WITH external_accounts AS (
+        INSERT INTO users(email,password_hash) VALUES (NULL,NULL),(NULL,NULL) RETURNING id
+    ), identities AS (
+        INSERT INTO user_auth_identities(user_id,provider,provider_subject)
+        SELECT id,'wechat_open','wx1111111111111111:'||id FROM external_accounts RETURNING user_id
+    ) INSERT INTO user_identity_audits(user_id,method,action) SELECT user_id,'wechat','register' FROM identities""")
+    assert sql(db, "SELECT count(*) FROM user_identity_audits") == "2"
+
+    def snapshot():
+        return [sql(db, ledger), sql(db, "SELECT * FROM user_identity_audits ORDER BY id")] + accounts()
+
+    saved = snapshot()
+    check("upgrade", target)
+    check("verify", target)
+    assert snapshot() == saved
+    v55.rename(work / v55.name)
+    inventory()
+    check("verify", target, fail=True)
+    check("upgrade", target, fail=True)
+    assert snapshot() == saved
+    (work / v55.name).rename(v55)
+    inventory()
+    print("PASS V54 to V55: existing WeChat accounts and ledger, nullable pairs, uniqueness, rollback, retry and downgrade refusal")
+
+
 def test(release, helper):
     assert os.environ.get("PGHOST") == "127.0.0.1" and os.environ.get("PGPORT") == "55493"
     assert os.environ.get("PGDATABASE") in ("dshost", "dsverify")
@@ -250,6 +332,7 @@ def test(release, helper):
         assert sql(db, "SELECT count(*) FROM system_tag_analysis_settings WHERE id=1 AND enabled=false") == "1"
         assert sql(db, "SELECT checkin_points,invite_points,revision FROM system_reward_settings") == "20|50|1"
         check_wechat_initial(db, sql)
+        check_identity_schema(db, sql)
         assert sql(db, """SELECT string_agg(name,',' ORDER BY CASE slug
             WHEN 'design' THEN 1 WHEN 'portrait' THEN 2 WHEN 'anime' THEN 3
             WHEN 'photography' THEN 4 WHEN 'illustration' THEN 5 ELSE 99 END)
@@ -347,6 +430,7 @@ def test(release, helper):
         v52_db = check_v52_upgrade(work, sql, inventory, check)
         check_v53_upgrade(work, sql, inventory, check, v52_db)
         check_v54_upgrade(work, sql, inventory, check, v52_db)
+        check_v55_upgrade(work, sql, inventory, check, v52_db)
 
 
 if __name__ == "__main__":

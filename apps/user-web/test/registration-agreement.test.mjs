@@ -58,10 +58,13 @@ function form(allow = true, rejectCode = '', pending = '', rejected = '') {
     checkSharedAccount:()=>!!state.otherAccount,
     TextEncoder, wechat: {canUseEmail:()=>!state.emailBusy,binding:()=>pending,setEmailBusy(value){state.emailBusy=value;},
       clearNotices(){state.cleared=true;},
-      async bind(body) {
+      async bind(body,slider) {
+        return slider.run('wechat_binding',body.email,async proof=>{
+          body={...body,...proof};
         requests.push({path:'/api/user/auth/wechat/bind',body:JSON.parse(JSON.stringify({...body,attempt:pending,confirmed:true}))});
         if (rejected) throw new i18n.UiError(rejected);
         return {token:'test',userId:'user'};
+        });
       },
       async register(body) {
         requests.push({path:'/api/user/auth/wechat/register',body:JSON.parse(JSON.stringify({...body,attempt:pending}))});
@@ -96,7 +99,7 @@ test('initial login hides the agreement and submits credentials and a slider pro
   assert.equal(ui.state.page, 'generate');
 });
 
-test('first WeChat sign-up keeps the agreement and verification flow and explicitly links only on submission',async()=>{
+test('first WeChat signup requires consent and never sends credentials even when autofilled',async()=>{
   const pending='a'.repeat(32);
   const ui = form(true,'',pending);
   ui.select('register');
@@ -114,7 +117,14 @@ test('first WeChat sign-up keeps the agreement and verification flow and explici
   assert.equal(ui.state.emailBusy,false);
   assert.equal(ui.state.linked,true);
   assert.deepEqual(ui.requests,[{path:'/api/user/auth/wechat/register',
-    body:{email:'user@example.com',password:'test-password',verificationCode:'123456',agreementAccepted:true,attempt:pending}}]);
+    body:{agreementAccepted:true,attempt:pending}}]);
+  assert.equal(ui.element('verificationCodeRow').classList.hidden,true);
+  for (const id of ['passwordHelp','usernameInput','passwordInput','usernameLabel','passwordLabel']) {
+    assert.equal(ui.element(id).classList.hidden,true);
+  }
+  assert.equal(ui.element('wechatAccountHint').classList.hidden,false);
+  await ui.element('sendVerificationButton').listeners.click();
+  assert.deepEqual(ui.challenges,[]);
   assert.equal(ui.state.page,'generate');
 });
 
@@ -131,27 +141,20 @@ test('linking an existing account uses the current password, a dedicated challen
   assert.equal(password.value,'');
   assert.equal(password.autocomplete,'current-password');
   assert.equal(ui.element('verificationCodeInput').value,'');
-  assert.equal(code.classList.hidden,false);
-  assert.equal(code.previous,'passwordInput');
+  assert.equal(code.classList.hidden,true);
   assert.equal(ui.element('invitationRow').classList.hidden,true);
   assert.equal(ui.agreement.checked,false);
   assert.equal(ui.agreement.disabled,true);
   assert.equal(ui.element('loginSubmit').textContent,i18n.t('auth.wechatBind'));
-  const send=ui.element('sendVerificationButton').listeners.click;
   ui.element('usernameInput').value=' user@example.com ';
-  await send();
+  await ui.element('loginForm').listeners.submit({preventDefault(){}});
   assert.equal(ui.error.textContent,i18n.t('errors.passwordRequired'));
   assert.equal(password.focused,true);
   assert.deepEqual(ui.challenges,[]);
-  password.value='test-password';
-  await Promise.all([send(),send()]);
+  await Promise.all([ui.submit(),ui.submit()]);
   assert.deepEqual(ui.challenges,[{purpose:'wechat_binding',binding:'user@example.com'}]);
   const fields = {attempt,email:'user@example.com',password:'test-password'};
-  assert.deepEqual(ui.requests,[{path:'/api/user/auth/wechat/binding-codes',body:{...fields,sliderChallengeId:'proof',sliderX:112}}]);
-  assert.equal(ui.state.authToken,undefined);
-  await Promise.all([ui.submit(),ui.submit()]);
-  assert.equal(ui.requests.length,2);
-  assert.deepEqual(ui.requests[1],{path:'/api/user/auth/wechat/bind',body:{...fields,verificationCode:'123456',confirmed:true}});
+  assert.deepEqual(ui.requests,[{path:'/api/user/auth/wechat/bind',body:{...fields,sliderChallengeId:'proof',sliderX:112,confirmed:true}}]);
   assert.equal(ui.state.linked,true);
   assert.equal(ui.state.page,'generate');
 });
@@ -159,50 +162,39 @@ test('linking an existing account uses the current password, a dedicated challen
 test('binding errors, expiry, cancelled puzzle and keyboard switching keep credentials out of registration',async()=>{
   for(const error of ['errors.invalidCredentials','errors.wechatExpired','errors.wechatConflict','']) {
     const ui=form(!!error,'','a'.repeat(32),error);
-    ui.element('usernameInput').value='user@example.com';
-    ui.element('passwordInput').value='original';
-    await ui.element('sendVerificationButton').listeners.click();
+    await ui.submit();
     if (!error) {
       assert.equal(ui.requests.length,0);
-      assert.equal(ui.element('sendVerificationButton').focused,true);
+      assert.equal(ui.element('loginSubmit').focused,true);
+      assert.equal(ui.error.textContent,'');
     } else if (error==='errors.invalidCredentials') {
-      assert.equal(ui.element('passwordInput')['aria-invalid'],'true');
+      const password=ui.element('passwordInput');
+      assert.equal(password['aria-invalid'],'true');
+      assert.equal(password.focused,true);
       assert.equal(ui.state.failure,undefined);
+      password.listeners.input();
+      assert.equal(password['aria-invalid'],'false');
+      assert.equal(ui.error.textContent,'');
     } else assert.equal(ui.state.failure.messageKey,error);
     assert.equal(ui.state.authToken,undefined);
     assert.equal(ui.state.emailBusy,false);
-    ui.element('authModeSwitch').listeners.keydown({key:'ArrowRight',preventDefault(){}});
+    ui.element('authModeSwitch').listeners.keydown({key:'Home',preventDefault(){}});
     assert.equal(ui.element('passwordInput').value,'');
-    assert.equal(ui.element('verificationCodeRow').previous,'usernameInput');
+    assert.equal(ui.element('verificationCodeRow').classList.hidden,true);
     assert.equal(ui.element('registerModeButton').focused,true);
+    ui.element('authModeSwitch').listeners.keydown({key:'End',preventDefault(){}});
+    assert.equal(ui.element('loginModeButton').focused,true);
+    assert.equal(ui.element('usernameInput').disabled,false);
   }
-  const changed=form(true,'','c'.repeat(32),'errors.wechatPasswordChanged');
-  await changed.submit();
-  assert.equal(changed.element('passwordInput').focused,true);
-  assert.equal(changed.element('verificationCodeInput').value,'');
-  assert.equal(changed.state.authToken,undefined);
 });
 
-test('correcting the highlighted field clears stale WeChat errors without losing authorization or the agreement', async ()=>{
-  for (const [reason,id] of [['errors.verificationExpired','verificationCodeInput'],['errors.emailExists','usernameInput']]) {
-    const ui = form(true,'','c'.repeat(32),reason);
-    ui.select('register');
-    ui.agreement.checked=true;
-    await ui.submit();
-    const field=ui.element(id);
-    assert.equal(ui.error.textContent,i18n.t(reason));
-    assert.equal(field.focused,true);
-    assert.equal(field['aria-invalid'],'true');
-    assert.equal(field['aria-describedby'],'loginError');
-    ui.element('passwordInput').listeners.input();
-    assert.equal(ui.error.textContent,i18n.t(reason));
-    field.listeners.input();
-    assert.equal(ui.error.textContent,'');
-    assert.equal(field['aria-invalid'],'false');
-    assert.equal(field['aria-describedby'],undefined);
-    assert.equal(ui.agreement.checked,true);
-    assert.equal(ui.state.linked,undefined);
-  }
+test('new WeChat registration also succeeds with every credential field empty',async()=>{
+  const ui=form(true,'','c'.repeat(32));
+  ui.select('register');
+  ui.agreement.checked=true;
+  await ui.element('loginForm').listeners.submit({preventDefault(){}});
+  assert.deepEqual(ui.requests[0].body,{agreementAccepted:true,attempt:'c'.repeat(32)});
+  assert.equal(ui.state.linked,true);
 });
 
 test('a late WeChat response cannot replace an account that just signed in elsewhere',async()=>{

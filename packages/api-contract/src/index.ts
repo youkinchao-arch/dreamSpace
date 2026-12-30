@@ -91,7 +91,7 @@ export interface AdminGenerationTaskRow extends ImageSettingsRow {
   is_private?: boolean; deleted_at?: string | null;
   id: string; user_id: string; prompt?: string; aspect_ratio: string; resolution: string;
   image_count: number; status: GenerationReviewStatus; created_at: string; updated_at: string; failure_reason?: string | null;
-  operator_email?: string; user_nickname?: string | null; duration_ms?: number; reserved_points?: number; charged_points?: number;
+  operator_email?: string | null; user_nickname?: string | null; duration_ms?: number; reserved_points?: number; charged_points?: number;
   actual_image_count?: number; publishable_image_count?: number; actual_model_id?: string | null; actual_provider_code?: string | null;
   actual_node_role?: 'primary' | 'backup' | null; attempt_count?: number;
 }
@@ -121,7 +121,7 @@ export interface AdminDashboardResult {
   from: string; to: string; actualFrom?: string; actualTo?: string; computedAt?: string;
   comparisonFrom?: string; comparisonTo?: string; previousSummary?: AdminDashboardSummary;
   eventBasis?: string; timezone?: string; summary: AdminDashboardSummary;
-  userRanking: Array<{ user_id: string; email: string; nickname?: string | null; success_images: number; charged_points: number }>;
+  userRanking: Array<{ user_id: string; email: string | null; nickname?: string | null; success_images: number; charged_points: number }>;
   dailyTrend: Array<{ trend_day: string; success_images: number; charged_points?: number; revenue_cents?: number }>;
 }
 export interface AdminMonitorInstances {
@@ -131,7 +131,7 @@ export interface AdminMonitorInstances {
 
 /** GET /api/user/auth/profile: owner-only. Never expose this as a public author. */
 export interface UserPrivateProfile {
-  userId: string; email: string; status: string; createdAt: string;
+  userId: string; email: string | null; status: string; createdAt: string;
   availablePoints: number; frozenPoints: number; avatarAvailable: boolean;
   nickname: string; biography: string;
 }

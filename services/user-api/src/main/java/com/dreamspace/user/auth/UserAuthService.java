@@ -83,15 +83,67 @@ public class UserAuthService {
     if (jdbc.queryForObject("select count(*) from users where lower(email)=?", Integer.class, normalizedEmail) > 0) throw new EmailAlreadyExistsException();
     UUID inviter = rewards.inviter(invitationCode, normalizedEmail);
     verification.verifyAndConsume(normalizedEmail, verificationCode);
+    UUID id = createAccount(normalizedEmail, encoder.encode(password), inviter);
+    return issueSession(id, normalizedEmail, true);
+  }
+
+  UUID createExternalAccount(boolean agreementAccepted, String invitationCode) {
+    if (!agreementAccepted) throw new AgreementRequiredException();
+    return createAccount(null, null, rewards.inviter(invitationCode, null));
+  }
+
+  private UUID createAccount(String email, String hash, UUID inviter) {
     UUID id;
     try {
-      id = jdbc.queryForObject("insert into users(email,password_hash,status) values(?,?, 'active') returning id", UUID.class, normalizedEmail, encoder.encode(password));
+      id = jdbc.queryForObject("insert into users(email,password_hash,status) values(?,?, 'active') returning id", UUID.class, email, hash);
     } catch (DuplicateKeyException race) {
+      if (email == null) throw race;
       throw new EmailAlreadyExistsException();
     }
     jdbc.update("insert into credit_accounts(user_id) values(?)", id);
     if (inviter != null) rewards.onRegistration(inviter, id);
-    return issueSession(id, normalizedEmail, agreementAccepted);
+    return id;
+  }
+
+  void auditIdentity(UUID id, String method, String action) {
+    jdbc.update("insert into user_identity_audits(user_id,method,action) values(?,?,?)", id, method, action);
+  }
+
+  // No transaction or database lock is held while sending mail.
+  public void sendEmailLinkCode(String token, String email, String peer, EmailVerificationService verification) {
+    UUID id = require(token).userId();
+    requireUnlinkedEmail(id, false);
+    verification.sendBinding(email,peer,id);
+  }
+
+  @Transactional
+  public RegistrationResult linkEmail(String token, String email, String password, String code,
+                                      EmailVerificationService verification) {
+    UUID id = require(token).userId();
+    validateCredentials(email,password);
+    if (password.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 72) throw new InvalidProfileException();
+    String normalized = EmailVerificationService.normalizeEmail(email);
+    requireUnlinkedEmail(id, true);
+    if (jdbc.queryForObject("select count(*) from users where lower(email)=?",Integer.class,normalized) > 0)
+      throw new EmailAlreadyExistsException();
+    verification.consumeBinding(normalized,code,id);
+    try {
+      // Invalidate older sessions, including the initiating one, only on commit.
+      if (jdbc.update("""
+          update users set email=?, password_hash=?, updated_at=greatest(clock_timestamp(),updated_at+interval '1 microsecond')
+          where id=? and email is null and status='active'
+          """, normalized,encoder.encode(password),id) != 1) throw new InvalidProfileException();
+    } catch (DuplicateKeyException race) {
+      throw new EmailAlreadyExistsException();
+    }
+    auditIdentity(id,"email","link");
+    return issueSession(id,normalized,false);
+  }
+
+  private void requireUnlinkedEmail(UUID id, boolean lock) {
+    var rows = jdbc.queryForList("select email from users where id=? and status='active'" + (lock ? " for update" : ""),id);
+    if (rows.isEmpty()) throw new UnauthorizedException();
+    if (rows.getFirst().get("email") != null) throw new InvalidProfileException();
   }
 
   public Profile profile(String token) { return profile(require(token).userId()); }
@@ -123,7 +175,8 @@ public class UserAuthService {
     UUID id = require(token).userId();
     if (email == null || email.isBlank() || !email.contains("@")) throw new InvalidProfileException();
     if (jdbc.queryForObject("select count(*) from users where lower(email)=lower(?) and id<>?", Integer.class, email.trim(), id) > 0) throw new EmailAlreadyExistsException();
-    jdbc.update("update users set email=?,updated_at=now() where id=?", email.trim(), id);
+    if (jdbc.update("update users set email=?,updated_at=now() where id=? and email is not null", email.trim(), id) != 1)
+      throw new InvalidProfileException();
     if (password != null && !password.isBlank()) updatePassword(token, currentPassword, password);
     return profile(id);
   }
@@ -131,7 +184,7 @@ public class UserAuthService {
   public void updatePassword(String token, String currentPassword, String newPassword) {
     UUID id = require(token).userId();
     String currentHash = jdbc.queryForObject("select password_hash from users where id=?", String.class, id);
-    if (currentPassword == null || !encoder.matches(currentPassword, currentHash)) throw new CurrentPasswordInvalidException();
+    if (currentHash == null || currentPassword == null || !encoder.matches(currentPassword, currentHash)) throw new CurrentPasswordInvalidException();
     if (newPassword == null || newPassword.length() < 8 || newPassword.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 72) throw new InvalidProfileException();
     jdbc.update("update users set password_hash=?,updated_at=now() where id=?", encoder.encode(newPassword), id);
   }
@@ -186,18 +239,20 @@ public class UserAuthService {
     if (token != null && !token.isBlank()) redis.delete(SESSION_PREFIX + token);
   }
 
-  RegistrationResult signInWithLinkedWechat(UUID accountUserId, String loginUsername) {
-    return issueSession(accountUserId, loginUsername, false);
+  // Binding requires an active, real database account. Never use the configured demo login.
+  UUID verifyExistingAccount(String email, String password) {
+    var rows = jdbc.queryForList("""
+        select id,password_hash from users where lower(email)=? and status='active' for update
+        """, EmailVerificationService.normalizeEmail(email));
+    if (rows.size() != 1 || password == null || password.isEmpty()
+        || password.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 72
+        || !encoder.matches(password,(String) rows.getFirst().get("password_hash")))
+      throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST,"账号或密码错误");
+    return (UUID) rows.getFirst().get("id");
   }
 
-  // A link must prove the password of a real database account. Never use the configured demo login.
-  boolean matchesExistingPassword(String supplied, String stored) {
-    return supplied != null && !supplied.isEmpty() && stored != null
-        && supplied.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= 72
-        && encoder.matches(supplied, stored);
-  }
-
-  private RegistrationResult issueSession(UUID accountUserId, String loginUsername, boolean agreementAccepted) {
+  RegistrationResult issueSession(UUID accountUserId, String email, boolean agreementAccepted) {
+    String loginUsername = email == null ? accountUserId.toString() : email;
     String token = UUID.randomUUID().toString();
     Instant expiresAt = Instant.now().plusSeconds(sessionSeconds);
     String key = SESSION_PREFIX + token;
@@ -218,7 +273,7 @@ public class UserAuthService {
       throw new IllegalStateException("Registration session unavailable");
     }
     Credits credits = credits(accountUserId);
-    return new RegistrationResult(accountUserId, loginUsername, token, expiresAt, credits.remaining(), credits.total());
+    return new RegistrationResult(accountUserId, email, token, expiresAt, credits.remaining(), credits.total());
   }
 
   private Credits credits(UUID accountUserId) {

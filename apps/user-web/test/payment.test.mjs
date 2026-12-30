@@ -95,3 +95,44 @@ test('leaving orders or signing out ignores a delayed list without issuing a pay
   }
   assert.deepEqual(calls, Array(2).fill(['/api/user/payments/orders?limit=20', 'GET']));
 });
+
+test('checkout prefers a usable method and opens optional email setup without placing an order or auto-paying on return',async context=>{
+  const previous={document:globalThis.document,window:globalThis.window,fetch:globalThis.fetch};
+  const controller=new AbortController();
+  context.after(()=>{controller.abort();Object.assign(globalThis,previous);});
+  const nodes={}, requests=[], opened=[];
+  function node(id) {
+    const listeners={}, classes=new Set();
+    return nodes[id] ??= {id,addEventListener:(name,fn)=>listeners[name]=fn,
+      click:method=>listeners.click({target:{closest:()=>({dataset:{paymentMethod:method}})}}),
+      querySelectorAll:()=>[], classList:{add:key=>classes.add(key),remove:key=>classes.delete(key),contains:key=>classes.has(key)}};
+  }
+  const plan={version_id:'v1',price_cents:1000,grant_points:200};
+  const restricted={id:'creem:card',provider:'creem',type:'card',planVersionIds:['v1'],requiresEmailLink:true};
+  const wallet={id:'wechat:wallet',provider:'wechat',type:'wallet',planVersionIds:['v1'],requiresEmailLink:false};
+  let methods=[restricted,wallet];
+  globalThis.document={getElementById:node};globalThis.window={};
+  globalThis.fetch=async(url,init)=>{
+    requests.push([url,init.method||'GET']);
+    return {ok:true,json:async()=>url.endsWith('/plans')?[plan]:methods};
+  };
+  const ui=createPaymentUi({session:()=>({authToken:'first',userId:'user'}),escape:String,
+    signal:controller.signal,onLinkEmail:trigger=>opened.push(trigger.id)});
+  const button=node('checkoutSubmit'),hint=node('checkoutEmailHint'),picker=node('paymentMethodPicker');
+  await ui.refreshMethods();
+  assert.ok(picker.innerHTML.includes(localeRuntime.t('payment.needsEmail')));
+  assert.ok(hint.classList.contains('hidden'));
+  const confirmLabel=button.textContent;
+  picker.click(restricted.id);
+  assert.equal(hint.classList.contains('hidden'),false);
+  assert.equal(button.textContent,localeRuntime.t('profile.linkEmail'));
+  assert.notEqual(confirmLabel,button.textContent);
+  await button.click();
+  methods=[{...restricted,requiresEmailLink:false}];
+  await ui.refreshMethods();
+  assert.equal(button.textContent,confirmLabel);assert.ok(hint.classList.contains('hidden'));
+  assert.deepEqual(opened,['checkoutSubmit']);
+  methods=[restricted];await ui.refreshMethods();
+  assert.equal(button.textContent,localeRuntime.t('profile.linkEmail'));
+  assert.deepEqual(requests,Array(3).fill([['/api/user/payments/plans','GET'],['/api/user/payments/methods','GET']]).flat());
+});

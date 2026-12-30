@@ -1,6 +1,6 @@
 # PostgreSQL 字段和外键索引
 
-以下结构来自 PostgreSQL 17 空库执行 51 个活动迁移（最高 V54）后的 public 模式。共 72 张业务与运维表、630 个字段、69 条外键。未采集行数据。非空指数据库 NOT NULL 标记，写入时还应核对默认值、索引和检查约束。安装器自己的 `dreamspace_deployment` 与 `dreamspace_schema_history` 不列入下方业务表清单。
+以下结构来自 PostgreSQL 17 空库执行 52 个活动迁移（最高 V55）后的 public 模式。共 73 张业务与运维表、635 个字段、70 条外键。未采集行数据。非空指数据库 NOT NULL 标记，写入时还应核对默认值、索引和检查约束。安装器自己的 `dreamspace_deployment` 与 `dreamspace_schema_history` 不列入下方业务表清单。
 
 [业务含义](data-dictionary.md) · [索引和约束原文](../../database/migrations)
 
@@ -1195,6 +1195,20 @@ V51 的旧单条配置审计表，保留用于回退和历史核对。
 
 </details>
 
+<details><summary>user_identity_audits · 5 个字段</summary>
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `id` | uuid | 是 |
+| `user_id` | uuid | 是 |
+| `method` | character varying(32) | 是 |
+| `action` | character varying(16) | 是 |
+| `created_at` | timestamp with time zone | 是 |
+
+- `FOREIGN KEY (user_id) REFERENCES users(id)`
+
+</details>
+
 <details><summary>user_profile_audits · 4 个字段</summary>
 
 | 字段 | 类型 | 非空 |
@@ -1213,8 +1227,8 @@ V51 的旧单条配置审计表，保留用于回退和历史核对。
 | 字段 | 类型 | 非空 |
 | --- | --- | --- |
 | `id` | uuid | 是 |
-| `email` | character varying(320) | 是 |
-| `password_hash` | text | 是 |
+| `email` | character varying(320) | 否 |
+| `password_hash` | text | 否 |
 | `status` | character varying(16) | 是 |
 | `banned_until` | timestamp with time zone | 否 |
 | `created_at` | timestamp with time zone | 是 |

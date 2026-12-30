@@ -20,7 +20,7 @@ import org.springframework.mail.javamail.JavaMailSenderImpl;
 import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.stereotype.Service;
 
-/** Registration and WeChat binding have disjoint proofs and share mail delivery limits. */
+/** Registration and optional profile email linking have disjoint proofs and share mail delivery limits. */
 @Service
 public class EmailVerificationService {
   private static final String KEY_PREFIX = "dreamspace:user:email-verification:";
@@ -70,13 +70,15 @@ public class EmailVerificationService {
     issue(normalized, clientIp, KEY_PREFIX + normalized, false);
   }
 
-  void sendBinding(String email, String clientIp, String attempt, UUID user) {
+  void sendBinding(String email, String clientIp, UUID user) {
     String normalized = normalizeEmail(email);
-    issue(normalized, clientIp, bindingKey(normalized, attempt, user), true);
+    if (jdbc.queryForObject("select count(*) from users where lower(email)=?", Integer.class, normalized) > 0)
+      throw new UserAuthService.EmailAlreadyExistsException();
+    issue(normalized, clientIp, bindingKey(normalized, user), true);
   }
 
-  private String bindingKey(String normalized, String attempt, UUID user) {
-    return WechatFlows.PREFIX + "binding-code:" + digest(attempt + ":" + user + ":" + normalized);
+  private String bindingKey(String normalized, UUID user) {
+    return KEY_PREFIX + "link:" + digest(user + ":" + normalized);
   }
 
   private void issue(String normalized, String clientIp, String key, boolean binding) {
@@ -105,8 +107,8 @@ public class EmailVerificationService {
     consume(KEY_PREFIX + normalizeEmail(email), code);
   }
 
-  void consumeBinding(String email, String code, String attempt, UUID user) {
-    consume(bindingKey(normalizeEmail(email), attempt, user), code);
+  void consumeBinding(String email, String code, UUID user) {
+    consume(bindingKey(normalizeEmail(email), user), code);
   }
 
   private void consume(String key, String code) {
@@ -169,12 +171,11 @@ public class EmailVerificationService {
       helper.setFrom(fromEmail, String.valueOf(settings.getOrDefault("from_name", siteName)));
       helper.setTo(recipient);
       if (binding) {
-        helper.setSubject(render("{{site_name}} · 微信绑定验证码 / WeChat linking code", code, false));
-        helper.setText("本次绑定微信的验证码为 " + code + "。请在本次授权结束前使用，最长 10 分钟。"
-            + "绑定后可直接使用该微信登录。请勿转发，非本人操作请忽略。\n\n"
-            + "Use this code only to link WeChat to your account before this authorization expires "
-            + "(up to 10 minutes). This enables sign-in with WeChat. Never share the code. "
-            + "If you did not request this, ignore this email.");
+        helper.setSubject(render("{{site_name}} · 绑定邮箱验证码 / Link your email", code, false));
+        helper.setText("绑定邮箱的验证码为 " + code + "，10 分钟内有效。绑定后可用本邮箱和密码登录。"
+            + "请勿转发，非本人操作请忽略。\n\n"
+            + "Use this code to add email sign-in to your account within 10 minutes. "
+            + "Never share this code. If you did not request this, ignore this email.");
       } else {
         Map<String, Object> template = jdbc.queryForMap("select subject,html_body from system_email_templates where event='verification_code' and language='zh-CN'");
         helper.setSubject(render(String.valueOf(template.get("subject")), code, false));

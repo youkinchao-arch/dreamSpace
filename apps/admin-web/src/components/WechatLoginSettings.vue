@@ -138,6 +138,9 @@ defineExpose({canLeave});
               <span class="switch" :class="{on:draft.enabled}" aria-hidden="true"><span class="switch-thumb"></span></span>
             </button>
           </div>
+          <p v-if="saved.enabled && !draft.enabled" class="wx-error wx-disable-warning" role="alert">
+            关闭后，仅使用微信登录的用户将无法再次登录。请先提醒他们在个人资料中绑定邮箱。
+          </p>
           <div class="wx-callback">
             <h3><Link2 class="ui-icon" aria-hidden="true"/>授权回调地址</h3>
             <template v-if="saved.callbackUrl">
@@ -188,6 +191,7 @@ defineExpose({canLeave});
 h3,legend { display:flex;align-items:center;gap:8px;font-size:15px;font-weight:650;color:var(--text);margin:0 0 5px;padding:0; }
 .wx-toggle { padding:0;border:0;background:transparent;display:flex;align-items:center;gap:10px;color:var(--text);flex:none;cursor:pointer;font:inherit; }
 .wx-toggle:disabled { color:var(--muted);cursor:default; }
+.wx-disable-warning { padding:12px 14px;border:1px solid currentColor;border-radius:10px; }
 .wx-callback { padding:14px 16px;border:1px solid var(--line);background:var(--surface-2);border-radius:12px;min-width:0; }
 .wx-callback code { user-select:all;display:block;font-size:13px;color:var(--settings-accent);line-height:1.6;overflow-wrap:anywhere;margin:6px 0; }
 .wx-channel { padding:0;margin:0;min-width:0;border:0; }

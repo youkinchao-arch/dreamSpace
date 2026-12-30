@@ -80,7 +80,8 @@ public class SliderChallengeService {
   }
 
   private static String scope(String purpose, String binding) {
-    boolean mail = "verification_code".equals(purpose) || "wechat_binding".equals(purpose);
+    boolean mail = "verification_code".equals(purpose) || "wechat_binding".equals(purpose)
+        || "email_link".equals(purpose);
     if (!"login".equals(purpose) && !mail
         || binding == null || binding.isBlank() || binding.length() > 320)
       throw new UserAuthService.SliderInvalidException();

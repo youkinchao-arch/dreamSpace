@@ -56,12 +56,18 @@ public class PaymentService {
     }
     return new Settings(Boolean.TRUE.equals(row.get("enabled")),configs,methods,PaymentGateways.fallback(text(row,"success_url"),defaultSuccessUrl),PaymentGateways.fallback(text(row,"cancel_url"),defaultCancelUrl));
   }
-  public List<Map<String,Object>> methods(){
+  private static final Set<String> EMAIL_PROVIDERS = Set.of("creem","waffo","waffo_pancake");
+
+  public List<Map<String,Object>> methods(UUID user){
     Settings settings=settings();if(!settings.enabled)return List.of();var plans=plans();var result=new ArrayList<Map<String,Object>>();
+    boolean hasEmail = Boolean.TRUE.equals(jdbc.queryForObject(
+        "select email is not null and btrim(email) <> '' from users where id=?",Boolean.class,user));
     for(var method:settings.methods) {
       String provider=text(method,"provider");Map<String,Object> c=settings.configs.getOrDefault(provider,Map.of());if(!ready(provider,c))continue;
       var ids=plans.stream().filter(p->available(provider,c,method,p)).map(p->p.get("version_id")).toList();if(ids.isEmpty())continue;
-      var item=new LinkedHashMap<>(method);item.put("id",provider+":"+text(method,"type"));item.put("planVersionIds",ids);result.add(item);
+      var item=new LinkedHashMap<>(method);item.put("id",provider+":"+text(method,"type"));item.put("planVersionIds",ids);
+      item.put("requiresEmailLink",!hasEmail && EMAIL_PROVIDERS.contains(provider));
+      result.add(item);
     }
     return result;
   }
@@ -82,9 +88,12 @@ public class PaymentService {
       if(selected.size()!=1)throw bad("请选择有效的支付方式");var method=selected.getFirst();String provider=text(method,"provider");var config=settings.configs.getOrDefault(provider,Map.of());if(!ready(provider,config))throw unavailable("支付通道尚未配置完整");
       var rows=jdbc.queryForList("select pv.id version_id,p.code,p.name,pv.price_cents,pv.grant_points,pv.status from plan_versions pv join plans p on p.id=pv.plan_id where pv.id=?",planVersionId);
       if(rows.isEmpty()||!"published".equals(rows.getFirst().get("status")))throw bad("套餐不可购买");var plan=rows.getFirst();if(!available(provider,config,method,plan))throw bad("该支付方式暂不支持所选套餐");
+      String email=jdbc.queryForObject("select email from users where id=?",String.class,user);
+      if (EMAIL_PROVIDERS.contains(provider) && (email==null || email.isBlank()))
+        throw new ResponseStatusException(HttpStatus.CONFLICT,"此支付方式需要邮箱，请先在个人资料绑定邮箱或选择其他支付方式");
       // Validate credentials before persisting the immutable encrypted snapshot.
       try{PaymentConfiguration.decrypted(config,cipher);}catch(Exception e){throw unavailable("支付通道凭据不可用，请联系管理员");}
-      var snapshot=new LinkedHashMap<String,Object>();snapshot.put("config",config);snapshot.put("method",method);snapshot.put("planName",plan.get("name"));snapshot.put("planCode",plan.get("code"));snapshot.put("successUrl",settings.success);snapshot.put("cancelUrl",settings.cancel);snapshot.put("email",jdbc.queryForObject("select email from users where id=?",String.class,user));
+      var snapshot=new LinkedHashMap<String,Object>();snapshot.put("config",config);snapshot.put("method",method);snapshot.put("planName",plan.get("name"));snapshot.put("planCode",plan.get("code"));snapshot.put("successUrl",settings.success);snapshot.put("cancelUrl",settings.cancel);snapshot.put("email",email);
       jdbc.update("insert into payment_orders(user_id,plan_version_id,provider,payment_method,currency,amount_minor,granted_points,idempotency_key,gateway_snapshot,test_mode) values(?,?,?,?,'CNY',?,?,?,?::jsonb,?) on conflict(user_id,idempotency_key) do nothing",user,planVersionId,provider,text(method,"type"),plan.get("price_cents"),plan.get("grant_points"),key,PaymentGateways.write(snapshot),test(config));
       var saved=jdbc.queryForMap("select * from payment_orders where user_id=? and idempotency_key=?",user,key);checkRequest(saved,planVersionId,paymentMethod);return (UUID)saved.get("id");
     });
