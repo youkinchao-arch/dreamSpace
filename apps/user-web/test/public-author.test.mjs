@@ -43,3 +43,17 @@ test('pixel dimensions use real integer image dimensions and never infer from ge
   assert.equal(pixelDimensions(0,1536),'—');
   assert.equal(pixelDimensions(1024.5,1536),'—');
 });
+
+test('only resolved titles are rendered, with no invented fallback or prompt changes', () => {
+  for (const title of [undefined, null, '', ' 　', 4, {}, ['untrusted']]) {
+    const item = publicInspiration({ title, public_prompt: 'Public', ai_title: 'Hidden', prompt: 'Private' });
+    assert.equal(item.title, '');
+    assert.equal(item.prompt, 'Public');
+  }
+  for (const title of ['桥畔春日', '历史题名'.repeat(50), '<b>作品</b>']) {
+    const item = publicInspiration({ title: ' ' + title + ' ', publicPrompt: 'Original', aiTags:['花朵','晴空','河流'] });
+    assert.equal(item.title, title);
+    assert.equal(item.prompt, 'Original');
+    assert.deepEqual(item.aiTags, ['花朵','晴空','河流']);
+  }
+});

@@ -1,6 +1,11 @@
 import { displayValue, t } from './i18n.js';
 import { DEFAULT_PARAMETERS, IMAGE_FORMATS, IMAGE_QUALITIES, newGenerationDraft, normalizedSettings } from './generation-parameters.js';
 
+// Use the server's visibility-checked title only. Older responses may omit it.
+export function artworkTitle(item) {
+  return typeof item.title === 'string' ? item.title.trim() : '';
+}
+
 // Reuse only public settings. The source task, private inputs and storage keys never travel with a work.
 export function draftFromWork(item, choices) {
   const draft = newGenerationDraft();

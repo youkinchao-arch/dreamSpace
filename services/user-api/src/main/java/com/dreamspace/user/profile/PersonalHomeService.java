@@ -1,5 +1,6 @@
 package com.dreamspace.user.profile;
 
+import com.dreamspace.shared.tags.ArtworkMetadata;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -21,6 +22,7 @@ public class PersonalHomeService {
     var filters = new ArrayList<Object>();
     filters.add(ownerId);
     String visible = " from generation_assets a join generation_tasks t on t.id=a.task_id"
+        + " left join inspiration_items i on i.asset_id=a.id" + ArtworkMetadata.OWNER_JOIN
         + " where t.user_id=? and t.deleted_at is null and a.storage_deleted_at is null and a.review_status='approved'"
         + query.dateFilter("a.created_at", filters);
     var arguments = new ArrayList<>(filters);
@@ -29,12 +31,11 @@ public class PersonalHomeService {
         select a.id,a.task_id,a.asset_index,a.created_at,t.session_id,t.prompt,t.aspect_ratio,
                t.resolution,t.image_count,t.is_private,
                t.image_parameters->>'quality' as quality,t.image_parameters->>'outputFormat' as output_format,a.pixel_width,a.pixel_height,a.content_type,
-               (not t.is_private and exists(select 1 from inspiration_items i where i.asset_id=a.id
-                  and i.publish_status='published' and i.review_status='approved')) as published,
-        """ + ArtworkTags.OWNER_COLUMNS + visible + page, (rs, index) -> {
+               (not t.is_private and i.publish_status='published' and i.review_status='approved') as published,
+        """ + ArtworkMetadata.TITLE_COLUMN + ArtworkTags.COLUMNS + visible + page, (rs, index) -> {
           UUID assetId = rs.getObject("id", UUID.class);
           return new Creation(assetId, rs.getObject("task_id", UUID.class), rs.getObject("session_id", UUID.class),
-              rs.getInt("asset_index"), rs.getString("prompt"), rs.getString("aspect_ratio"), rs.getString("resolution"),
+              rs.getInt("asset_index"), rs.getString("title"), rs.getString("prompt"), rs.getString("aspect_ratio"), rs.getString("resolution"),
               rs.getInt("image_count"), rs.getTimestamp("created_at").toInstant(), rs.getBoolean("is_private"),
               rs.getBoolean("published"), "/api/user/generation/assets/" + assetId + "/download",
               rs.getString("quality"), rs.getString("output_format"), rs.getObject("pixel_width", Integer.class), rs.getObject("pixel_height", Integer.class), rs.getString("content_type"),
@@ -47,7 +48,7 @@ public class PersonalHomeService {
     return new CreationsPage(items, next, count, query.from() != null || query.to() != null);
   }
 
-  public record Creation(UUID assetId, UUID taskId, UUID sessionId, int assetIndex, String prompt,
+  public record Creation(UUID assetId, UUID taskId, UUID sessionId, int assetIndex, String title, String prompt,
       String aspectRatio, String resolution, int imageCount, Instant createdAt, boolean privateContent,
       boolean published, String imageUrl,
       String quality, String outputFormat, Integer pixelWidth, Integer pixelHeight, String contentType,

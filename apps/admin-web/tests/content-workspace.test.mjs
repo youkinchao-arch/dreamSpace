@@ -39,3 +39,10 @@ test('desktop task panels share a grid row and narrow layouts stack', () => {
   assert.match(styles, /content-workspace-has-detail[^\n]*align-items:stretch/);
   assert.match(styles, /@media \(max-width: 1360px\)[\s\S]*?content-workspace-has-detail \{ display:block; \}/);
 });
+
+test('inspirations display and filter the same title without replacing the public prompt', () => {
+  assert.match(source, /v-model="inspirationQuery"[^>]*placeholder="搜索标题或作者"/);
+  assert.match(source, /filteredInspirations[\s\S]*?item\.title \|\| ''[\s\S]*?item\.author \|\| ''/);
+  assert.match(source, /class="inspiration-copy">\s*<strong v-if="item.title">{{ item.title }}<\/strong>\s*<details v-if="item.public_prompt"/);
+  assert.match(source, /<summary>查看公开提示词<\/summary><p>{{ item.public_prompt }}<\/p>/);
+});

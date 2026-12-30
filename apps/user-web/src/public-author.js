@@ -1,4 +1,5 @@
 import { errorText, t, h, bindText, bindAttr, formatNumber, displayValue, UiError } from './i18n.js';
+import { artworkTitle } from './work-image.js';
 import { creationPreviewLayout, galleryCountText } from './personal-home.js';
 
 const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
@@ -13,7 +14,7 @@ export function pixelDimensions(width, height) {
 }
 export function publicInspiration(item, author = null) {
   return {
-    id: item.id, image: item.image_url ?? item.imageUrl, title: item.title,
+    id: item.id, image: item.image_url ?? item.imageUrl, title: artworkTitle(item),
     authorId: author?.id ?? item.author_id, author: author?.nickname ?? item.author_nickname ?? t("profile.creator"),
     authorIsDefault: !(author?.nickname ?? item.author_nickname),
     authorAvatar: author?.avatarUrl ?? item.author_avatar_url ?? null,
@@ -59,13 +60,18 @@ export function mountPublicAuthor({ request, signal, onOpenWork, onBack, getAuth
       card.type = 'button'; card.className = 'home-work author-work'; card.dataset.inspirationId = item.id;
       card.classList.toggle('home-work-wide', layout.ratio > 1.2);
       card.style.setProperty('--work-width', `${layout.width}px`); card.style.setProperty('--work-ratio', String(layout.ratio));
-      bindAttr(card, 'aria-label', () => t("profile.viewPublishedWork", {p0: item.title}));
+      bindAttr(card, 'aria-label', () => t("profile.viewPublishedWork", {p0: item.title || t('generation.generatedImage')}));
       const media = document.createElement('span'); media.className = 'home-work-media';
       const image = document.createElement('img'); image.src = item.image; image.alt = item.title; image.loading = 'lazy'; image.decoding = 'async';
       image.addEventListener('error', () => { image.remove(); const message = document.createElement('span'); message.className = 'home-image-message'; bindText(message, () => t("common.imageUnavailable")); media.append(message); }, { once: true });
-      const title = document.createElement('span'); title.className = 'home-work-prompt'; title.textContent = [...item.title].slice(0,80).join('');
+      media.append(image); card.append(media);
+      if (item.title) {
+        const title = document.createElement('span');
+        title.className = 'home-work-prompt'; title.textContent = item.title;
+        card.append(title);
+      }
       const meta = document.createElement('span'); meta.className = 'home-work-meta'; bindText(meta, () => displayValue(item.ratio) + " · " + item.resolution);
-      media.append(image); card.append(media, title, meta); gallery.append(card);
+      card.append(meta); gallery.append(card);
     }
     if (pendingFocus) { const target = [...gallery.children].find(card => card.dataset.inspirationId === pendingFocus); if (target) { target.focus(); pendingFocus = null; } }
   }

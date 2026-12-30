@@ -160,6 +160,59 @@ class PublicAuthorPostgresTest {
     assertThrows(ResponseStatusException.class,()->authors.inspirationFeed(null,null,"＃"+"x".repeat(120),null,24));
   }
 
+  @Test void titleIsReadAfterPublicationWithManualPriorityAndSeparateOwnerVisibility() {
+    UUID id = published(owner);
+    var query = new GalleryQuery(null,24,null,null);
+    var home = new PersonalHomeService(jdbc);
+    var social = new com.dreamspace.user.social.SocialService(jdbc);
+    social.like(other,id,true);
+    social.favorite(other,id,true);
+    jdbc.update("update inspiration_items set title='' where id=?",id);
+    jdbc.update("update generation_tasks set prompt='PUBLIC PROMPT'");
+    assertEquals("",authors.inspirationDetail(id,k->true).get("title"));
+    assertEquals("",home.creations(owner,query).items().getFirst().title());
+    jdbc.update("""
+        insert into generation_tag_analyses(task_id,settings_version,status,attempts,tags,title)
+        select id,1,'succeeded',1,array['花园','春天','水彩'],'春日花园' from generation_tasks
+        """);
+    java.util.function.Consumer<String> publicTitle = expected -> {
+      var results = authors.inspirationFeed("photography",null,"春日",null,24).items();
+      assertEquals(expected.equals("春日花园") ? List.of(authors.inspirationDetail(id,k->true)) : List.of(),results);
+      assertEquals(expected,authors.feed().getFirst().get("title"));
+      assertEquals(expected,authors.inspirationDetail(id,k->true).get("title"));
+      assertEquals(expected,authors.works(owner,null,24).items().getFirst().title());
+      assertEquals(expected,social.saved(other,"liked",query).items().getFirst().title());
+      assertEquals(expected,social.saved(other,"favorites",query).items().getFirst().title());
+      assertEquals(expected,social.published(owner,query).items().getFirst().title());
+    };
+    publicTitle.accept("春日花园");
+    assertEquals("春日花园",home.creations(owner,query).items().getFirst().title());
+    assertTrue(home.creations(other,query).items().isEmpty());
+    jdbc.update("update inspiration_items set public_prompt='redacted'");
+    publicTitle.accept("");
+    assertEquals("春日花园",home.creations(owner,query).items().getFirst().title());
+    jdbc.update("update inspiration_items set title='已命名'");
+    publicTitle.accept("已命名");
+    assertEquals("已命名",home.creations(owner,query).items().getFirst().title());
+    jdbc.update("update inspiration_items set public_prompt='PUBLIC PROMPT'");
+    publicTitle.accept("已命名");
+    for (String blank : List.of("   ","　","\t\n","\u00a0")) {
+      jdbc.update("update inspiration_items set title=?",blank);
+      publicTitle.accept("春日花园");
+    }
+    assertTrue(authors.inspirationFeed("portrait",null,"春日",null,24).items().isEmpty());
+    assertTrue(authors.inspirationTagSuggestions(null,"春日",10).isEmpty());
+    jdbc.update("update generation_tasks set is_private=true");
+    assertTrue(authors.inspirationFeed(null,null,"春日",null,24).items().isEmpty());
+    assertThrows(ResponseStatusException.class,()->authors.inspirationDetail(id,k->true));
+    assertEquals("春日花园",home.creations(owner,query).items().getFirst().title());
+    jdbc.update("update generation_tasks set is_private=false");
+    jdbc.update("update generation_tag_analyses set title=null");
+    publicTitle.accept("");
+    assertEquals("",home.creations(owner,query).items().getFirst().title());
+    assertEquals(0,jdbc.queryForObject("select count(*) from credit_transactions",Integer.class));
+  }
+
   @Test void sharedDetailUsesInspirationIdAndFeedProjectionWithoutExposingStorageOrPersonalFields() {
     var visible = published(owner);
     var asset = jdbc.queryForObject("select asset_id from inspiration_items where id=?",UUID.class,visible);

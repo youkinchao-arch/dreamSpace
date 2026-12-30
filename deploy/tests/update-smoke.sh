@@ -82,14 +82,14 @@ sudo tar -cf /root/host-before.tar -C /etc dreamspace
 sudo tar -df /root/host-before.tar -C /etc dreamspace
 echo "PASS isolated restore of V54 ledger, administrator and host configuration archive comparison"
 
-# Fail the ledger insert after V57 SQL. The entire V55 through V57 batch must roll back.
+# Fail the ledger insert after V58 SQL. The entire V55 through V58 batch must roll back.
 psql -Xq -v ON_ERROR_STOP=1 <<'SQL'
 CREATE FUNCTION reject_test_migration() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN RAISE EXCEPTION 'CI transaction check'; END$$;
 CREATE TRIGGER reject_test_migration BEFORE INSERT ON dreamspace_schema_history
-  FOR EACH ROW WHEN (NEW.version = 57) EXECUTE FUNCTION reject_test_migration();
+  FOR EACH ROW WHEN (NEW.version = 58) EXECUTE FUNCTION reject_test_migration();
 SQL
-expect_failure "数据库迁移 V57" sudo ./install.sh update --commit "$target" --backup-confirmed
+expect_failure "数据库迁移 V58" sudo ./install.sh update --commit "$target" --backup-confirmed
 test "$(psql -XAtc "SELECT count(*) FROM pg_constraint WHERE conname IN ('ai_tag_model_config_protocol_check',
   'ai_tag_model_configs_protocol_check') AND pg_get_constraintdef(oid) LIKE '%openai_responses%'")" = 0
 test "$(psql -XAtc "SELECT to_regclass('public.user_identity_audits') IS NULL")" = t
@@ -105,6 +105,8 @@ sudo ./install.sh status
 test "$(release)" = "$target"
 test "$(psql -XAtc 'SELECT count(*) FROM dreamspace_schema_history')" = "$(find database/migrations -name 'V*__*.sql' | wc -l)"
 test "$(psql -XAtc 'SELECT count(*) FROM generation_tag_analyses')" = 0
+test "$(psql -XAtc "SELECT character_maximum_length,is_nullable FROM information_schema.columns
+    WHERE table_schema='public' AND table_name='generation_tag_analyses' AND column_name='title'")" = "15|YES"
 test "$(psql -XAtc "SELECT count(*) FROM pg_constraint WHERE conname IN ('ai_tag_model_config_protocol_check',
   'ai_tag_model_configs_protocol_check') AND convalidated AND pg_get_constraintdef(oid) LIKE '%openai_responses%'")" = 2
 test "$(psql -XAtc 'SELECT enabled FROM system_tag_analysis_settings WHERE id=1')" = f

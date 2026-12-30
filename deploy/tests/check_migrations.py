@@ -367,6 +367,76 @@ def check_v57_upgrade(work, sql, inventory, check, db):
     print("PASS V56 to V57: protocol checks, rollback, retry, preservation, drift, idempotence and downgrade refusal")
 
 
+def check_v58_upgrade(work, sql, inventory, check, db):
+    v58 = work / "database/migrations/V58__artwork_analysis_title.sql"
+    target = {"DATABASE_URL": "jdbc:postgresql://127.0.0.1:55493/" + db}
+    ledger = "SELECT * FROM dreamspace_schema_history ORDER BY version"
+    history = sql(db, ledger)
+    # A completed V57 result must stay completed with no generated title or requeue.
+    task = uuid.uuid4()
+    sql(db, f"""INSERT INTO generation_tasks(id,user_id,idempotency_key,prompt,aspect_ratio,resolution,image_count,status)
+        SELECT '{task}',id,'before-v58','lake','1:1','1K',1,'succeeded' FROM users LIMIT 1;
+        INSERT INTO generation_tag_analyses(task_id,settings_version,status,attempts,tags)
+        VALUES ('{task}',1,'succeeded',1,ARRAY['lake','night','stars'])""")
+
+    def preserved():
+        rows = sql(db, "SELECT to_jsonb(a)-'title' FROM generation_tag_analyses a ORDER BY task_id")
+        return rows, [sql(db, "SELECT * FROM " + table + " ORDER BY 1") for table in (
+            "ai_tag_model_configs", "system_tag_analysis_settings", "generation_tasks",
+            "inspiration_items", "credit_accounts", "credit_transactions")]
+
+    before = preserved()
+    column = """SELECT character_maximum_length,is_nullable FROM information_schema.columns
+        WHERE table_schema='public' AND table_name='generation_tag_analyses' AND column_name='title'"""
+    (work / v58.name).rename(v58)
+    failure = v58.parent / "V999__failure.sql"
+    failure.write_text("SELECT 1/0;")
+    inventory()
+    assert "V999" in check("upgrade", target, fail=True)
+    assert not sql(db, column) and sql(db, ledger) == history and preserved() == before
+    failure.unlink()
+    inventory()
+    check("upgrade", target)
+    assert sql(db, column) == "15|YES" and preserved() == before
+    assert sql(db, "SELECT * FROM dreamspace_schema_history WHERE version<=57 ORDER BY version") == history
+    assert sql(db, "SELECT filename,sha256 FROM dreamspace_schema_history WHERE version=58") == (
+        v58.name + "|" + hashlib.sha256(v58.read_bytes()).hexdigest())
+    assert sql(db, "SELECT count(*) FROM generation_tag_analyses WHERE title IS NOT NULL") == "0"
+    upgraded = sql(db, ledger)
+    sql(db, f"""UPDATE generation_tag_analyses SET title=repeat('湖',15) WHERE task_id='{task}';
+        DO $$ BEGIN
+          BEGIN
+            UPDATE generation_tag_analyses SET title=repeat('湖',16);
+            RAISE EXCEPTION 'overlong title accepted';
+          EXCEPTION WHEN string_data_right_truncation THEN NULL; END;
+          BEGIN
+            UPDATE generation_tag_analyses SET status='failed',tags='{{}}';
+            RAISE EXCEPTION 'failed analysis retained a title';
+          EXCEPTION WHEN check_violation THEN NULL; END;
+        END $$""")
+    check("upgrade", target)
+    assert sql(db, "SELECT title FROM generation_tag_analyses") == "湖"*15
+    assert sql(db, ledger) == upgraded and preserved() == before
+    sql(db, "ALTER TABLE generation_tag_analyses ALTER COLUMN title TYPE varchar(16)")
+    assert "V58" in check("verify", target, fail=True)
+    sql(db, "ALTER TABLE generation_tag_analyses ALTER COLUMN title TYPE varchar(15)")
+    sql(db, "ALTER TABLE generation_tag_analyses RENAME CONSTRAINT generation_tag_analyses_title_check TO saved_title")
+    assert "V58" in check("verify", target, fail=True)
+    sql(db, """ALTER TABLE generation_tag_analyses ADD CONSTRAINT generation_tag_analyses_title_check
+          CHECK (title IS NULL OR btrim(title) <> '')""")
+    assert "V58" in check("verify", target, fail=True)
+    sql(db, "ALTER TABLE generation_tag_analyses DROP CONSTRAINT generation_tag_analyses_title_check")
+    sql(db, "ALTER TABLE generation_tag_analyses RENAME CONSTRAINT saved_title TO generation_tag_analyses_title_check")
+    check("verify", target)
+    v58.rename(work / v58.name)
+    inventory()
+    check("verify", target, fail=True)
+    (work / v58.name).rename(v58)
+    inventory()
+    assert sql(db, ledger) == upgraded and preserved() == before
+    print("PASS V57 to V58: preserved analyses, title bounds, rollback, retry, drift and downgrade refusal")
+
+
 def test(release, helper):
     assert os.environ.get("PGHOST") == "127.0.0.1" and os.environ.get("PGPORT") == "55493"
     assert os.environ.get("PGDATABASE") in ("dshost", "dsverify")
@@ -538,6 +608,7 @@ def test(release, helper):
         check_v55_upgrade(work, sql, inventory, check, v52_db)
         check_v56_upgrade(work, sql, inventory, check, v52_db)
         check_v57_upgrade(work, sql, inventory, check, v52_db)
+        check_v58_upgrade(work, sql, inventory, check, v52_db)
 
 
 if __name__ == "__main__":

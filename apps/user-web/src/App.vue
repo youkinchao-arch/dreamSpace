@@ -126,7 +126,7 @@ onUnmounted(() => { dispose?.(); });
     </main>
 
     <AccountCenter><RewardActions ref="rewards" /></AccountCenter>
-    <div class="legal-backdrop hidden" id="creationDetailBackdrop" role="dialog" aria-modal="true" aria-labelledby="creationDetailTitle"><section class="legal-dialog creation-detail-dialog"><header class="legal-header"><h2 id="creationDetailTitle">{{ t('profile.workDetails') }}</h2><button class="icon-btn" id="creationDetailClose" type="button" :aria-label="t('profile.closeWork')"><i data-lucide="x" aria-hidden="true"></i></button></header><div class="creation-detail-layout"><div class="creation-detail-stage"><img id="creationDetailImage" :alt="t('profile.workPreview')"></div><section class="creation-detail-info"><div class="home-work-status" id="creationDetailStatus"></div><h3>{{ t('generation.imagePrompt') }}</h3><p class="creation-detail-prompt" id="creationDetailPrompt" v-once></p>
+    <div class="legal-backdrop hidden" id="creationDetailBackdrop" role="dialog" aria-modal="true" aria-labelledby="creationDetailTitle"><section class="legal-dialog creation-detail-dialog"><header class="legal-header"><h2 id="creationDetailTitle">{{ t('profile.workDetails') }}</h2><button class="icon-btn" id="creationDetailClose" type="button" :aria-label="t('profile.closeWork')"><i data-lucide="x" aria-hidden="true"></i></button></header><div class="creation-detail-layout"><div class="creation-detail-stage"><img id="creationDetailImage" :alt="t('profile.workPreview')"></div><section class="creation-detail-info"><div class="home-work-status" id="creationDetailStatus"></div><h3 class="creation-artwork-title" id="creationArtworkTitle" v-once></h3><h3>{{ t('generation.imagePrompt') }}</h3><p class="creation-detail-prompt" id="creationDetailPrompt" v-once></p>
         <section class="detail-tags hidden" id="creationDetailTags" :aria-label="t('explore.tags')">
           <h3>{{ t('explore.tags') }}</h3>
           <div class="detail-tags-list" v-once></div>
@@ -188,7 +188,7 @@ onUnmounted(() => { dispose?.(); });
               <button class="icon-btn" id="likeButton" type="button" :aria-label="t('social.like')"><i data-lucide="heart" aria-hidden="true"></i></button><span id="likeCount" v-once>0</span>
               <button class="icon-btn" id="favoriteButton" type="button" :aria-label="t('social.favorite')"><i data-lucide="bookmark" aria-hidden="true"></i></button><span id="favoriteCount" v-once>0</span>
             </div>
-            <p class="detail-copy" id="detailTitle">{{ t('explore.initialWorkTitle') }}</p>
+            <h2 class="detail-copy" id="detailTitle" v-once></h2>
             <p class="detail-date" id="detailDate" v-once><span data-message="explore.initialPublished">{{ t('explore.initialPublished') }}</span></p>
             <button type="button" id="shareArtwork" class="share-artwork"><i data-lucide="share-2" aria-hidden="true"></i>{{ t('share.open') }}</button>
           </header>

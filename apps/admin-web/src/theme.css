@@ -403,8 +403,9 @@
 #app .app-shell .inspiration-panel :is(th,td):last-child { width: 144px; }
 #app .app-shell .inspiration-specs { display: grid; gap: 3px; }
 #app .app-shell .inspiration-copy { min-width: 0; flex: 1; }
-#app .app-shell .inspiration-copy strong { display: block; white-space: nowrap; }
-#app .app-shell .inspiration-prompt { margin-top: 6px; font-size: 12px; }
+#app .app-shell .inspiration-copy strong { display: block; white-space: normal; overflow-wrap: anywhere; text-wrap: balance; line-height: 1.5; }
+#app .app-shell .inspiration-prompt { font-size: 12px; }
+#app .app-shell .inspiration-copy strong + .inspiration-prompt { margin-top: 6px; }
 #app .app-shell .inspiration-prompt summary { cursor: pointer; color: var(--primary, #00866b); }
 #app .app-shell .inspiration-prompt summary:focus-visible { outline: 2px solid var(--primary, #00866b); outline-offset: 3px; }
 #app .app-shell .inspiration-prompt p { margin: 8px 0 0; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow-y: auto; }

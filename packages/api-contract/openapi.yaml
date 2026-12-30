@@ -1769,9 +1769,13 @@ components:
       maxItems: 5
       anyOf: [{ maxItems: 0 }, { minItems: 3 }]
       items: { type: string, minLength: 1, maxLength: 24 }
+    PublicArtworkTitle:
+      type: string
+      maxLength: 200
+      description: Existing nonblank title first, otherwise a successful AI title of up to 15 characters only for nonprivate works with the unchanged public prompt. Empty string when unavailable.
     OwnCreation:
       type: object
-      required: [assetId, taskId, assetIndex, prompt, aspectRatio, resolution, imageCount, createdAt, privateContent, published, imageUrl, tags, aiTags]
+      required: [assetId, taskId, assetIndex, title, prompt, aspectRatio, resolution, imageCount, createdAt, privateContent, published, imageUrl, tags, aiTags]
       properties:
         tags: { type: array, maxItems: 5, items: { $ref: '#/components/schemas/PublicInspirationTag' } }
         aiTags: { $ref: '#/components/schemas/AnalyzedTags' }
@@ -1784,6 +1788,7 @@ components:
         taskId: { type: string, format: uuid }
         sessionId: { type: [string, 'null'], format: uuid }
         assetIndex: { type: integer }
+        title: { type: string, maxLength: 200, description: Existing title or successful AI title of up to 15 characters. Empty string when unavailable. }
         prompt: { type: string, description: Original prompt; owner-only }
         aspectRatio: { type: string }
         resolution: { type: string, description: Requested generation specification, not inferred pixel dimensions }
@@ -2122,7 +2127,7 @@ components:
         byte_size: { type: [integer, 'null'], minimum: 1, format: int64 }
         id: { type: string, format: uuid }
         asset_id: { type: string, format: uuid }
-        title: { type: string }
+        title: { $ref: '#/components/schemas/PublicArtworkTitle' }
         public_prompt: { type: string }
         aspect_ratio: { type: [string, 'null'] }
         resolution: { type: [string, 'null'] }
@@ -2142,7 +2147,7 @@ components:
         pixel_height: { type: [integer, 'null'], minimum: 1 }
         content_type: { type: [string, 'null'], enum: [image/jpeg, image/png, image/webp, null] }
         id: { type: string, format: uuid }
-        title: { type: string }
+        title: { $ref: '#/components/schemas/PublicArtworkTitle' }
         public_prompt: { type: string }
         aspect_ratio: { type: [string, 'null'] }
         resolution: { type: [string, 'null'] }
@@ -2220,7 +2225,7 @@ components:
         pixelHeight: { type: [integer, 'null'], minimum: 1 }
         contentType: { type: [string, 'null'], enum: [image/jpeg, image/png, image/webp, null] }
         id: { type: string, format: uuid }
-        title: { type: string }
+        title: { $ref: '#/components/schemas/PublicArtworkTitle' }
         publicPrompt: { type: string, description: Publication snapshot only }
         aspectRatio: { type: [string, 'null'] }
         resolution: { type: [string, 'null'] }

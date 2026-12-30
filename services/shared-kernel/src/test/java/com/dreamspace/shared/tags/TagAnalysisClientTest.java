@@ -40,8 +40,35 @@ class TagAnalysisClientTest {
           "海边日落", "暖色调", "浮世绘", "第六个"]}
         ```
         """));
-    assertEquals(List.of("猫咪","Film","海边日落","暖色调","浮世绘"), tags);
-    assertEquals(List.of("一","二","三"), TagAnalysisClient.parse(CHAT, reply("[\"一\",\"二\",\"三\"]")));
+    assertEquals(List.of("猫咪","Film","海边日落","暖色调","浮世绘"), tags.tags());
+    assertNull(tags.title());
+    assertEquals(List.of("一","二","三"), TagAnalysisClient.parse(CHAT, reply("[\"一\",\"二\",\"三\"]")).tags());
+  }
+
+  @Test void acceptsOneTrimmedChineseTitleOfAtMostFifteenCodePointsOnBothProtocols() throws Exception {
+    var mapper = new ObjectMapper();
+    var labels = List.of("雪峰","日落","侧光");
+    for (String title : List.of("日照金山","山中的第一缕光","冬季 · 绝美雪峰","山".repeat(14)+"𠮷")) {
+      String content = mapper.writeValueAsString(Map.of("title","  "+title+"  ","tags",labels));
+      var chat = TagAnalysisClient.parse(CHAT,reply(content));
+      assertEquals(title,chat.title());
+      assertEquals(labels,chat.tags());
+      assertEquals(chat,TagAnalysisClient.parse(RESPONSES,mapper.writeValueAsBytes(Map.of("output_text",content))));
+    }
+  }
+
+  @Test void absentUnsafeOrOverlongTitlesNeverDiscardGoodTagsButBadTagsStillFail() throws Exception {
+    var mapper = new ObjectMapper();
+    var labels = List.of("溪水","初春","水彩");
+    for (Object title : List.of("", "　", "abc", "标题\n换行", "#山谷", "山".repeat(16), "联系12345678901",
+        "山<script>", "小溪\u0000", "网址https://a.cn", "湖\u202e畔", 123, List.of("山川"))) {
+      String content = mapper.writeValueAsString(Map.of("title",title,"tags",labels));
+      var result = TagAnalysisClient.parse(CHAT,reply(content));
+      assertNull(result.title(),title.toString());
+      assertEquals(labels,result.tags());
+    }
+    assertNull(TagAnalysisClient.parse(CHAT,reply("{\"title\":null,\"tags\":[\"a\",\"b\",\"c\"]}")).title());
+    assertThrows(TagAnalysisClient.Failure.class, () -> TagAnalysisClient.parse(CHAT,reply("{\"title\":\"山海\",\"tags\":[]}")));
   }
 
   @Test void invalidOrShortResultsDoNotFabricateTagsOrLeakText() {
@@ -76,9 +103,9 @@ class TagAnalysisClientTest {
             Map.of("type", "output_text", "text", "{\"tags\":[\"#花园\",\"Art\",\"art\","),
             Map.of("type", "output_text", "text", "\"日出\",\"清新\",\"写实\",\"第六个\"]}")))));
     var bytes = mapper.writeValueAsBytes(response);
-    assertEquals(List.of("花园", "Art", "日出", "清新", "写实"), TagAnalysisClient.parse(RESPONSES, bytes));
+    assertEquals(List.of("花园", "Art", "日出", "清新", "写实"), TagAnalysisClient.parse(RESPONSES, bytes).tags());
     assertEquals(List.of("春","夏","秋"), TagAnalysisClient.parse(RESPONSES,
-        mapper.writeValueAsBytes(Map.of("output_text","[\"春\",\"夏\",\"秋\"]"))));
+        mapper.writeValueAsBytes(Map.of("output_text","[\"春\",\"夏\",\"秋\"]"))).tags());
     assertThrows(TagAnalysisClient.Failure.class, () -> TagAnalysisClient.parse(CHAT, bytes));
     assertThrows(TagAnalysisClient.Failure.class, () -> TagAnalysisClient.parse(RESPONSES, reply("[\"a\",\"b\",\"c\"]")));
   }
@@ -129,7 +156,7 @@ class TagAnalysisClientTest {
       var message = Map.of("content","[\"a\",\"b\",\"c\"]","refusal",refusal);
       var bytes = mapper.writeValueAsBytes(Map.of("choices",List.of(Map.of("message",message))));
       if (refusal.isEmpty()) {
-        assertEquals(List.of("a","b","c"),TagAnalysisClient.parse(CHAT,bytes));
+        assertEquals(List.of("a","b","c"),TagAnalysisClient.parse(CHAT,bytes).tags());
       } else {
         var failure = assertThrows(TagAnalysisClient.Failure.class, () -> TagAnalysisClient.parse(CHAT,bytes));
         assertEquals(TagAnalysisClient.Error.REFUSAL,failure.error);

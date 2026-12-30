@@ -31,6 +31,8 @@ class TagAnalysisJobPostgresTest {
   private final ObjectMapper json = new ObjectMapper();
   private final AtomicInteger calls = new AtomicInteger();
   private final AtomicReference<String> body = new AtomicReference<>();
+  private final AtomicReference<String> chatResult = new AtomicReference<>(
+      "{\"title\":\"海上的第一缕晨光\",\"tags\":[\"日出\",\"海边\",\"油画\"]}");
   private final AtomicInteger code = new AtomicInteger(200);
   private JdbcTemplate root, jdbc;
   private HttpServer server;
@@ -53,7 +55,8 @@ class TagAnalysisJobPostgresTest {
     Path base = Path.of("").toAbsolutePath();
     while (!Files.isDirectory(base.resolve("database/migrations"))) base = base.getParent();
     for (String migration : List.of("V34__generation_task_lifecycle_events.sql","V51__ai_tag_model_and_generation_tags.sql",
-        "V52__multi_ai_tag_models.sql","V56__generation_tag_analysis.sql","V57__tag_analysis_responses_protocol.sql"))
+        "V52__multi_ai_tag_models.sql","V56__generation_tag_analysis.sql","V57__tag_analysis_responses_protocol.sql",
+        "V58__artwork_analysis_title.sql"))
       jdbc.execute(Files.readString(base.resolve("database/migrations").resolve(migration)));
     server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
     server.createContext("/v1/responses", exchange -> {
@@ -65,7 +68,7 @@ class TagAnalysisJobPostgresTest {
         int status = "Bearer local-test".equals(exchange.getRequestHeaders().getFirst("Authorization")) ? code.get() : 401;
         byte[] reply = json.writeValueAsBytes(status == 200
             ? Map.of("status","completed","output",List.of(Map.of("type","message","role","assistant","content",
-                List.of(Map.of("type","output_text","text","[\"湖畔\",\"月色\",\"水墨\"]")))))
+                List.of(Map.of("type","output_text","text","{\"title\":\"月色入湖\",\"tags\":[\"湖畔\",\"月色\",\"水墨\"]}")))))
             : Map.of("error",Map.of("code","client_not_allowed","message","private text")));
         exchange.sendResponseHeaders(status,reply.length);
         exchange.getResponseBody().write(reply);
@@ -78,7 +81,7 @@ class TagAnalysisJobPostgresTest {
         entered.countDown();
         try { paused.await(8,TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
         var reply = json.writeValueAsBytes(Map.of("choices",List.of(Map.of("message",
-            Map.of("content","{\"tags\":[\"日出\",\"海边\",\"油画\"]}")))));
+            Map.of("content",chatResult.get())))));
         int status = "Bearer local-test".equals(exchange.getRequestHeaders().getFirst("Authorization")) ? code.get() : 403;
         exchange.sendResponseHeaders(status,reply.length);
         exchange.getResponseBody().write(reply);
@@ -132,9 +135,12 @@ class TagAnalysisJobPostgresTest {
     assertEquals(1,calls.get());
     assertEquals("succeeded",state(ok));
     assertEquals(1,jdbc.queryForObject("select count(*) from generation_tag_analyses",Integer.class));
+    assertEquals("海上的第一缕晨光",jdbc.queryForObject("select title from generation_tag_analyses",String.class));
     assertEquals("{日出,海边,油画}",jdbc.queryForObject("select tags::text from generation_tag_analyses",String.class));
     var sent = json.readTree(body.get());
     assertEquals("tag-test",sent.path("model").asText());
+    assertTrue(sent.at("/messages/0/content").asText().contains("标题"));
+    assertTrue(sent.at("/messages/0/content").asText().contains("15"));
     assertEquals("original  #海边",sent.at("/messages/1/content").asText());
     assertFalse(body.get().contains(ok.toString()));
     assertEquals(12,jdbc.queryForObject("select charged_points from generation_tasks where id=?",Integer.class,ok));
@@ -151,10 +157,12 @@ class TagAnalysisJobPostgresTest {
     worker.process();
     assertEquals(1,calls.get());
     assertEquals("succeeded",state(ok));
+    assertEquals("月色入湖",jdbc.queryForObject("select title from generation_tag_analyses",String.class));
     assertEquals("{湖畔,月色,水墨}",jdbc.queryForObject("select tags::text from generation_tag_analyses",String.class));
     var sent = json.readTree(body.get());
     assertEquals("tag-test",sent.path("model").asText());
     assertTrue(sent.path("instructions").asText().contains("标签"));
+    assertTrue(sent.path("instructions").asText().contains("标题"));
     assertEquals("user",sent.at("/input/0/role").asText());
     assertEquals("input_text",sent.at("/input/0/content/0/type").asText());
     assertEquals("original  #海边",sent.at("/input/0/content/0/text").asText());
@@ -164,6 +172,23 @@ class TagAnalysisJobPostgresTest {
     assertFalse(body.get().contains(ok.toString()));
     assertEquals(12,jdbc.queryForObject("select charged_points from generation_tasks where id=?",Integer.class,ok));
     assertEquals(5,jdbc.queryForObject("select count(*) from inspiration_tags",Integer.class));
+  }
+
+  @Test void noExtraCallsForMissingOrInvalidTitlesAndNoBackfillOfCompletedAnalyses() throws Exception {
+    enable();
+    for (String result : List.of("[\"雪景\",\"风光\",\"日出\"]",
+        json.writeValueAsString(Map.of("title","长".repeat(16),"tags",List.of("雪景","风光","日出"))))) {
+      chatResult.set(result);
+      var id = task("succeeded",false,"approved","approved");
+      worker.process();
+      assertEquals("succeeded",state(id));
+      assertNull(jdbc.queryForObject("select title from generation_tag_analyses where task_id=?",String.class,id));
+      assertEquals(3,jdbc.queryForObject("select cardinality(tags) from generation_tag_analyses where task_id=?",Integer.class,id));
+    }
+    var restarted = new TagAnalysisJob(jdbc,secret,"");
+    try { restarted.process(); } finally { restarted.close(); }
+    assertEquals(2,calls.get());
+    assertEquals(2,jdbc.queryForObject("select count(*) from generation_tag_analyses where attempts=1",Integer.class));
   }
 
   @Test void restrictedClientDoesNotRetryOrFallBackToChat() {
@@ -235,6 +260,7 @@ class TagAnalysisJobPostgresTest {
       } finally { paused.countDown(); }
       first.get();
       assertEquals("skipped",state(id));
+      assertNull(jdbc.queryForObject("select title from generation_tag_analyses where task_id=?",String.class,id));
       assertEquals(0,jdbc.queryForObject("select cardinality(tags) from generation_tag_analyses",Integer.class));
     } finally { other.close(); }
   }
@@ -260,6 +286,7 @@ class TagAnalysisJobPostgresTest {
       } finally { paused.countDown(); }
       first.get();
       assertEquals("skipped",state(id));
+      assertNull(jdbc.queryForObject("select title from generation_tag_analyses where task_id=?",String.class,id));
       assertEquals(1,calls.get());
     }
   }

@@ -198,6 +198,18 @@ final class Database {
                     = 'protocol = ANY ARRAY[''openai_chat'', ''openai_responses'', ''custom'']'
               """), "V57 标签模型列表或兼容表的协议约束不完整，请核对恢复副本和迁移账本");
         }
+        if (inventory.stream().anyMatch(entry -> entry.file.equals("V58__artwork_analysis_title.sql"))) {
+          stage = "V58 作品标题核验";
+          require(query(db, """
+              SELECT EXISTS (SELECT 1 FROM pg_attribute a JOIN pg_constraint c ON c.conrelid=a.attrelid
+                WHERE a.attrelid='public.generation_tag_analyses'::regclass AND a.attname='title'
+                  AND NOT a.attisdropped AND NOT a.attnotnull AND NOT a.atthasdef
+                  AND format_type(a.atttypid,a.atttypmod)='character varying(15)'
+                  AND c.conname='generation_tag_analyses_title_check' AND c.contype='c' AND c.convalidated
+                  AND regexp_replace(pg_get_expr(c.conbin,c.conrelid,true),'::character varying|::text','','g')
+                    = $expected$title IS NULL OR status = 'succeeded' AND btrim(title) <> ''$expected$)
+              """), "V58 作品标题列或约束不完整，请核对恢复副本和迁移账本");
+        }
         // "bootstrap" is a management upgrade with an unchanged SQL inventory.
         // Unlike "upgrade", it cannot apply a migration missing from the ledger.
         stage = "管理账号与权限";
