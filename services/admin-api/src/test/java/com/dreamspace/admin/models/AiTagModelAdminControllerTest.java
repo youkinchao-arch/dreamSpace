@@ -92,7 +92,20 @@ class AiTagModelAdminControllerTest {
     AiTagModelAdminController controller = new AiTagModelAdminController(jdbc, key(), "");
     assertThrows(org.springframework.web.server.ResponseStatusException.class,
         () -> controller.deleteConfig(id, "admin-1"));
-    verify(jdbc, never()).update(startsWith("delete from ai_tag_model_configs"), any(Object[].class));
+    verify(jdbc, never()).update(anyString(), any(Object[].class));
+  }
+
+  @Test void recordsDeletionWhileTheAuditForeignKeyStillResolves() {
+    JdbcTemplate jdbc = mock(JdbcTemplate.class);
+    UUID id = UUID.randomUUID();
+    when(jdbc.queryForMap(anyString(),eq(id))).thenReturn(Map.of(
+        "status","disabled","model_code","tag-old","protocol","openai_responses","encrypted_api_key","hidden"));
+    when(jdbc.update(startsWith("delete from ai_tag_model_configs"),eq(id))).thenReturn(1);
+    new AiTagModelAdminController(jdbc,key(),"").deleteConfig(id,"admin-1");
+    var order = inOrder(jdbc);
+    order.verify(jdbc).update(contains("insert into ai_tag_model_configs_audits"),any(UUID.class),eq(id),
+        eq("tag-old"),eq("admin-1"),argThat((String before) -> !before.contains("hidden")),contains("\"deleted\":true"));
+    order.verify(jdbc).update(startsWith("delete from ai_tag_model_configs"),eq(id));
   }
 
   @Test void rejectsStaleTagModelVersionBeforeChangingConfiguration() {

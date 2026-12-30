@@ -231,8 +231,9 @@ public class AiTagModelAdminController {
     if ("active".equals(current.get("status"))) throw bad("启用中的模型不能删除，请先停用");
     String modelCode = String.valueOf(current.get("model_code"));
     String before = snapshot(current);
-    if (jdbc.update("delete from ai_tag_model_configs where id=?", id) != 1) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "模型不存在");
+    // The audit FK must resolve on insert. ON DELETE SET NULL preserves the history and model code.
     audit(id, modelCode, actor, before, "{\"deleted\":true,\"modelCode\":\"" + safeJson(modelCode) + "\"}");
+    if (jdbc.update("delete from ai_tag_model_configs where id=?", id) != 1) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "模型不存在");
     syncLegacySingleton();
   }
 

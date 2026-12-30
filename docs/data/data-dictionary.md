@@ -26,6 +26,7 @@
 ## 作品标签
 
 - V57 起，`ai_tag_model_configs.protocol` 和兼容表 `ai_tag_model_config.protocol` 允许 `openai_chat`、`openai_responses`、`custom`。前两种可执行分析，最后一种只保存配置。默认仍为 `openai_chat`。模型列表中的启用项决定自动分析协议。
+- 删除停用模型时，在同一事务内先写 `ai_tag_model_configs_audits`，再删除配置。外键会将关联审计的 `model_id` 置空，保留 `model_code`、操作人和非敏感快照。历史作品的分析结果不受影响。
 - `generation_task_tags` 仅记录用户手选的系统标签及顺序。自动分析既不写入这张表，也不改动系统标签、别名或生图提示词。
 - `generation_tag_analyses.task_id` 是主键。每个任务的所有图片共用一行。状态由 `pending` 转为 `running`，成功后为 `succeeded`，仅此状态可保存 3～5 个有序标签。可重试错误按模型配置退避，最终失败为 `failed`。关停或任务失去分析资格时为 `skipped`。表中不复制原提示词、密钥或服务商响应。
 - `settings_version` 区分开关版本，`claim_token` 标记当前执行权，`due_at` 记录下次可领取时间或租约截止时间。关闭不删除成功结果。公开快照与原始提示词不一致时，公开接口不返回原文推导出的标签。

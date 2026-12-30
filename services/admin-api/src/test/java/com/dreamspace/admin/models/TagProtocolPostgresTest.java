@@ -21,6 +21,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
@@ -109,6 +112,49 @@ class TagProtocolPostgresTest {
     assertEquals(live.id(),jdbc.queryForObject("select id from ai_tag_model_configs where status='active'",UUID.class));
     assertTrue(settings.get().enabled() && settings.get().available());
     assertEquals("openai_responses",models.get().protocol());
+  }
+
+  @ParameterizedTest @ValueSource(strings = {"openai_chat","openai_responses"})
+  void deletingADisabledModelPreservesHistoryAndTheActiveModel(String protocol) {
+    String base = "https://example.invalid/v1";
+    var active = tx.execute(s -> models.createConfig(config("live","openai_responses",base,"live-key",true,null),"admin"));
+    tx.execute(s -> settings.save(new TagAnalysisSettingsRequest(true,1L),"admin"));
+    var old = tx.execute(s -> models.createConfig(config("old",protocol,base,"old-key",false,null),"admin"));
+    tx.executeWithoutResult(s -> models.deleteConfig(old.id(),"editor"));
+    assertFalse(models.listConfigs().stream().anyMatch(m -> m.id().equals(old.id())));
+    assertTrue(models.listConfigs().contains(active));
+    assertEquals("openai_responses",models.get().protocol());
+    assertTrue(settings.get().enabled() && settings.get().available());
+    var duplicate = assertThrows(ResponseStatusException.class, () ->
+        tx.executeWithoutResult(s -> models.deleteConfig(old.id(),"editor")));
+    assertEquals(404,duplicate.getStatusCode().value());
+    assertTrue(jdbc.queryForObject("""
+        select count(*)=2 and bool_and(model_id is null)
+          and count(*) filter(where after_state->>'deleted'='true' and changed_by='editor'
+            and after_state->>'modelCode'='old' and before_state->>'protocol'=?)=1
+          and bool_and(concat(before_state,after_state) !~ 'old-key|encrypted_api_key')
+        from ai_tag_model_configs_audits where model_code='old'
+        """,Boolean.class,protocol));
+  }
+
+  @Test void auditFailureAndDeleteFailureBothRollBack() {
+    var old = tx.execute(s -> models.createConfig(
+        config("old","openai_chat","https://example.invalid/v1","sample-key",false,null),"admin"));
+    var mirror = models.get();
+    Runnable verifyRollback = () -> {
+      assertThrows(DataIntegrityViolationException.class, () ->
+          tx.executeWithoutResult(s -> models.deleteConfig(old.id(),"admin")));
+      assertTrue(models.listConfigs().contains(old));
+      assertEquals(mirror,models.get());
+      assertEquals(1,jdbc.queryForObject("select count(*) from ai_tag_model_configs_audits where model_id=?",Integer.class,old.id()));
+      assertEquals(1,jdbc.queryForObject("select count(*) from ai_tag_model_configs_audits",Integer.class));
+    };
+    jdbc.execute("alter table ai_tag_model_configs_audits add constraint deny_delete_audit check (not jsonb_exists(after_state,'deleted'))");
+    verifyRollback.run();
+    jdbc.execute("alter table ai_tag_model_configs_audits drop constraint deny_delete_audit");
+    jdbc.execute("create table deletion_guard (model_id uuid references ai_tag_model_configs(id))");
+    jdbc.update("insert into deletion_guard values(?)",old.id());
+    verifyRollback.run();
   }
 
   @Test void probeUsesOnlyTheSavedProtocolAndSampleEvenWhenDisabled() throws Exception {
