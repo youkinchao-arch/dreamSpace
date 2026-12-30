@@ -1,12 +1,12 @@
-import type { WechatLoginSettings, WechatLoginInput, RewardSettings, RewardSettingsInput, AdminInspirationRow, AdminModelRow, ModelConfigurationRequest, ModelSavedResponse, AdminGenerationTaskRow, AdminGenerationAttemptRow, AdminGenerationAssetRow, AdminReviewAssetResponse, AdminModelConfigurationAuditRow } from '../../../packages/api-contract/src/index';
+import type { AiTagProtocol, WechatLoginSettings, WechatLoginInput, RewardSettings, RewardSettingsInput, AdminInspirationRow, AdminModelRow, ModelConfigurationRequest, ModelSavedResponse, AdminGenerationTaskRow, AdminGenerationAttemptRow, AdminGenerationAssetRow, AdminReviewAssetResponse, AdminModelConfigurationAuditRow } from '../../../packages/api-contract/src/index';
 
 export type { WechatLoginSettings, WechatLoginInput, RewardSettings, RewardSettingsInput } from '../../../packages/api-contract/src/index';
 export interface MailSettings { host:string; port:number; username:string; passwordConfigured:boolean; fromEmail:string; fromName:string; tlsMode:'none'|'starttls'|'ssl'; updatedAt:string }
 export interface MailSettingsInput { host:string; port:number; username:string; password:string; fromEmail:string; fromName:string; tlsMode:'none'|'starttls'|'ssl' }
 export interface MailTemplateInput { subject:string; htmlBody:string }
 export interface MailTemplate extends MailTemplateInput { event:'verification_code'; language:'zh-CN'|'en'; updatedBy:string; updatedAt:string }
-export interface AiTagModelSettings { id:string;displayName:string;modelCode:string;providerCode:string;providerName:string;providerModelId:string;protocol:'openai_chat'|'custom';baseUrl:string;keyConfigured:boolean;configured:boolean;timeoutMs:number;maxRetries:number;status:'active'|'disabled';version:number;updatedBy:string;updatedAt:string }
-export interface AiTagModelSettingsInput { displayName:string;modelCode:string;providerCode:string;providerName:string;providerModelId:string;protocol:'openai_chat'|'custom';baseUrl:string;apiKey:string;timeoutMs:number;maxRetries:number;enabled:boolean;expectedVersion?:number }
+export interface AiTagModelSettings { id:string;displayName:string;modelCode:string;providerCode:string;providerName:string;providerModelId:string;protocol:AiTagProtocol;baseUrl:string;keyConfigured:boolean;configured:boolean;timeoutMs:number;maxRetries:number;status:'active'|'disabled';version:number;updatedBy:string;updatedAt:string }
+export interface AiTagModelSettingsInput { displayName:string;modelCode:string;providerCode:string;providerName:string;providerModelId:string;protocol:AiTagProtocol;baseUrl:string;apiKey:string;timeoutMs:number;maxRetries:number;enabled:boolean;expectedVersion?:number }
 export interface TagAnalysisSettings { enabled:boolean;available:boolean;modelConfigured:boolean;reason:string;version:number;updatedBy:string;updatedAt:string }
 export interface TagAnalysisProbe { sample:string; tags:string[]; durationMs:number }
 export interface MailTestResult { success:boolean; message:string }

@@ -78,6 +78,71 @@ async function withEditor(overrides, run) {
   } finally { app.unmount(); }
 }
 
+async function selectProtocol(dialog, value) {
+  const select = nodes(dialog(), n => n.tag === 'select')[0];
+  assert.deepEqual(select.options.map(o => o.value), ['openai_chat', 'openai_responses', 'custom']);
+  for (const option of select.options) option.selected = option.value === value;
+  select.dispatchEvent(new Event('change'));
+  await flush();
+}
+
+async function typeInto(field, value) {
+  field.value = value;
+  field.dispatchEvent(new Event('input'));
+  await flush();
+}
+
+test('switching protocol previews the effective endpoint and requires a fresh key before saving', async () => {
+  const writes = [];
+  await withEditor({saveAiTagModelSettings: async (id, body) => writes.push(body)},
+    async ({dialog, submit, button}) => {
+      assert.match(content(dialog()), /\/v1\/chat\/completions/);
+      await selectProtocol(dialog, 'openai_responses');
+      assert.match(content(dialog()), /\/v1\/responses/);
+      assert.match(content(dialog()), /重新填写密钥/);
+      assert.equal(button('保存配置').props.disabled, true);
+      await submit();
+      assert.equal(writes.length, 0);
+      const key = nodes(dialog(), n => n.props.type === 'password')[0];
+      await typeInto(key, 'synthetic-only');
+      assert.equal(button('保存配置').props.disabled, false);
+      await submit(); await flush();
+      assert.equal(writes.length, 1);
+      assert.equal(writes[0].protocol, 'openai_responses');
+      assert.equal(writes[0].baseUrl, model.baseUrl);
+      assert.equal(writes[0].apiKey, 'synthetic-only');
+      assert.equal(Boolean(dialog()), false);
+    });
+});
+
+test('rejects mismatched or unsafe URLs, preserves proxy prefixes, and never appends a path twice', async () => {
+  await withEditor({saveAiTagModelSettings: assert.fail}, async ({dialog, submit, button}) => {
+    const url = nodes(dialog(), n => n.props.type === 'url')[0];
+    const key = nodes(dialog(), n => n.props.type === 'password')[0];
+    const preview = () => content(nodes(dialog(), n => n.props.id === 'tag-endpoint')[0]);
+    await typeInto(key, 'local-only');
+    for (const bad of ['https://demo.test/v1/responses','https://user@demo.test','https://demo.test/?k=secret',
+      'https://demo.test:99999','https://demo.test/#secret']) {
+      await typeInto(url,bad);
+      assert.equal(button('保存配置').props.disabled,true);
+      assert.equal(url.props['aria-invalid'],true);
+      assert.doesNotMatch(preview(), /secret/);
+      await submit();
+    }
+    await selectProtocol(dialog,'openai_responses');
+    for (const [base,path] of [['https://demo.test/','/v1/responses'],
+      ['https://demo.test/edge/v1/','/edge/v1/responses'],['https://demo.test/edge/v1/responses/','/edge/v1/responses']]) {
+      await typeInto(url,base);
+      assert.equal(button('保存配置').props.disabled,false);
+      assert.equal(preview().trim().split(/\s+/).at(-1),path);
+    }
+    await selectProtocol(dialog,'openai_chat');
+    assert.match(preview(),/不匹配/);
+    await selectProtocol(dialog,'custom');
+    assert.match(preview(),/仅供保存/);
+  });
+});
+
 test('a single successful save closes the model editor and refreshes the list', async () => {
   let saved = false, calls = 0, finish;
   await withEditor({

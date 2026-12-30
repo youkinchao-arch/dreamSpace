@@ -305,6 +305,68 @@ def check_v56_upgrade(work, sql, inventory, check, db):
     print("PASS V55 to V56: preserved configuration and ledger, no backfill, rollback, retry, drift and downgrade refusal")
 
 
+def check_v57_upgrade(work, sql, inventory, check, db):
+    v57 = work / "database/migrations/V57__tag_analysis_responses_protocol.sql"
+    target = {"DATABASE_URL": "jdbc:postgresql://127.0.0.1:55493/" + db}
+    ledger = "SELECT * FROM dreamspace_schema_history ORDER BY version"
+    history = sql(db, ledger)
+    tables = ("ai_tag_model_configs", "ai_tag_model_config")
+    constraints = """SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint
+        WHERE conname IN ('ai_tag_model_config_protocol_check','ai_tag_model_configs_protocol_check')
+        ORDER BY conname"""
+
+    def preserved():
+        return [sql(db, "SELECT * FROM " + table + " ORDER BY 1") for table in tables + (
+            "system_tag_analysis_settings", "generation_tag_analyses", "generation_tasks",
+            "ai_tag_model_configs_audits", "credit_accounts", "credit_transactions")]
+
+    before = preserved()
+    old = sql(db, constraints)
+    assert "openai_responses" not in old
+    (work / v57.name).rename(v57)
+    failure = v57.parent / "V999__failure.sql"
+    failure.write_text("SELECT 1/0;")
+    inventory()
+    assert "V999" in check("upgrade", target, fail=True)
+    assert sql(db, ledger) == history and sql(db, constraints) == old and preserved() == before
+    failure.unlink()
+    inventory()
+    check("upgrade", target)
+    assert sql(db, "SELECT * FROM dreamspace_schema_history WHERE version<=56 ORDER BY version") == history
+    assert sql(db, "SELECT filename,sha256 FROM dreamspace_schema_history WHERE version=57") == (
+        v57.name + "|" + hashlib.sha256(v57.read_bytes()).hexdigest())
+    assert sql(db, constraints).count("openai_responses") == 2 and preserved() == before
+    upgraded = sql(db, ledger)
+    check("upgrade", target)
+    assert sql(db, ledger) == upgraded and preserved() == before
+    for table in tables:
+        sql(db, f"""BEGIN;
+            UPDATE {table} SET protocol='openai_responses';
+            UPDATE {table} SET protocol='openai_chat';
+            UPDATE {table} SET protocol='custom';
+            DO $$ BEGIN
+              UPDATE {table} SET protocol='unknown';
+              RAISE EXCEPTION 'unknown protocol was accepted';
+            EXCEPTION WHEN check_violation THEN NULL; END $$;
+            ROLLBACK;""")
+        name = table + "_protocol_check"
+        sql(db, f"ALTER TABLE {table} RENAME CONSTRAINT {name} TO saved_check")
+        for predicate in ("protocol IN ('openai_chat','custom')",
+                          "protocol IN ('openai_chat','openai_responses','custom') OR true"):
+            sql(db, f"ALTER TABLE {table} ADD CONSTRAINT {name} CHECK ({predicate})")
+            assert "V57" in check("verify", target, fail=True)
+            sql(db, f"ALTER TABLE {table} DROP CONSTRAINT {name}")
+        sql(db, f"ALTER TABLE {table} RENAME CONSTRAINT saved_check TO {name}")
+    check("verify", target)
+    v57.rename(work / v57.name)
+    inventory()
+    check("verify", target, fail=True)
+    (work / v57.name).rename(v57)
+    inventory()
+    assert sql(db, ledger) == upgraded and preserved() == before
+    print("PASS V56 to V57: protocol checks, rollback, retry, preservation, drift, idempotence and downgrade refusal")
+
+
 def test(release, helper):
     assert os.environ.get("PGHOST") == "127.0.0.1" and os.environ.get("PGPORT") == "55493"
     assert os.environ.get("PGDATABASE") in ("dshost", "dsverify")
@@ -475,6 +537,7 @@ def test(release, helper):
         check_v54_upgrade(work, sql, inventory, check, v52_db)
         check_v55_upgrade(work, sql, inventory, check, v52_db)
         check_v56_upgrade(work, sql, inventory, check, v52_db)
+        check_v57_upgrade(work, sql, inventory, check, v52_db)
 
 
 if __name__ == "__main__":

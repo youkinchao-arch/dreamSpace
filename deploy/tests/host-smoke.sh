@@ -62,6 +62,8 @@ check_host() {
   test "$(psql -XAtc 'select count(*) from generation_tasks')" = 0
   test "$(psql -XAtc 'select count(*) from credit_transactions')" = 0
   test "$(psql -XAtc 'select count(*) from generation_tag_analyses')" = 0
+  test "$(psql -XAtc "SELECT count(*) FROM pg_constraint WHERE conname IN ('ai_tag_model_config_protocol_check',
+    'ai_tag_model_configs_protocol_check') AND convalidated AND pg_get_constraintdef(oid) LIKE '%openai_responses%'")" = 2
   test "$(psql -XAtc 'select enabled from system_tag_analysis_settings where id=1')" = f
   for name in admin-api user-api generation-worker gateway; do
     sudo systemctl is-enabled "dreamspace-$name"

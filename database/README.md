@@ -1,6 +1,6 @@
 # PostgreSQL 数据库
 
-要求 PostgreSQL 15+、UTF-8 和 pgcrypto。仅 [migrations](migrations) 是执行目录。按整数版本号升序执行 53 个文件，最高 V56。保留版本间隔及 V20 和 V23 的幂等重复列语句。[历史目录](legacy-migrations/README.md) 中的 SQL 不参加迁移。V15 含显式事务边界。
+要求 PostgreSQL 15+、UTF-8 和 pgcrypto。仅 [migrations](migrations) 是执行目录。按整数版本号升序执行 54 个文件，最高 V57。保留版本间隔及 V20 和 V23 的幂等重复列语句。[历史目录](legacy-migrations/README.md) 中的 SQL 不参加迁移。V15 含显式事务边界。
 
 ## 主机安装
 
@@ -30,6 +30,8 @@ V52 新增多模型表 `ai_tag_model_configs` 和审计表 `ai_tag_model_configs
 提交 V55 后，最高只到 V54 的程序无法通过账本核验，也无法安全读取无邮箱账号。禁止删除表、修改历史 SQL、补假邮箱或回写账本来降级。参见[发布与回退](../docs/operations/runbook.md#发布与回退)。
 
 [V56](migrations/V56__generation_tag_analysis.sql) 新增 `generation_tag_analyses`、待处理索引和隐私记录任务索引。使用 V34 任务事件触发器及已有开关、模型配置。每个任务至多一条分析记录，成功后保留 3～5 个文本标签。升级不补算、不改变开关、不请求分析服务。提交后必须使用兼容 V56 账本的程序，详见[升级核验和回退](../docs/operations/deployment.md#v56-标签分析)。
+
+[V57](migrations/V57__tag_analysis_responses_protocol.sql) 同时更新 `ai_tag_model_configs` 和 `ai_tag_model_config` 的协议检查约束，允许 `openai_chat`、`openai_responses` 和 `custom`。原默认值、唯一启用索引、密钥、配置版本及历史任务不变。两张表需要短时排他锁。先停写并验证恢复，再由原管理机升级。安装器校验约束及账本，详见[部署和回退](../docs/operations/deployment.md#v57-标签模型协议)。
 
 ## 隔离测试库
 

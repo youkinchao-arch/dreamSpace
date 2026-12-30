@@ -5,7 +5,6 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
-import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -43,7 +42,11 @@ public final class TagAnalysisClient {
     CONFIG("模型配置或密钥不可用，请重新检查配置。", false),
     AUTH("模型鉴权失败，请检查 API Key 和访问权限。", false),
     ENDPOINT("模型或接口不存在，请检查 API 地址和厂商模型名称。", false),
-    PROTOCOL("服务商不支持当前请求格式，请核对模型是否支持 Chat Completions 和非流式输出。", false),
+    PROTOCOL("服务商不支持当前请求格式，请核对所选协议和非流式输出。", false),
+    CHAT_DISABLED("服务商已停用 Chat Completions，请确认是否支持 Responses API 后手动切换。", false),
+    RESPONSES_DISABLED("服务商已停用 Responses API，请确认是否支持 Chat Completions 后手动切换。", false),
+    CLIENT_NOT_ALLOWED("服务商限制了客户端类型，请向服务商确认是否允许服务端程序调用。", false),
+    REFUSAL("模型拒绝了本次标签分析请求。", false),
     BALANCE("服务商额度不足，请检查模型账户的余额或配额。", false),
     REDIRECT("服务商要求跳转，已停止请求。请填写最终的 API 地址。", false),
     REJECTED("服务商拒绝请求，请检查模型名称、协议和账户状态。", false),
@@ -66,26 +69,17 @@ public final class TagAnalysisClient {
     }
   }
 
-  public static URI endpoint(String baseUrl) {
-    try {
-      URI uri = URI.create(baseUrl.strip().replaceAll("/+$", ""));
-      if (uri.getHost() == null || uri.getUserInfo() != null || uri.getQuery() != null || uri.getFragment() != null
-          || !("https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme()))) {
-        throw new IllegalArgumentException();
-      }
-      if (uri.getPath().endsWith("/chat/completions")) return uri;
-      return URI.create(uri + (uri.getPath().isEmpty() ? "/v1" : "") + "/chat/completions");
-    } catch (RuntimeException invalid) {
-      throw new Failure(Error.CONFIG);
-    }
-  }
-
-  public List<String> analyze(String baseUrl, String model, String encryptedKey, int timeoutMs, String prompt) {
+  public List<String> analyze(TagAnalysisProtocol protocol, String baseUrl, String model, String encryptedKey,
+      int timeoutMs, String prompt) {
     HttpRequest request;
     try {
-      byte[] body = JSON.writeValueAsBytes(Map.of("model", model, "stream", false, "messages", List.of(
-          Map.of("role", "system", "content", INSTRUCTION), Map.of("role", "user", "content", prompt))));
-      request = HttpRequest.newBuilder(endpoint(baseUrl)).timeout(Duration.ofMillis(timeoutMs))
+      byte[] body = JSON.writeValueAsBytes(switch (protocol) {
+        case CHAT -> Map.of("model", model, "stream", false, "messages", List.of(
+            Map.of("role", "system", "content", INSTRUCTION), Map.of("role", "user", "content", prompt)));
+        case RESPONSES -> Map.of("model", model, "stream", false, "store", false, "instructions", INSTRUCTION,
+            "input", List.of(Map.of("role", "user", "content", List.of(Map.of("type", "input_text", "text", prompt)))));
+      });
+      request = HttpRequest.newBuilder(protocol.endpoint(baseUrl)).timeout(Duration.ofMillis(timeoutMs))
           .header("Content-Type", "application/json").header("Accept", "application/json")
           .header("Authorization", "Bearer " + cipher.decrypt(encryptedKey))
           .POST(HttpRequest.BodyPublishers.ofByteArray(body)).build();
@@ -108,19 +102,31 @@ public final class TagAnalysisClient {
     }
     int status = response.statusCode();
     if (status != 200) throw new Failure(classify(status,response.body()),status);
-    return parse(response.body());
+    return parse(protocol, response.body());
   }
 
   // Never include the upstream error body in an exception, response or log.
   static Error classify(int status, byte[] body) {
     if (status >= 300 && status < 400) return Error.REDIRECT;
+    if (status == 408 || status == 504) return Error.TIMEOUT;
+    JsonNode error = null;
+    try {
+      var envelope = JSON.readTree(body);
+      error = envelope.path("error").isObject() ? envelope.path("error") : envelope;
+    } catch (IOException | RuntimeException ignored) { /* Use the HTTP category below. */ }
+    // Gateways use different HTTP statuses for the same explicit provider error.
+    if (error != null) {
+      switch (error.path("code").asText().strip().toLowerCase(Locale.ROOT)) {
+        case "client_not_allowed" -> { return Error.CLIENT_NOT_ALLOWED; }
+        case "chat_completions_disabled" -> { return Error.CHAT_DISABLED; }
+        case "responses_disabled" -> { return Error.RESPONSES_DISABLED; }
+      }
+    }
     if (status == 401 || status == 403) return Error.AUTH;
     if (status == 402) return Error.BALANCE;
     if (status == 404) return Error.ENDPOINT;
-    if (status == 408 || status == 504) return Error.TIMEOUT;
     if (status == 405 || status == 415 || status == 422) return Error.PROTOCOL;
-    try {
-      var error = JSON.readTree(body).path("error");
+    if (error != null) {
       String hint = (error.path("code").asText() + " " + error.path("type").asText() + " "
           + error.path("message").asText()).toLowerCase(Locale.ROOT);
       if (hint.contains("insufficient_quota") || hint.contains("insufficient balance")
@@ -129,17 +135,27 @@ public final class TagAnalysisClient {
           || hint.contains("模型不存在") || hint.contains("无可用渠道")) return Error.ENDPOINT;
       if (hint.contains("invalid_api_key")) return Error.AUTH;
       if (hint.contains("unsupported_parameter") || hint.contains("not supported")
-          || hint.contains("unsupported") || hint.contains("/responses") || hint.contains("不支持")) return Error.PROTOCOL;
-    } catch (IOException | RuntimeException ignored) { /* Use the HTTP category below. */ }
+          || hint.contains("unsupported") || hint.contains("/responses") || hint.contains("/chat/completions")
+          || hint.contains("不支持")) return Error.PROTOCOL;
+    }
     if (status == 429) return Error.THROTTLED;
     if (status >= 500) return Error.CONNECTION;
     return Error.REJECTED;
   }
 
-  static List<String> parse(byte[] body) {
+  static List<String> parse(TagAnalysisProtocol protocol, byte[] body) {
     try {
-      JsonNode message = JSON.readTree(body).path("choices").path(0).path("message").path("content");
-      String content = message.asText("").strip();
+      JsonNode response = JSON.readTree(body);
+      if (response.hasNonNull("error")) throw new Failure(classify(200, body));
+      String content = switch (protocol) {
+        case CHAT -> {
+          var message = response.at("/choices/0/message");
+          if (!message.path("refusal").asText("").isBlank()) throw new Failure(Error.REFUSAL);
+          yield message.path("content").asText("");
+        }
+        case RESPONSES -> responseText(response);
+      };
+      content = content.strip();
       if (content.startsWith("```") && content.endsWith("```") && content.length() > 6) {
         content = content.substring(3, content.length()-3).replaceFirst("(?i)^json\\s*", "").strip();
       }
@@ -157,9 +173,36 @@ public final class TagAnalysisClient {
       }
       if (labels.size() < 3) throw new Failure(Error.FORMAT);
       return List.copyOf(labels.values());
+    } catch (Failure failure) {
+      throw failure;
     } catch (IOException | RuntimeException invalid) {
       throw new Failure(Error.FORMAT);
     }
+  }
+
+  // Responses may include reasoning and tool items before the actual assistant message.
+  private static String responseText(JsonNode response) {
+    requireCompleted(response);
+    var output = response.path("output");
+    if (output.isMissingNode()) return response.path("output_text").asText("");
+    if (!output.isArray()) throw new Failure(Error.FORMAT);
+    var text = new StringBuilder();
+    for (var item : output) {
+      if (!"message".equals(item.path("type").asText()) || !"assistant".equals(item.path("role").asText())) continue;
+      requireCompleted(item);
+      if (!item.path("content").isArray()) throw new Failure(Error.FORMAT);
+      for (var part : item.path("content")) {
+        if ("refusal".equals(part.path("type").asText())) throw new Failure(Error.REFUSAL);
+        if ("output_text".equals(part.path("type").asText()) && part.path("text").isTextual()) {
+          text.append(part.path("text").asText());
+        }
+      }
+    }
+    return text.toString();
+  }
+
+  private static void requireCompleted(JsonNode item) {
+    if (item.has("status") && !"completed".equals(item.path("status").asText())) throw new Failure(Error.FORMAT);
   }
 
   /** Limit untrusted response bytes before buffering. The request deadline includes body download. */

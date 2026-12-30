@@ -76,6 +76,33 @@ test('model test submits a saved revision only and displays the returned tags wi
   });
 });
 
+test('a saved Responses model can be tested without enabling it, custom and read-only rows cannot',async()=>{
+  const rows = ['openai_responses','custom'].map(protocol=>({
+    id:protocol,displayName:'样例',version:3,status:'disabled',protocol,configured:true
+  }));
+  let count=0;
+  for(const allowed of [false,true]){
+    await mount(Models,{
+      aiTagModelSettings:async()=>rows,
+      testAiTagModel:async row=>{
+        assert.equal(row.id,'openai_responses');
+        count++;
+        return {sample:'样例',durationMs:30,tags:['书桌','窗边','灯光']};
+      }
+    },async root=>{
+      const [responses,custom]=nodes(root,n=>n.tag==='button' && content(n).includes('测试分析'));
+      assert.match(content(root),/Responses API/);
+      assert.equal(responses.props.disabled,!allowed);
+      assert.equal(custom.props.disabled,true);
+      await custom.props.onClick();
+      await responses.props.onClick();
+      await flush();
+      assert.equal(count,allowed?1:0);
+      if(allowed) assert.match(content(root),/#书桌.*#灯光/);
+    },allowed);
+  }
+});
+
 test('provider errors retain safe feedback, gateway timeout warns against repeat billing',async()=>{
   for(const status of [422,504]){
     const model={id:'probe',version:2,configured:true,protocol:'openai_chat',timeoutMs:5000};
