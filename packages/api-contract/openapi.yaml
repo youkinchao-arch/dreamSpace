@@ -606,7 +606,7 @@ paths:
     put:
       operationId: updateAiTagModel
       security: [{ bearerAuth: [] }]
-      description: Requires models.write. A change to providerCode, protocol or baseUrl requires a new apiKey value.
+      description: Requires models.write. With the same providerCode and normalized baseUrl, a blank or omitted apiKey retains the stored key for an unchanged protocol or a switch between openai_chat and openai_responses. A full endpoint must match the selected protocol.
       requestBody:
         required: true
         content:
@@ -660,7 +660,7 @@ paths:
     post:
       operationId: testAiTagModel
       security: [{ bearerAuth: [] }]
-      description: Requires models.write. Sends a fixed synthetic sample once using the saved Chat Completions or Responses API protocol, regardless of switch state. Never falls back to another protocol. Provider fees may apply. Does not create a generation or persist tags.
+      description: Retained for older clients. The management UI no longer calls this operation. Requires models.write. Sends a fixed synthetic sample once using the saved Chat Completions or Responses API protocol, regardless of switch state. Never falls back to another protocol. Provider fees may apply. Does not create a generation or persist tags.
       parameters:
         - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
       requestBody:
@@ -1723,7 +1723,11 @@ components:
           format: uri
           maxLength: 2048
           description: HTTP(S) origin, versioned proxy base or matching full endpoint. An origin uses /v1/chat/completions or /v1/responses. No user info, query or fragment.
-        apiKey: { type: string, maxLength: 4096, writeOnly: true, description: Required on first save and when the target changes }
+        apiKey:
+          type: string
+          maxLength: 4096
+          writeOnly: true
+          description: Required on creation, when no key is stored, when providerCode or baseUrl changes, and when switching to or from custom. The provider code is case-insensitive. Surrounding whitespace and trailing slashes on baseUrl are ignored.
         timeoutMs: { type: integer, minimum: 1000, maximum: 300000 }
         maxRetries: { type: integer, minimum: 0, maximum: 5, description: Worker only }
         enabled: { type: boolean }

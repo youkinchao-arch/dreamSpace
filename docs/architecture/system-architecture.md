@@ -39,11 +39,11 @@ flowchart TB
 | 共享逻辑 | 请求标识、加密、队列、存储、结算及观测 | [shared-kernel](../../services/shared-kernel/src/main/java/com/dreamspace/shared) |
 | 接口与前端共用组件 | 类型、接口基线、日期选择器 | [packages](../../packages/README.md) |
 
-AI 标签分析配置位于 `admin-api` 的模型配置模块，与图片生成模型路由隔离。`ai_tag_model_configs` 保存多条连接配置，`status='active'` 的部分唯一索引保证同时最多一个启用，`ai_tag_model_configs_audits` 记录非敏感变更。自动分析默认关闭。模型变更和开关变更先锁定同一行设置，再校验版本与启用条件。管理端需有 `models.write` 才能用固定虚构示例单次测试。开关由 `system_settings.write` 控制。
+AI 标签分析配置位于 `admin-api` 的模型配置模块，与图片生成模型路由隔离。`ai_tag_model_configs` 保存多条连接配置，`status='active'` 的部分唯一索引保证同时最多一个启用，`ai_tag_model_configs_audits` 记录非敏感变更。自动分析默认关闭。模型变更和开关变更先锁定同一行设置，再校验版本与启用条件。模型写入需要 `models.write`，开关由 `system_settings.write` 控制。厂商编码和规范化后的基础地址不变时，Chat Completions 和 Responses API 互切可沿用该行的原密文。切入或切出自定义协议必须重新提供密钥。
 
 V56 起，`generation-worker` 从已提交的任务状态事件发现本次开启后创建且至少有一张通过审核的成功或部分成功任务。排除私密、发生过隐私切换、已删除或无可用结果的任务。按任务主键去重，以 `SKIP LOCKED` 领取。发送前重新核对开关、模型版本和任务资格。业务数据只发送原始提示词。请求不占生成事务，失败不改变图片状态和点数。服务端按配置限制重试，租约到期可重新领取，已送达上游的请求可能产生费用。
 
-V57 起，管理端测试和 Worker 共用协议处理逻辑。Chat Completions 发送 `messages`，读取 `choices[0].message.content`。Responses API 发送 `instructions` 和 `input`，使用 `input_text` 并设置 `store=false`。按顺序拼接助手消息中的 `output_text`，忽略推理和工具项。对只返回顶层 `output_text` 的兼容服务也可解析。两种协议均关闭流式输出。停用接口、客户端受限和明确拒答时停止，不尝试另一协议。
+V57 起，Worker 和旧客户端的 `POST /api/admin/models/ai-tag-analysis/{id}/test` 共用协议处理逻辑。该接口仍需 `models.write` 和模型版本号，管理台已移除测试入口。Chat Completions 发送 `messages`，读取 `choices[0].message.content`。Responses API 发送 `instructions` 和 `input`，使用 `input_text` 并设置 `store=false`。按顺序拼接助手消息中的 `output_text`，忽略推理和工具项。对只返回顶层 `output_text` 的兼容服务也可解析。两种协议均关闭流式输出。停用接口、客户端受限和明确拒答时停止，不尝试另一协议。
 
 成功时按相关性存储 3～5 个短标签，保留原词，独立于系统标签库。手选标签优先，详情合并去重后最多显示 5 个。公开接口仅在公开提示词与原文一致时返回 AI 标签。关闭开关后，未完成记录失效，已完成结果保留。详见[数据字典](../data/data-dictionary.md#作品标签)。
 

@@ -66,7 +66,61 @@ class TagProtocolPostgresTest {
         protocol,url,key,5000,1,enabled,version);
   }
 
-  @Test void changingProtocolsRequiresANewKeyKeepsOneActiveAndUpdatesTheLegacyMirrorAtomically() {
+  @Test void protocolOnlyEditsKeepTheExactCiphertextAndAuditBothDirections() {
+    String base = "https://example.invalid";
+    var model = tx.execute(s -> models.createConfig(config("chat","openai_chat",base,"test-chat",true,null),"admin"));
+    tx.execute(s -> settings.save(new TagAnalysisSettingsRequest(true,1L),"admin"));
+    String key = jdbc.queryForObject("select encrypted_api_key from ai_tag_model_configs where id=?",String.class,model.id());
+    long version = model.version();
+    for (var protocol : List.of("openai_responses","openai_chat")) {
+      var change = config("chat",protocol,base + "/",protocol.equals("openai_chat") ? null : "",true,version);
+      var updated = tx.execute(s -> models.updateConfig(model.id(),change,"admin"));
+      assertEquals(++version,updated.version());
+      assertEquals(protocol,updated.protocol());
+      assertEquals(base,updated.baseUrl());
+      assertEquals("active",updated.status());
+      assertTrue(updated.keyConfigured() && updated.configured());
+      assertTrue(settings.get().enabled() && settings.get().available());
+      assertEquals(protocol,models.get().protocol());
+      assertTrue(jdbc.queryForObject("""
+          select a.encrypted_api_key=? and b.encrypted_api_key=?
+          from ai_tag_model_configs a cross join ai_tag_model_config b where a.id=? and b.id=1
+          """,Boolean.class,key,key,model.id()));
+      assertEquals(409,assertThrows(ResponseStatusException.class, () -> tx.execute(
+          s -> models.updateConfig(model.id(),change,"admin"))).getStatusCode().value());
+    }
+    assertEquals(2,jdbc.queryForObject("""
+        select count(*) from ai_tag_model_configs_audits
+        where model_id=? and before_state->>'protocol' <> after_state->>'protocol'
+        """,Integer.class,model.id()));
+    assertEquals(0,jdbc.queryForObject("""
+        select count(*) from ai_tag_model_configs_audits
+        where concat(before_state,after_state) ~ 'test-chat|encrypted_api_key'
+           or position(? in concat(before_state,after_state))>0
+        """,Integer.class,key));
+  }
+
+  @Test void keyReuseDoesNotCrossProviderUrlOrCustomProtocolBoundaries() {
+    String base = "https://example.invalid/proxy/v1";
+    var model = tx.execute(s -> models.createConfig(config("chat","openai_chat",base,"test-chat",false,null),"admin"));
+    for (var change : List.of(
+        new AiTagModelConfigRequest("标签模型","chat","other","样例","sample-model",
+            "openai_responses",base,"",5000,1,false,1L),
+        config("chat","openai_responses",base+"/other","",false,1L),
+        config("chat","openai_responses","https://other.invalid/proxy/v1",null,false,1L),
+        config("chat","custom",base," ",false,1L))) {
+      assertEquals(400,assertThrows(ResponseStatusException.class, () -> tx.execute(
+          s -> models.updateConfig(model.id(),change,"admin"))).getStatusCode().value());
+    }
+    var custom = tx.execute(s -> models.updateConfig(model.id(),
+        config("chat","custom",base,"new-custom-key",false,1L),"admin"));
+    assertEquals(400,assertThrows(ResponseStatusException.class, () -> tx.execute(s -> models.updateConfig(
+        model.id(),config("chat","openai_chat",base,null,false,custom.version()),"admin"))).getStatusCode().value());
+    assertEquals(2,jdbc.queryForObject("select count(*) from ai_tag_model_configs_audits",Integer.class));
+    assertEquals("custom",models.listConfigs().stream().filter(m -> m.id().equals(model.id())).findFirst().orElseThrow().protocol());
+  }
+
+  @Test void explicitKeyReplacementKeepsOneActiveAndUpdatesTheLegacyMirrorAtomically() {
     String base = "https://example.invalid/v1";
     var chat = tx.execute(s -> models.createConfig(config("chat","openai_chat",base,"test-chat",true,null),"admin"));
     tx.execute(s -> settings.save(new TagAnalysisSettingsRequest(true,1L),"admin"));
@@ -77,7 +131,7 @@ class TagProtocolPostgresTest {
     assertEquals(List.of(responses.id()),models.listConfigs().stream().filter(m -> m.status().equals("active"))
         .map(AiTagModelAdminController.AiTagModelConfigView::id).toList());
     assertEquals("disabled",models.listConfigs().stream().filter(m -> m.id().equals(chat.id())).findFirst().orElseThrow().status());
-    for (var invalid : List.of(config("response","openai_chat",base,"",true,1L),
+    for (var invalid : List.of(config("response","openai_chat",base+"/proxy","",true,1L),
         config("response","openai_responses",base+"/chat/completions","test-responses",true,1L),
         config("response","custom",base,"test-responses",true,1L),
         config("response","openai_chat",base,"test-chat",true,99L))) {

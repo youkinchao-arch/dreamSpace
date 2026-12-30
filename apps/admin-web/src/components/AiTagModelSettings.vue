@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref } from 'vue';
 import { Plus, RefreshCw, Save, ShieldCheck, Sparkles, X } from 'lucide-vue-next';
-import { AdminApiError, type AiTagModelSettings, type TagAnalysisProbe, type createAdminApi } from '../admin-api';
+import { AdminApiError, type AiTagModelSettings, type createAdminApi } from '../admin-api';
 
 const props = defineProps<{api:ReturnType<typeof createAdminApi>;canWrite:boolean}>();
 const models = ref<AiTagModelSettings[]>([]);
@@ -11,13 +11,10 @@ const togglingId = ref('');
 const deletingId = ref('');
 const error = ref('');
 const notice = ref('');
-const testingId = ref('');
-const probe = ref<TagAnalysisProbe & { name:string }>();
-const probeFeedback = ref<HTMLElement>();
-const actionError = ref<HTMLElement>();
-const busy = computed(() => loading.value || saving.value || Boolean(testingId.value || togglingId.value || deletingId.value));
+const busy = computed(() => loading.value || saving.value || Boolean(togglingId.value || deletingId.value));
 const modal = ref(false);
 const editorTitle = ref<HTMLElement>();
+const saveError = ref<HTMLElement>();
 let opener: HTMLElement | null = null;
 const editing = ref<AiTagModelSettings>();
 const baseline = ref('');
@@ -36,12 +33,20 @@ const form = reactive({
 
 const clean = () => JSON.stringify({...form, apiKey:''});
 const dirty = computed(() => clean() !== baseline.value || Boolean(form.apiKey));
-const baseUrl = computed(() => form.baseUrl.trim().replace(/\/+$/, ''));
-const targetChanged = computed(() => !!editing.value && (
-  form.providerCode.trim().toLowerCase() !== editing.value.providerCode
-  || form.protocol !== editing.value.protocol || baseUrl.value !== editing.value.baseUrl
-));
-const needsKey = computed(() => !editing.value?.keyConfigured || targetChanged.value);
+const normalizeBaseUrl = (value:string) => value.trim().replace(/\/+$/, '');
+const baseUrl = computed(() => normalizeBaseUrl(form.baseUrl));
+const keyReason = computed(() => {
+  const saved = editing.value;
+  if (!saved?.keyConfigured) return '';
+  if (form.providerCode.trim().toLowerCase() !== saved.providerCode.toLowerCase()) return '厂商编码已变更，请重新填写 API Key。';
+  if (baseUrl.value !== normalizeBaseUrl(saved.baseUrl)) return 'API 地址已变更，请重新填写 API Key。';
+  const compatible = form.protocol === saved.protocol
+    || (saved.protocol === 'openai_chat' && form.protocol === 'openai_responses')
+    || (saved.protocol === 'openai_responses' && form.protocol === 'openai_chat');
+  if (!compatible) return '切换自定义协议后，请重新填写 API Key。';
+  return '';
+});
+const needsKey = computed(() => !editing.value?.keyConfigured || !!keyReason.value);
 const endpoint = computed(() => {
   const base = baseUrl.value;
   const suffix = protocols[form.protocol]?.suffix;
@@ -83,7 +88,6 @@ function setForm(model?:AiTagModelSettings) {
 
 function openModel(event:MouseEvent, model?:AiTagModelSettings) {
   if (busy.value) return;
-  probe.value = undefined;
   opener = event?.currentTarget as HTMLElement | null;
   editing.value = model;
   setForm(model);
@@ -106,7 +110,6 @@ function closeModal() {
 
 async function load() {
   loading.value = true;
-  probe.value = undefined;
   error.value = '';
   try { models.value = await props.api.aiTagModelSettings(); }
   catch (e) { error.value = e instanceof AdminApiError ? e.message : '标签模型列表读取失败，请重试。'; }
@@ -131,6 +134,10 @@ async function save() {
     else await props.api.createAiTagModelSettings(payload);
   } catch (e) {
     error.value = e instanceof AdminApiError ? e.message : '标签模型保存失败，请重试。';
+    void nextTick(() => {
+      saveError.value?.focus?.({ preventScroll:true });
+      saveError.value?.scrollIntoView?.({ block:'center' });
+    });
     return;
   } finally { saving.value = false; }
   closeModal();
@@ -141,7 +148,6 @@ async function save() {
 async function toggle(model:AiTagModelSettings) {
   if (!props.canWrite || busy.value) return;
   notice.value = '';
-  probe.value = undefined;
   togglingId.value = model.id;
   error.value = '';
   try { await props.api.toggleAiTagModelSettings(model.id, model.status !== 'active', model.version); await load(); }
@@ -152,7 +158,6 @@ async function toggle(model:AiTagModelSettings) {
 async function remove(model:AiTagModelSettings) {
   if (!props.canWrite || busy.value) return;
   notice.value = '';
-  probe.value = undefined;
   if (model.status === 'active') { error.value = '启用中的模型不能删除，请先停用。'; return; }
   if (!confirm(`确认删除模型“${model.displayName}”（${model.modelCode}）？`)) return;
   deletingId.value = model.id;
@@ -160,23 +165,6 @@ async function remove(model:AiTagModelSettings) {
   try { await props.api.deleteAiTagModelSettings(model.id); await load(); }
   catch (e) { error.value = e instanceof AdminApiError ? e.message : '标签模型删除失败，请重试。'; }
   finally { deletingId.value = ''; }
-}
-
-async function testModel(model:AiTagModelSettings) {
-  if (!props.canWrite || busy.value || !model.configured || !supported(model.protocol)) return;
-  testingId.value = model.id;
-  error.value = notice.value = '';
-  probe.value = undefined;
-  try {
-    const result = await props.api.testAiTagModel(model);
-    probe.value = { ...result, name:model.displayName };
-  } catch (e) {
-    error.value = e instanceof AdminApiError && [0,502,504].includes(e.status)
-      ? '未收到测试结果，请核对网络和网关超时设置。服务商可能已收到请求，请勿连续重试。'
-      : e instanceof AdminApiError ? e.message : '测试分析失败，请检查配置后重试。';
-  } finally { testingId.value = ''; }
-  await nextTick();
-  (probeFeedback.value || actionError.value)?.scrollIntoView?.({block:'nearest'});
 }
 
 onMounted(load);
@@ -195,14 +183,9 @@ onMounted(load);
       </div>
     </div>
     <p v-if="!canWrite" class="settings-readonly"><ShieldCheck class="ui-icon" aria-hidden="true"/>当前工号仅可查看标签模型配置。</p>
-    <div class="notice compact ai-tag-model-notice"><Sparkles class="ui-icon" aria-hidden="true"/><span>在「系统设置 → 基础设置」开启自动分析。测试分析仅发送一条系统示例，可能产生调用费用。</span></div>
-    <div v-if="probe" ref="probeFeedback" class="ai-tag-probe" role="status">
-      <strong>{{probe.name}} · 测试成功 · {{probe.durationMs}} ms</strong>
-      <p>{{probe.sample}}</p>
-      <div><span v-for="tag in probe.tags" :key="tag">#{{tag}}</span></div>
-    </div>
+    <div class="notice compact ai-tag-model-notice"><Sparkles class="ui-icon" aria-hidden="true"/><span>在「系统设置 → 基础设置」开启自动分析。</span></div>
     <p v-if="notice" class="pricing-notice ai-tag-model-notice" role="status">{{notice}}</p>
-    <p v-if="error && !modal" ref="actionError" class="settings-inline-error ai-tag-model-error" role="alert">{{error}}</p>
+    <p v-if="error && !modal" class="settings-inline-error ai-tag-model-error" role="alert">{{error}}</p>
     <div v-if="loading&&!models.length" class="empty" role="status">正在读取标签模型列表…</div>
     <div v-else class="table-wrap ai-tag-model-table-wrap">
       <table>
@@ -216,9 +199,6 @@ onMounted(load);
             <td><span class="status" :class="model.configured ? 'ok' : 'wait'">{{model.configured ? '已配置' : '未完成'}}</span></td>
             <td><button type="button" class="switch" :class="{on:model.status === 'active'}" role="switch" :aria-checked="model.status === 'active'" :aria-label="`启用${model.displayName}`" :disabled="!canWrite||busy" @click="toggle(model)"><span class="switch-thumb"></span></button></td>
             <td><div class="ai-tag-model-row-actions">
-              <button class="link" type="button" :disabled="!canWrite||busy||!model.configured||!supported(model.protocol)"
-                      :title="!supported(model.protocol)?'该协议暂不支持测试分析':!model.configured?'请先完善模型配置':'仅使用系统示例进行一次分析'"
-                      @click="testModel(model)">{{testingId===model.id?'分析中…':'测试分析'}}</button>
               <button class="link" type="button" :aria-disabled="busy" @click="openModel($event, model)">编辑配置</button>
               <button class="link danger-text" type="button" :disabled="!canWrite||busy" @click="remove(model)">删除</button>
             </div></td>
@@ -249,20 +229,21 @@ onMounted(load);
                    required aria-describedby="tag-endpoint" :aria-invalid="!!endpoint.error">
             <span id="tag-endpoint" class="meta tag-endpoint" :class="{invalid:endpoint.error}" aria-live="polite">
               <template v-if="endpoint.error">{{endpoint.error}}</template>
-              <template v-else-if="!supported(form.protocol)">自定义协议仅供保存，暂不支持测试和自动分析。</template>
+              <template v-else-if="!supported(form.protocol)">自定义协议仅供保存，暂不支持自动分析。</template>
               <template v-else>请求路径 <code>{{endpoint.path || '/v1' + protocols[form.protocol].suffix}}</code></template>
             </span>
           </div>
           <div class="grid-2">
             <label class="field">API Key<input v-model="form.apiKey" class="input" type="password" autocomplete="new-password" spellcheck="false"
-              :placeholder="needsKey ? '请输入 API Key' : '已加密保存，留空保持原值'" :required="needsKey">
-              <span v-if="targetChanged && !form.apiKey.trim()" class="meta tag-endpoint">厂商、协议或地址变更后需重新填写密钥。</span>
+              :placeholder="needsKey ? '请输入 API Key' : '已加密保存，留空保持原值'" :required="needsKey"
+              :aria-describedby="keyReason && !form.apiKey.trim() ? 'tag-key-reason' : undefined">
+              <span v-if="keyReason && !form.apiKey.trim()" id="tag-key-reason" class="meta tag-endpoint" role="status">{{keyReason}}</span>
             </label>
             <label class="field inline ai-tag-model-enable"><input v-model="form.enabled" type="checkbox"> 启用模型</label>
           </div>
           <div class="grid-2"><label class="field">超时（毫秒）<input v-model.number="form.timeoutMs" class="input" type="number" min="1000" max="300000" step="1000" required></label><label class="field">失败重试次数<input v-model.number="form.maxRetries" class="input" type="number" min="0" max="5" required></label></div>
         </fieldset>
-        <p v-if="error" class="settings-inline-error" role="alert">{{error}}</p>
+        <p v-if="error" ref="saveError" class="settings-inline-error" role="alert" tabindex="-1">{{error}}</p>
         <footer class="modal-foot"><p class="meta">版本 {{editing?.version || '新建'}}<span v-if="editing?.updatedAt"> · 更新于 {{new Date(editing.updatedAt).toLocaleString('zh-CN')}}</span><span v-if="dirty"> · 有未保存修改</span></p><button class="btn" type="button" :disabled="saving" @click="closeModal">取消</button><button class="btn primary" type="submit" :disabled="!canWrite||saving||!valid||!dirty"><Save class="ui-icon" aria-hidden="true"/>{{saving ? '保存中…' : '保存配置'}}</button></footer>
       </form>
     </section>
@@ -273,11 +254,7 @@ onMounted(load);
 .tag-endpoint { margin: 0; font-weight: 400; line-height: 1.55; overflow-wrap: anywhere; }
 .tag-endpoint code { color: var(--text); }
 .tag-endpoint.invalid { color: var(--red); }
-.ai-tag-probe { margin: 14px 20px; padding: 14px 16px; border-radius: 10px; background: var(--surface-2); overflow-wrap: anywhere; }
-.ai-tag-probe, .ai-tag-model-error { scroll-margin-block: 90px 16px; }
-.ai-tag-probe p { margin: 6px 0 10px; line-height: 1.6; color: var(--muted); }
-.ai-tag-probe div { display: flex; flex-wrap: wrap; gap: 6px; }
-.ai-tag-probe span { padding: 4px 9px; border-radius: 20px; background: var(--green-soft); color: var(--green); }
+.ai-tag-model-error { scroll-margin-block: 90px 16px; }
 .ai-tag-model-row-actions { flex-wrap: wrap; }
 .ai-tag-model-row-actions .link { white-space: nowrap; }
 .ai-tag-model-notice .ui-icon { flex: none; }
