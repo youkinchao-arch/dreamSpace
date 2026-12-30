@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref } from 'vue';
 import { Plus, RefreshCw, Save, ShieldCheck, Sparkles, X } from 'lucide-vue-next';
-import { AdminApiError, type AiTagModelSettings, type createAdminApi } from '../admin-api';
+import { AdminApiError, type AiTagModelSettings, type TagAnalysisProbe, type createAdminApi } from '../admin-api';
 
 const props = defineProps<{api:ReturnType<typeof createAdminApi>;canWrite:boolean}>();
 const models = ref<AiTagModelSettings[]>([]);
@@ -11,6 +11,11 @@ const togglingId = ref('');
 const deletingId = ref('');
 const error = ref('');
 const notice = ref('');
+const testingId = ref('');
+const probe = ref<TagAnalysisProbe & { name:string }>();
+const probeFeedback = ref<HTMLElement>();
+const actionError = ref<HTMLElement>();
+const busy = computed(() => loading.value || saving.value || Boolean(testingId.value || togglingId.value || deletingId.value));
 const modal = ref(false);
 const editorTitle = ref<HTMLElement>();
 let opener: HTMLElement | null = null;
@@ -48,6 +53,8 @@ function setForm(model?:AiTagModelSettings) {
 }
 
 function openModel(event:MouseEvent, model?:AiTagModelSettings) {
+  if (busy.value) return;
+  probe.value = undefined;
   opener = event?.currentTarget as HTMLElement | null;
   editing.value = model;
   setForm(model);
@@ -70,6 +77,7 @@ function closeModal() {
 
 async function load() {
   loading.value = true;
+  probe.value = undefined;
   error.value = '';
   try { models.value = await props.api.aiTagModelSettings(); }
   catch (e) { error.value = e instanceof AdminApiError ? e.message : '标签模型列表读取失败，请重试。'; }
@@ -102,7 +110,9 @@ async function save() {
 }
 
 async function toggle(model:AiTagModelSettings) {
-  if (!props.canWrite || togglingId.value) return;
+  if (!props.canWrite || busy.value) return;
+  notice.value = '';
+  probe.value = undefined;
   togglingId.value = model.id;
   error.value = '';
   try { await props.api.toggleAiTagModelSettings(model.id, model.status !== 'active', model.version); await load(); }
@@ -111,7 +121,9 @@ async function toggle(model:AiTagModelSettings) {
 }
 
 async function remove(model:AiTagModelSettings) {
-  if (!props.canWrite || deletingId.value) return;
+  if (!props.canWrite || busy.value) return;
+  notice.value = '';
+  probe.value = undefined;
   if (model.status === 'active') { error.value = '启用中的模型不能删除，请先停用。'; return; }
   if (!confirm(`确认删除模型“${model.displayName}”（${model.modelCode}）？`)) return;
   deletingId.value = model.id;
@@ -119,6 +131,23 @@ async function remove(model:AiTagModelSettings) {
   try { await props.api.deleteAiTagModelSettings(model.id); await load(); }
   catch (e) { error.value = e instanceof AdminApiError ? e.message : '标签模型删除失败，请重试。'; }
   finally { deletingId.value = ''; }
+}
+
+async function testModel(model:AiTagModelSettings) {
+  if (!props.canWrite || busy.value || !model.configured || model.protocol !== 'openai_chat') return;
+  testingId.value = model.id;
+  error.value = notice.value = '';
+  probe.value = undefined;
+  try {
+    const result = await props.api.testAiTagModel(model);
+    probe.value = { ...result, name:model.displayName };
+  } catch (e) {
+    error.value = e instanceof AdminApiError && [0,502,504].includes(e.status)
+      ? '未收到测试结果，请核对网络和网关超时设置。服务商可能已收到请求，请勿连续重试。'
+      : e instanceof AdminApiError ? e.message : '测试分析失败，请检查配置后重试。';
+  } finally { testingId.value = ''; }
+  await nextTick();
+  (probeFeedback.value || actionError.value)?.scrollIntoView?.({block:'nearest'});
 }
 
 onMounted(load);
@@ -132,14 +161,19 @@ onMounted(load);
         <p class="meta">可配置多个 · 同时仅一个启用</p>
       </div>
       <div class="ai-tag-model-actions">
-        <button class="btn" type="button" :disabled="loading" @click="load"><RefreshCw class="ui-icon" :class="{'settings-spin':loading}" aria-hidden="true"/>刷新</button>
-        <button class="btn primary" type="button" :disabled="!canWrite" @click="openModel($event)"><Plus class="ui-icon" aria-hidden="true"/>新增模型配置</button>
+        <button class="btn" type="button" :disabled="busy" @click="notice='';load()"><RefreshCw class="ui-icon" :class="{'settings-spin':loading}" aria-hidden="true"/>刷新</button>
+        <button class="btn primary" type="button" :disabled="!canWrite||busy" @click="openModel($event)"><Plus class="ui-icon" aria-hidden="true"/>新增模型配置</button>
       </div>
     </div>
     <p v-if="!canWrite" class="settings-readonly"><ShieldCheck class="ui-icon" aria-hidden="true"/>当前工号仅可查看标签模型配置。</p>
-    <div class="notice compact ai-tag-model-notice"><Sparkles class="ui-icon" aria-hidden="true"/><span>此阶段只保存模型连接参数。系统分析开关保持关闭，尚未接入分析执行器。</span></div>
+    <div class="notice compact ai-tag-model-notice"><Sparkles class="ui-icon" aria-hidden="true"/><span>在「系统设置 → 基础设置」开启自动分析。测试分析仅发送一条系统示例，可能产生调用费用。</span></div>
+    <div v-if="probe" ref="probeFeedback" class="ai-tag-probe" role="status">
+      <strong>{{probe.name}} · 测试成功 · {{probe.durationMs}} ms</strong>
+      <p>{{probe.sample}}</p>
+      <div><span v-for="tag in probe.tags" :key="tag">#{{tag}}</span></div>
+    </div>
     <p v-if="notice" class="pricing-notice ai-tag-model-notice" role="status">{{notice}}</p>
-    <p v-if="error && !modal" class="settings-inline-error ai-tag-model-error" role="alert">{{error}}</p>
+    <p v-if="error && !modal" ref="actionError" class="settings-inline-error ai-tag-model-error" role="alert">{{error}}</p>
     <div v-if="loading&&!models.length" class="empty" role="status">正在读取标签模型列表…</div>
     <div v-else class="table-wrap ai-tag-model-table-wrap">
       <table>
@@ -147,12 +181,18 @@ onMounted(load);
         <tbody>
           <tr v-for="model in models" :key="model.id">
             <td><strong>{{model.displayName}}</strong><br><span class="muted mono">{{model.modelCode}}</span><br><span class="muted">{{model.protocol === 'openai_chat' ? 'OpenAI 兼容 Chat Completions' : '自定义兼容协议'}}</span></td>
-            <td>{{model.providerName}}<br><span class="muted mono">{{model.providerCode}}</span></td>
-            <td class="mono">{{model.providerModelId}}</td>
-            <td class="mono ai-tag-model-url-cell">{{model.baseUrl}}</td>
+            <td data-label="厂商">{{model.providerName}}<br><span class="muted mono">{{model.providerCode}}</span></td>
+            <td data-label="模型 ID" class="mono">{{model.providerModelId}}</td>
+            <td data-label="API 地址" class="mono ai-tag-model-url-cell" :title="model.baseUrl">{{model.baseUrl}}</td>
             <td><span class="status" :class="model.configured ? 'ok' : 'wait'">{{model.configured ? '已配置' : '未完成'}}</span></td>
-            <td><button type="button" class="switch" :class="{on:model.status === 'active'}" role="switch" :aria-checked="model.status === 'active'" :aria-label="`启用${model.displayName}`" :disabled="!canWrite||togglingId!==''" @click="toggle(model)"><span class="switch-thumb"></span></button></td>
-            <td><div class="ai-tag-model-row-actions"><button class="link" type="button" @click="openModel($event, model)">编辑配置</button><button class="link danger-text" type="button" :disabled="deletingId!==''" @click="remove(model)">删除</button></div></td>
+            <td><button type="button" class="switch" :class="{on:model.status === 'active'}" role="switch" :aria-checked="model.status === 'active'" :aria-label="`启用${model.displayName}`" :disabled="!canWrite||busy" @click="toggle(model)"><span class="switch-thumb"></span></button></td>
+            <td><div class="ai-tag-model-row-actions">
+              <button class="link" type="button" :disabled="!canWrite||busy||!model.configured||model.protocol!=='openai_chat'"
+                      :title="model.protocol!=='openai_chat'?'该协议暂不支持测试分析':!model.configured?'请先完善模型配置':'仅使用系统示例进行一次分析'"
+                      @click="testModel(model)">{{testingId===model.id?'分析中…':'测试分析'}}</button>
+              <button class="link" type="button" :aria-disabled="busy" @click="openModel($event, model)">编辑配置</button>
+              <button class="link danger-text" type="button" :disabled="!canWrite||busy" @click="remove(model)">删除</button>
+            </div></td>
           </tr>
           <tr v-if="!models.length"><td colspan="7" class="empty">暂无标签分析模型，请新增配置。</td></tr>
         </tbody>
@@ -164,7 +204,7 @@ onMounted(load);
     <section class="modal ai-tag-model-modal" role="dialog" aria-modal="true" aria-labelledby="ai-tag-model-editor-title">
       <header class="modal-head"><h2 ref="editorTitle" tabindex="-1" id="ai-tag-model-editor-title">{{editing ? '编辑 AI 标签分析模型' : '新增 AI 标签分析模型'}}</h2><button class="icon-btn" type="button" aria-label="关闭" :disabled="saving" @click="closeModal"><X class="ui-icon" aria-hidden="true"/></button></header>
       <form class="modal-body" @submit.prevent="save">
-        <div class="notice compact">密钥只写入不回显。模型启用后会停用其他标签分析模型，但当前分析执行器仍未接入。</div>
+        <div class="notice compact">密钥只写入不回显。启用此模型会停用其他标签分析模型。自动分析由系统设置单独控制。</div>
         <fieldset :disabled="!canWrite||saving" class="ai-tag-model-fieldset">
           <div class="grid-2"><label class="field">模型显示名称<input v-model="form.displayName" class="input" maxlength="128" required></label><label class="field">内部模型编码<input v-model="form.modelCode" class="input" maxlength="64" required></label></div>
           <div class="grid-2"><label class="field">厂商编码<input v-model="form.providerCode" class="input" maxlength="64" placeholder="例如 openai" required></label><label class="field">厂商名称<input v-model="form.providerName" class="input" maxlength="128" required></label></div>
@@ -181,5 +221,20 @@ onMounted(load);
 </template>
 
 <style scoped>
+.ai-tag-probe { margin: 14px 20px; padding: 14px 16px; border-radius: 10px; background: var(--surface-2); overflow-wrap: anywhere; }
+.ai-tag-probe, .ai-tag-model-error { scroll-margin-block: 90px 16px; }
+.ai-tag-probe p { margin: 6px 0 10px; line-height: 1.6; color: var(--muted); }
+.ai-tag-probe div { display: flex; flex-wrap: wrap; gap: 6px; }
+.ai-tag-probe span { padding: 4px 9px; border-radius: 20px; background: var(--green-soft); color: var(--green); }
+.ai-tag-model-row-actions { flex-wrap: wrap; }
+.ai-tag-model-row-actions .link { white-space: nowrap; }
+.ai-tag-model-notice .ui-icon { flex: none; }
+.ai-tag-model-table-wrap td { overflow-wrap: anywhere; }
+.ai-tag-model-modal .modal-head h2:focus { outline: none; }
+@media(max-width:760px) {
+  .ai-tag-model-head { flex-wrap: wrap; }
+  .ai-tag-model-fieldset .grid-2 { grid-template-columns: minmax(0,1fr); }
+  .ai-tag-model-settings .ai-tag-model-row-actions .link { min-height: 36px; }
+}
 .ai-tag-model-head{min-height:60px;padding:12px 20px}.ai-tag-model-head>div:first-child{min-width:0}.ai-tag-model-head strong{display:block;font-size:15px}.ai-tag-model-head .meta{margin:4px 0 0}.ai-tag-model-actions{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap}.ai-tag-model-notice{display:flex;align-items:flex-start;gap:10px;margin:16px 20px 0}.ai-tag-model-error{margin:14px 20px 0}.ai-tag-model-table-wrap{overflow-x:auto}.ai-tag-model-table-wrap table{min-width:1080px}.ai-tag-model-url-cell{max-width:260px;overflow:hidden;text-overflow:ellipsis}.ai-tag-model-row-actions{display:flex;gap:10px}.ai-tag-model-row-actions .link:disabled{opacity:.5;cursor:not-allowed}.ai-tag-model-settings .settings-readonly{margin:14px 20px 0}.ai-tag-model-modal{width:min(760px,calc(100vw - 32px))}.ai-tag-model-fieldset{border:0;padding:0;margin:0;min-width:0;display:grid;gap:14px}.ai-tag-model-enable{align-self:end;min-height:36px}.ai-tag-model-modal .modal-foot{align-items:center}.ai-tag-model-modal .modal-foot .meta{margin-right:auto}@media(max-width:760px){.ai-tag-model-actions{width:100%;margin-left:0}.ai-tag-model-head{align-items:flex-start}.ai-tag-model-modal .modal-foot{align-items:flex-start;flex-direction:column}.ai-tag-model-modal .modal-foot .meta{margin-right:0}}
 </style>

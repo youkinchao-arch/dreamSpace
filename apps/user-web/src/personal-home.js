@@ -1,3 +1,4 @@
+import { renderArtworkTags } from './artwork-tags.js';
 import { workSettings, fileDescription, imageMime, downloadWork } from './work-image.js';
 import { errorText, t, h, bindText, bindAttr, getLocale, onLocaleChange, formatDate, formatNumber, displayValue, UiError } from './i18n.js';
 import { mountAccountPicker, renderCredits, reservationWatch } from './account-center.js';
@@ -34,7 +35,7 @@ export function galleryCountText({ total, nextCursor, timeFiltered }, loaded, re
   return formatNumber(total);
 }
 
-export function mountPersonalHome({ state, request, signal, showToast, refreshBalance, onEditProfile, onOpenTask, onOpenAuthor, onUnauthorized }) {
+export function mountPersonalHome({ state, request, signal, showToast, refreshBalance, onEditProfile, onOpenTask, onOpenAuthor, onSelectTag, onUnauthorized }) {
   const byId = id => document.getElementById(id);
   const setCount = read => bindText(byId('gallery-' + view).querySelector('.view-count'), read);
   const gallery = byId('homeGallery');
@@ -87,6 +88,7 @@ export function mountPersonalHome({ state, request, signal, showToast, refreshBa
 
   function closeDetail(restoreFocus = true) {
     selected = null; backdrop.classList.add('hidden');
+    renderArtworkTags(byId('creationDetailTags'), {});
     const image = byId('creationDetailImage');
     image.onload = image.onerror = null;
     image.removeAttribute('src');
@@ -249,10 +251,19 @@ export function mountPersonalHome({ state, request, signal, showToast, refreshBa
       }
       const added = sourceItems.map(item => view === 'creations' ? item : ({ assetId: item.id, taskId: null, sessionId: null, assetIndex: 0, prompt: item.publicPrompt, title: item.title, aspectRatio: item.aspectRatio, resolution: item.resolution, imageCount: item.imageCount,
         quality: item.quality, outputFormat: item.outputFormat, pixelWidth: item.pixelWidth, pixelHeight: item.pixelHeight,
+        tags: item.tags, aiTags: item.aiTags,
         contentType: item.contentType, createdAt: item.publishedAt, publishedAt: item.publishedAt, privateContent: false, published: true, imageUrl: item.imageUrl, publicImage: true }));
       const unique = added.filter(item => matchesTime(item) && !existing.has(item.assetId));
       const before = refreshing ? gallery.firstElementChild : null;
       if (refreshing) {
+        const fresh = new Map(added.map(item => [item.assetId, item]));
+        for (const item of items) {
+          const update = fresh.get(item.assetId);
+          if (!update) continue;
+          item.tags = update.tags;
+          item.aiTags = update.aiTags;
+          if (item === selected) showTags(item);
+        }
         items.unshift(...unique);
         // If an entire page arrived in between, keep a path to any intervening rows.
         if (page.nextCursor && !added.some(item => existing.has(item.assetId))) nextCursor = page.nextCursor;
@@ -418,9 +429,17 @@ export function mountPersonalHome({ state, request, signal, showToast, refreshBa
     if (!loading && (refreshPending || !items.length)) void loadCreations();
   }
 
+  function showTags(item) {
+    renderArtworkTags(byId('creationDetailTags'), item, onSelectTag && (tag => {
+      closeDetail(false);
+      onSelectTag(tag);
+    }));
+  }
+
   async function openDetail(item, trigger) {
     selected = item; detailTrigger = trigger;
     const image = byId('creationDetailImage'); image.removeAttribute('src');
+    showTags(item);
     bindText(byId('creationDetailPrompt'), () => item.prompt || t("common.noRecords"));
     for (const [id, key] of Object.entries({ Ratio: 'ratio', Resolution: 'resolution', Count: 'count', Quality: 'quality', Format: 'outputFormat' })) {
       bindText(byId('creationDetail' + id), () => workSettings(item)[key]);
