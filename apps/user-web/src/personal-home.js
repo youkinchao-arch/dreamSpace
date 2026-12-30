@@ -3,6 +3,8 @@ import { errorText, t, h, bindText, bindAttr, getLocale, onLocaleChange, formatD
 import { mountAccountPicker, renderCredits, reservationWatch } from './account-center.js';
 
 // Personal images are owner-only. Public author pages use their own API.
+export const defaultGalleryRange = Object.freeze({ from: '', to: '', preset: 'all' });
+
 export function creationPreviewLayout(aspectRatio) {
   const match = /^([1-9]\d*)\s*:\s*([1-9]\d*)$/.exec(String(aspectRatio || ''));
   const ratio = match ? Math.max(.25, Math.min(4, Number(match[1]) / Number(match[2]))) : 1;
@@ -35,17 +37,12 @@ export function galleryCountText({ total, nextCursor, timeFiltered }, loaded, re
 export function mountPersonalHome({ state, request, signal, showToast, refreshBalance, onEditProfile, onOpenTask, onOpenAuthor, onUnauthorized }) {
   const byId = id => document.getElementById(id);
   const setCount = read => bindText(byId('gallery-' + view).querySelector('.view-count'), read);
-  const initialDate = () => {
-    const now = new Date();
-    const day = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0')].join('-');
-    return { from: day, to: day };
-  };
   const gallery = byId('homeGallery');
   const backdrop = byId('creationDetailBackdrop');
   const urls = new Map();
   const imageRequests = new Map();
   let items = [], nextCursor = null, generation = 0, profileRequest = 0, avatarRequest = 0, view = 'creations';
-  let timeRange = initialDate();
+  let timeRange = defaultGalleryRange;
   let selected = null, detailTrigger = null, avatarUrl = null, loading = false, observer = null;
   let thumbQueue = [], runningThumbs = 0;
   let refreshPending = false, retryMore = false;
@@ -59,7 +56,6 @@ export function mountPersonalHome({ state, request, signal, showToast, refreshBa
   const timePicker = mountAccountPicker(byId('homeTimeFilter'), {
     mode: 'date-range', locale: getLocale().startsWith('en') ? 'en' : 'zh',
     ...timeRange, presets: ['today', '3d', '7d', 'month', 'all'],
-    defaultToday: true,
     onApply: range => {
       timeRange = { from: range.from, to: range.to };
       clearGallery(); void loadCreations();
@@ -499,8 +495,8 @@ export function mountPersonalHome({ state, request, signal, showToast, refreshBa
     identityReady = false;
     paintAvatar(null);
     view = 'creations';
-    timeRange = initialDate();
-    timePicker.setRange({ ...timeRange, preset: 'today' });
+    timeRange = defaultGalleryRange;
+    timePicker.setRange(timeRange);
     byId('homeAvatar').disabled = true;
     byId('homeEditProfile').disabled = true;
     byId('homeProfileNotice').classList.add('hidden');

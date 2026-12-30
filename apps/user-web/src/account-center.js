@@ -18,7 +18,7 @@ export function accountRangeLabel({ from, to, preset }, today = new Date()) {
 // Keep the shared picker’s validation and keyboard handling. Only these two
 // account filters use compact labels and larger touch targets.
 export function mountAccountPicker(host, options) {
-  let value = { from: options.from, to: options.to, preset: 'today' };
+  let value = { from: options.from, to: options.to, preset: options.preset ?? 'today' };
   const picker = mountDateRangePicker(host, {
     ...options, requireCompleteRange: true,
     onApply(range) { summarize(range); options.onApply(range); }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, nextTick, onMounted, reactive, ref } from 'vue';
 import { Plus, RefreshCw, Save, ShieldCheck, Sparkles, X } from 'lucide-vue-next';
 import { AdminApiError, type AiTagModelSettings, type createAdminApi } from '../admin-api';
 
@@ -12,6 +12,8 @@ const deletingId = ref('');
 const error = ref('');
 const notice = ref('');
 const modal = ref(false);
+const editorTitle = ref<HTMLElement>();
+let opener: HTMLElement | null = null;
 const editing = ref<AiTagModelSettings>();
 const baseline = ref('');
 const form = reactive({
@@ -45,18 +47,25 @@ function setForm(model?:AiTagModelSettings) {
   baseline.value = clean();
 }
 
-function openModel(model?:AiTagModelSettings) {
+function openModel(event:MouseEvent, model?:AiTagModelSettings) {
+  opener = event?.currentTarget as HTMLElement | null;
   editing.value = model;
   setForm(model);
   error.value = '';
   notice.value = '';
   modal.value = true;
+  void nextTick(() => editorTitle.value?.focus?.());
 }
 
 function closeModal() {
   if (saving.value) return;
   modal.value = false;
   editing.value = undefined;
+  form.apiKey = '';
+  error.value = '';
+  const trigger = opener;
+  opener = null;
+  void nextTick(() => trigger?.focus());
 }
 
 async function load() {
@@ -83,11 +92,13 @@ async function save() {
   try {
     if (editing.value) await props.api.saveAiTagModelSettings(editing.value.id, payload);
     else await props.api.createAiTagModelSettings(payload);
-    await load();
-    closeModal();
   } catch (e) {
     error.value = e instanceof AdminApiError ? e.message : '标签模型保存失败，请重试。';
+    return;
   } finally { saving.value = false; }
+  closeModal();
+  notice.value = '标签分析模型保存成功。';
+  await load();
 }
 
 async function toggle(model:AiTagModelSettings) {
@@ -122,12 +133,13 @@ onMounted(load);
       </div>
       <div class="ai-tag-model-actions">
         <button class="btn" type="button" :disabled="loading" @click="load"><RefreshCw class="ui-icon" :class="{'settings-spin':loading}" aria-hidden="true"/>刷新</button>
-        <button class="btn primary" type="button" :disabled="!canWrite" @click="openModel()"><Plus class="ui-icon" aria-hidden="true"/>新增模型配置</button>
+        <button class="btn primary" type="button" :disabled="!canWrite" @click="openModel($event)"><Plus class="ui-icon" aria-hidden="true"/>新增模型配置</button>
       </div>
     </div>
     <p v-if="!canWrite" class="settings-readonly"><ShieldCheck class="ui-icon" aria-hidden="true"/>当前工号仅可查看标签模型配置。</p>
     <div class="notice compact ai-tag-model-notice"><Sparkles class="ui-icon" aria-hidden="true"/><span>此阶段只保存模型连接参数。系统分析开关保持关闭，尚未接入分析执行器。</span></div>
-    <p v-if="error" class="settings-inline-error ai-tag-model-error" role="alert">{{error}}</p>
+    <p v-if="notice" class="pricing-notice ai-tag-model-notice" role="status">{{notice}}</p>
+    <p v-if="error && !modal" class="settings-inline-error ai-tag-model-error" role="alert">{{error}}</p>
     <div v-if="loading&&!models.length" class="empty" role="status">正在读取标签模型列表…</div>
     <div v-else class="table-wrap ai-tag-model-table-wrap">
       <table>
@@ -140,7 +152,7 @@ onMounted(load);
             <td class="mono ai-tag-model-url-cell">{{model.baseUrl}}</td>
             <td><span class="status" :class="model.configured ? 'ok' : 'wait'">{{model.configured ? '已配置' : '未完成'}}</span></td>
             <td><button type="button" class="switch" :class="{on:model.status === 'active'}" role="switch" :aria-checked="model.status === 'active'" :aria-label="`启用${model.displayName}`" :disabled="!canWrite||togglingId!==''" @click="toggle(model)"><span class="switch-thumb"></span></button></td>
-            <td><div class="ai-tag-model-row-actions"><button class="link" type="button" @click="openModel(model)">编辑配置</button><button class="link danger-text" type="button" :disabled="deletingId!==''" @click="remove(model)">删除</button></div></td>
+            <td><div class="ai-tag-model-row-actions"><button class="link" type="button" @click="openModel($event, model)">编辑配置</button><button class="link danger-text" type="button" :disabled="deletingId!==''" @click="remove(model)">删除</button></div></td>
           </tr>
           <tr v-if="!models.length"><td colspan="7" class="empty">暂无标签分析模型，请新增配置。</td></tr>
         </tbody>
@@ -150,7 +162,7 @@ onMounted(load);
 
   <div v-if="modal" class="backdrop" role="presentation" @keydown.esc="closeModal">
     <section class="modal ai-tag-model-modal" role="dialog" aria-modal="true" aria-labelledby="ai-tag-model-editor-title">
-      <header class="modal-head"><h2 id="ai-tag-model-editor-title">{{editing ? '编辑 AI 标签分析模型' : '新增 AI 标签分析模型'}}</h2><button class="icon-btn" type="button" aria-label="关闭" :disabled="saving" @click="closeModal"><X class="ui-icon" aria-hidden="true"/></button></header>
+      <header class="modal-head"><h2 ref="editorTitle" tabindex="-1" id="ai-tag-model-editor-title">{{editing ? '编辑 AI 标签分析模型' : '新增 AI 标签分析模型'}}</h2><button class="icon-btn" type="button" aria-label="关闭" :disabled="saving" @click="closeModal"><X class="ui-icon" aria-hidden="true"/></button></header>
       <form class="modal-body" @submit.prevent="save">
         <div class="notice compact">密钥只写入不回显。模型启用后会停用其他标签分析模型，但当前分析执行器仍未接入。</div>
         <fieldset :disabled="!canWrite||saving" class="ai-tag-model-fieldset">
@@ -162,7 +174,6 @@ onMounted(load);
           <div class="grid-2"><label class="field">超时（毫秒）<input v-model.number="form.timeoutMs" class="input" type="number" min="1000" max="300000" step="1000" required></label><label class="field">失败重试次数<input v-model.number="form.maxRetries" class="input" type="number" min="0" max="5" required></label></div>
         </fieldset>
         <p v-if="error" class="settings-inline-error" role="alert">{{error}}</p>
-        <p v-if="notice" class="pricing-notice" role="status">{{notice}}</p>
         <footer class="modal-foot"><p class="meta">版本 {{editing?.version || '新建'}}<span v-if="editing?.updatedAt"> · 更新于 {{new Date(editing.updatedAt).toLocaleString('zh-CN')}}</span><span v-if="dirty"> · 有未保存修改</span></p><button class="btn" type="button" :disabled="saving" @click="closeModal">取消</button><button class="btn primary" type="submit" :disabled="!canWrite||saving||!valid||!dirty"><Save class="ui-icon" aria-hidden="true"/>{{saving ? '保存中…' : '保存配置'}}</button></footer>
       </form>
     </section>
