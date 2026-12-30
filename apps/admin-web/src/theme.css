@@ -426,6 +426,31 @@
 #app .app-shell .panel:has(.switch) td:nth-child(6) { width: 80px; }
 #app .app-shell .panel:has(.switch) th:nth-child(7),
 #app .app-shell .panel:has(.switch) td:nth-child(7) { width: 180px; }
+#app .tag-analysis-settings #tag-analysis-hint,
+#app .tag-analysis-settings .meta, #app .ai-tag-probe { color: var(--text); }
+#app .tag-analysis-settings .settings-tag.active { background: var(--green-soft); color: var(--green); }
+#app .app-shell .panel.ai-tag-model-settings { margin-top: 24px; }
+#app .app-shell .panel.ai-tag-model-settings table { min-width: 1030px; }
+#app .app-shell .panel.ai-tag-model-settings :is(th,td):nth-child(7) { width: 214px; }
+#app .ai-tag-model-row-actions .link { margin: 0; padding-inline: 4px; }
+#app .modal.ai-tag-model-modal { width: min(760px,100%); }
+#app .ai-tag-model-modal .modal-foot .meta { min-width: 0; margin-block: 0; line-height: 1.6; }
+#app .ai-tag-model-modal .modal-foot .btn { flex-shrink: 0; }
+@media (max-width: 760px) {
+  #app .ai-tag-model-modal .modal-foot { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  #app .ai-tag-model-modal .modal-foot .meta { grid-column: 1 / -1; }
+  #app .app-shell .panel.ai-tag-model-settings table { display: block; width: 100%; min-width: 0; }
+  #app .ai-tag-model-settings thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  #app .ai-tag-model-settings tbody { display: block; }
+  #app .ai-tag-model-settings tbody tr { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px; padding: 16px; border-top: 1px solid var(--line); }
+  #app .app-shell .panel.ai-tag-model-settings tbody tr td:nth-child(n) { grid-column: 1 / -1; width: auto; max-width: none; min-width: 0; height: auto; min-height: 0; padding: 0; border: 0; white-space: normal; }
+  #app .app-shell .panel.ai-tag-model-settings tbody tr td:first-child:not(.empty) { grid-column: 1; }
+  #app .ai-tag-model-settings td[data-label]::before { content: attr(data-label); display: inline-block; margin-inline-end: 8px; color: var(--muted); font: 12px/1.6 system-ui, sans-serif; }
+  #app .ai-tag-model-settings .ai-tag-model-url-cell { overflow: visible; }
+  #app .app-shell .panel.ai-tag-model-settings tbody tr td:nth-child(6) { grid-column: 2; grid-row: 1; }
+  #app .ai-tag-model-settings .ai-tag-model-row-actions { justify-content: space-between; gap: 4px; }
+  #app .ai-tag-model-row-actions .link { min-height: 40px; }
+}
 
 /* Keep user operations together and fit the full desktop table where possible. */
 #app .app-shell .user-summary { margin-bottom: 14px; }

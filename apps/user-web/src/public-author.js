@@ -29,6 +29,8 @@ export function publicInspiration(item, author = null) {
     liked: Boolean(item.liked), favorited: Boolean(item.favorited),
     prompt: item.public_prompt ?? item.publicPrompt ?? '', publishedAt: item.published_at ?? item.publishedAt,
     category: item.category,
+    aiTags: Array.isArray(item.ai_tags ?? item.aiTags)
+      ? (item.ai_tags ?? item.aiTags).filter(name => typeof name === 'string').slice(0, 5) : [],
     tags: Array.isArray(item.tags) ? item.tags.filter(tag => tag?.id && (tag.name || tag.slug))
       .map(({ id, slug, name }) => ({ id, slug, name })) : undefined
   };

@@ -2,7 +2,7 @@
 
 [核心数据关系](er-diagram.md) · [迁移执行说明](../../database/README.md) · [按表查看字段与外键](schema.md)
 
-本说明按活动迁移 V1 至 V55 整理。版本号允许有间隔。当前结构和数据约束由[活动 SQL](../../database/migrations)定义，归档目录只用于历史核对。
+本说明按活动迁移 V1 至 V56 整理。版本号允许有间隔。当前结构和数据约束由[活动 SQL](../../database/migrations)定义，归档目录只用于历史核对。
 
 | 领域 | 关键表 | 含义 |
 | --- | --- | --- |
@@ -17,11 +17,17 @@
 | 结果 | `generation_assets`、`generation_review_policy`、`generation_privacy_audits` | 逐张审核、对象键与清理进度，私密切换留有审计 |
 | 公开内容 | `inspiration_items`、`inspiration_favorites`、`inspiration_likes`、`author_follows`、`announcements` | 已发布快照、互动和平台公告 |
 | 模型 | `model_providers`、`models`、`model_endpoints`、`provider_credentials`、`ai_tag_model_configs`、`ai_tag_model_config` | 图片生成模型路由与隔离的标签分析模型配置。两种用途的数据不共用节点表。标签分析模型允许保存多条配置，但同时最多一个启用 |
-| 标签 | `inspiration_tags`、`inspiration_tag_aliases`、`generation_task_tags` | 系统标签字典、搜索别名及任务级结构化标签 |
+| 标签 | `inspiration_tags`、`inspiration_tag_aliases`、`generation_task_tags`、`generation_tag_analyses` | 系统标签字典、搜索别名、手选标签关联及独立的 AI 分析结果 |
 | 系统 | `image_pricing_config`、`video_pricing_config`、`system_mail_settings`、`system_email_templates`、`system_payment_settings`、`system_tag_analysis_settings` | 资费、邮件、支付及默认关闭的标签分析设置。存在配置记录不等于对应功能已开放 |
 | 追溯 | `admin_operation_audits`、`model_configuration_audits`、`ai_tag_model_configuration_audits`、`ai_tag_model_configs_audits`、`system_tag_analysis_setting_audits`、`pricing_configuration_audits`、`credential_rotation_audits` | 管理动作、配置变更和密钥轮换记录。不记录标签模型密钥明文 |
 | 消息 | `outbox_events`、`inbox_events` | 发布尝试、发布时间和消费者完成时间。通过逻辑消费者与事件 ID 唯一识别 |
 | 运行 | `operations_instance_metric_samples`、`operations_job_runs`、`generation_task_lifecycle_events`、`operations_alerts`、`operations_alert_deliveries` | 实例采样、作业、任务事件及告警投递 |
+
+## 作品标签
+
+- `generation_task_tags` 仅记录用户手选的系统标签及顺序。自动分析既不写入这张表，也不改动系统标签、别名或生图提示词。
+- `generation_tag_analyses.task_id` 是主键。每个任务的所有图片共用一行。状态由 `pending` 转为 `running`，成功后为 `succeeded`，仅此状态可保存 3～5 个有序标签。可重试错误按模型配置退避，最终失败为 `failed`。关停或任务失去分析资格时为 `skipped`。表中不复制原提示词、密钥或服务商响应。
+- `settings_version` 区分开关版本，`claim_token` 标记当前执行权，`due_at` 记录下次可领取时间或租约截止时间。关闭不删除成功结果。公开快照与原始提示词不一致时，公开接口不返回原文推导出的标签。
 
 ## 微信身份与登录配置
 

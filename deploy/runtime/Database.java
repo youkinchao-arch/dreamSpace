@@ -164,6 +164,24 @@ final class Database {
               AND to_regclass('public.generation_tasks') IS NOT NULL AND to_regclass('public.inbox_events') IS NOT NULL
               AND to_regclass('public.outbox_events') IS NOT NULL
             """), "核心表缺失，请检查数据库与恢复记录");
+        if (inventory.stream().anyMatch(entry -> entry.file.equals("V56__generation_tag_analysis.sql"))) {
+          stage = "V56 标签分析结构核验";
+          // Validate the worker's prerequisites before committing a migration or switching any node.
+          require(query(db, """
+              SELECT to_regclass('public.ai_tag_model_configs') IS NOT NULL
+                AND to_regclass('public.generation_task_lifecycle_events') IS NOT NULL
+                AND to_regclass('public.generation_tag_analyses_due_idx') IS NOT NULL
+                AND to_regclass('public.generation_privacy_audits_task_idx') IS NOT NULL
+                AND EXISTS (SELECT 1 FROM public.system_tag_analysis_settings WHERE id=1)
+                AND EXISTS (SELECT 1 FROM pg_trigger
+                  WHERE tgrelid='public.generation_tasks'::regclass
+                    AND tgname='generation_task_lifecycle_event_trigger' AND tgenabled IN ('O','A'))
+                AND (SELECT count(*) FROM pg_attribute
+                     WHERE attrelid=to_regclass('public.generation_tag_analyses') AND NOT attisdropped
+                       AND attname IN ('task_id','settings_version','model_id','model_version','status',
+                         'attempts','claim_token','due_at','tags','failure_code','created_at','updated_at'))=12
+              """), "V56 标签分析表、索引、系统设置或任务事件记录不完整，请核对恢复副本和迁移账本");
+        }
         // "bootstrap" is a management upgrade with an unchanged SQL inventory.
         // Unlike "upgrade", it cannot apply a migration missing from the ledger.
         stage = "管理账号与权限";

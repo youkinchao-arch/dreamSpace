@@ -61,6 +61,8 @@ check_host() {
   test "$(psql -XAtc 'select count(*) from dreamspace_schema_history')" -eq "$(find database/migrations -type f -name 'V*__*.sql' | wc -l)"
   test "$(psql -XAtc 'select count(*) from generation_tasks')" = 0
   test "$(psql -XAtc 'select count(*) from credit_transactions')" = 0
+  test "$(psql -XAtc 'select count(*) from generation_tag_analyses')" = 0
+  test "$(psql -XAtc 'select enabled from system_tag_analysis_settings where id=1')" = f
   for name in admin-api user-api generation-worker gateway; do
     sudo systemctl is-enabled "dreamspace-$name"
     sudo systemctl is-active "dreamspace-$name"

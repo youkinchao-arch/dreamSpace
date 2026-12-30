@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { creationPreviewLayout, galleryCountText, galleryParams } from '../src/personal-home.js';
+import { creationPreviewLayout, defaultGalleryRange, galleryCountText, galleryParams } from '../src/personal-home.js';
+
+test('all personal gallery tabs initially request all dates, including subsequent pages', () => {
+  assert.deepEqual(defaultGalleryRange, { from:'', to:'', preset:'all' });
+  for (const view of ['creations','liked','favorites','published','following']) {
+    assert.equal(galleryParams(view, defaultGalleryRange).toString(), 'limit=24');
+    assert.equal(galleryParams(view, defaultGalleryRange, 'more').toString(), 'limit=24&cursor=more');
+  }
+});
 
 test('desktop gallery fits four portrait images and two landscape images without stretching', () => {
   const portrait = creationPreviewLayout('9:16'), landscape = creationPreviewLayout('16:9');

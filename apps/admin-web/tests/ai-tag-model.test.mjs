@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createAdminApi, AdminApiError } from '../.test-dist/admin-api.js';
+import ModelSettings from '../.test-dist/components/AiTagModelSettings.js';
+import { content, element, flush, nodes, renderer } from './support/vue-renderer.mjs';
 
 const model = { id: 'model-1', displayName: '标签模型', modelCode: 'tag-default', providerCode: 'openai',
   providerName: 'OpenAI', providerModelId: 'gpt-tag-1', protocol: 'openai_chat', baseUrl: 'https://api.example.test/v1',
@@ -53,4 +55,68 @@ test('AI tag model errors are surfaced instead of treated as success', async () 
   const client = api(async () => new Response(null, { status: 409 }));
   await assert.rejects(client.toggleAiTagModelSettings('model-1', true, 3),
     error => error instanceof AdminApiError && error.status === 409);
+});
+
+async function withEditor(overrides, run) {
+  const root = element('root');
+  const app = renderer.createApp(ModelSettings, {
+    api: { aiTagModelSettings: async () => [model], ...overrides }, canWrite: true
+  });
+  const button = label => nodes(root, n => n.tag === 'button' && content(n).includes(label))[0];
+  const dialog = () => nodes(root, n => n.props.role === 'dialog')[0];
+  const submit = () => nodes(root, n => n.tag === 'form')[0].props.onSubmit({preventDefault() {}});
+  try {
+    app.mount(root);
+    await flush();
+    button('编辑配置').props.onClick();
+    await flush();
+    const field = nodes(dialog(), n => n.tag === 'input')[0];
+    field.value = '编辑后';
+    field.dispatchEvent(new Event('input'));
+    await flush();
+    await run({ root, button, dialog, submit, field });
+  } finally { app.unmount(); }
+}
+
+test('a single successful save closes the model editor and refreshes the list', async () => {
+  let saved = false, calls = 0, finish;
+  await withEditor({
+    aiTagModelSettings: async () => [saved ? { ...model, displayName: '编辑后' } : model],
+    async saveAiTagModelSettings(id, body) {
+      assert.equal(id, model.id);
+      assert.equal(body.expectedVersion, model.version);
+      calls++;
+      await new Promise(resolve => { finish = resolve; });
+      saved = true;
+    }
+  }, async ({ root, dialog, submit }) => {
+    const pending = submit();
+    submit();
+    await flush();
+    assert.ok(dialog());
+    assert.equal(calls, 1);
+    finish();
+    await pending;
+    await flush();
+    assert.equal(Boolean(dialog()), false);
+    assert.match(content(root), /编辑后/);
+    assert.match(content(root), /保存成功/);
+  });
+});
+
+test('an unsuccessful model write keeps the editable draft, a failed refresh does not resubmit it', async () => {
+  let calls = 0;
+  await withEditor({
+    aiTagModelSettings: async () => { if (calls) throw Error(); return [model]; },
+    saveAiTagModelSettings: async () => { if (++calls === 1) throw Error(); }
+  }, async ({ root, dialog, submit, field }) => {
+    await submit(); await flush();
+    assert.match(content(dialog()), /保存失败/);
+    assert.equal(field.value, '编辑后');
+    await submit(); await flush();
+    assert.equal(Boolean(dialog()), false);
+    assert.equal(calls, 2);
+    assert.match(content(root), /保存成功/);
+    assert.match(content(root), /列表读取失败/);
+  });
 });

@@ -9,15 +9,42 @@ import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 class TagAnalysisSettingsAdminControllerTest {
-  @Test void reportsDefaultOffAndExecutorUnavailableEvenWhenModelIsConfigured() {
+  @Test void configuredSupportedModelCanBeEnabledButDefaultsOff() {
     JdbcTemplate jdbc = mock(JdbcTemplate.class);
     when(jdbc.queryForMap(anyString())).thenReturn(Map.of("enabled", false, "version", 1L, "model_configured", true,
-        "updated_at", "2026-12-29T00:00:00Z"));
+        "protocol", "openai_chat", "updated_at", "2026-12-29T00:00:00Z"));
     var value = new TagAnalysisSettingsAdminController(jdbc).get();
     assertFalse(value.enabled());
-    assertFalse(value.available());
+    assertTrue(value.available());
     assertTrue(value.modelConfigured());
-    assertTrue(value.reason().contains("尚未接入"));
+    assertTrue(value.reason().contains("可以开启"));
+  }
+
+  @Test void unsupportedProtocolCannotEnableButCanAlwaysDisable() {
+    JdbcTemplate jdbc = mock(JdbcTemplate.class);
+    when(jdbc.queryForMap(anyString())).thenReturn(Map.of("enabled",false,"version",1L,"model_configured",true,"protocol","custom"));
+    var controller = new TagAnalysisSettingsAdminController(jdbc);
+    assertFalse(controller.get().available());
+    assertThrows(org.springframework.web.server.ResponseStatusException.class,
+        () -> controller.save(new TagAnalysisSettingsAdminController.TagAnalysisSettingsRequest(true, 1L), "admin-1"));
+    verify(jdbc, never()).update(anyString(), any(Object[].class));
+    when(jdbc.queryForMap(anyString())).thenReturn(Map.of("enabled",true,"version",2L));
+    controller.save(new TagAnalysisSettingsAdminController.TagAnalysisSettingsRequest(false, 2L), "admin-1");
+    verify(jdbc).update(startsWith("update system_tag_analysis_settings"), eq(false), eq("admin-1"));
+    verify(jdbc).update(contains("update generation_tag_analyses"), eq(2L));
+    verify(jdbc).update(contains("setting_audits"), any(java.util.UUID.class), eq("admin-1"),eq("{\"enabled\":true}"),eq("{\"enabled\":false}"));
+  }
+
+  @Test void enablingWritesVersionAndAuditButRepeatedStateDoesNotChangeTheEpoch() {
+    JdbcTemplate jdbc = mock(JdbcTemplate.class);
+    when(jdbc.queryForMap(anyString())).thenReturn(Map.of("enabled",false,"version",1L,"model_configured",true,"protocol","openai_chat"));
+    var controller = new TagAnalysisSettingsAdminController(jdbc);
+    controller.save(new TagAnalysisSettingsAdminController.TagAnalysisSettingsRequest(true,1L), "admin-1");
+    verify(jdbc).update(contains("version=version+1"),eq(true),eq("admin-1"));
+    verify(jdbc).update(contains("setting_audits"),any(java.util.UUID.class),eq("admin-1"),eq("{\"enabled\":false}"),eq("{\"enabled\":true}"));
+    when(jdbc.queryForMap(anyString())).thenReturn(Map.of("enabled",true,"version",2L,"model_configured",true,"protocol","openai_chat"));
+    controller.save(new TagAnalysisSettingsAdminController.TagAnalysisSettingsRequest(true,2L), "admin-1");
+    verify(jdbc,times(1)).update(contains("version=version+1"),eq(true),eq("admin-1"));
   }
 
   @Test void refusesEnableWithoutAnyWrite() {

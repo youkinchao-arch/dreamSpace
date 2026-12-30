@@ -3,6 +3,7 @@ package com.dreamspace.user.profile;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -29,14 +30,15 @@ public class PersonalHomeService {
                t.resolution,t.image_count,t.is_private,
                t.image_parameters->>'quality' as quality,t.image_parameters->>'outputFormat' as output_format,a.pixel_width,a.pixel_height,a.content_type,
                (not t.is_private and exists(select 1 from inspiration_items i where i.asset_id=a.id
-                  and i.publish_status='published' and i.review_status='approved')) as published
-        """ + visible + page, (rs, index) -> {
+                  and i.publish_status='published' and i.review_status='approved')) as published,
+        """ + ArtworkTags.OWNER_COLUMNS + visible + page, (rs, index) -> {
           UUID assetId = rs.getObject("id", UUID.class);
           return new Creation(assetId, rs.getObject("task_id", UUID.class), rs.getObject("session_id", UUID.class),
               rs.getInt("asset_index"), rs.getString("prompt"), rs.getString("aspect_ratio"), rs.getString("resolution"),
               rs.getInt("image_count"), rs.getTimestamp("created_at").toInstant(), rs.getBoolean("is_private"),
               rs.getBoolean("published"), "/api/user/generation/assets/" + assetId + "/download",
-              rs.getString("quality"), rs.getString("output_format"), rs.getObject("pixel_width", Integer.class), rs.getObject("pixel_height", Integer.class), rs.getString("content_type"));
+              rs.getString("quality"), rs.getString("output_format"), rs.getObject("pixel_width", Integer.class), rs.getObject("pixel_height", Integer.class), rs.getString("content_type"),
+              ArtworkTags.manual(rs.getString("tags_json")), ArtworkTags.analyzed(rs.getString("ai_tags_json")));
         }, arguments.toArray());
     List<Creation> items = List.copyOf(rows.subList(0, Math.min(rows.size(), query.limit())));
     String next = rows.size() > query.limit()
@@ -48,6 +50,7 @@ public class PersonalHomeService {
   public record Creation(UUID assetId, UUID taskId, UUID sessionId, int assetIndex, String prompt,
       String aspectRatio, String resolution, int imageCount, Instant createdAt, boolean privateContent,
       boolean published, String imageUrl,
-      String quality, String outputFormat, Integer pixelWidth, Integer pixelHeight, String contentType) {}
+      String quality, String outputFormat, Integer pixelWidth, Integer pixelHeight, String contentType,
+      List<Map<String,Object>> tags, List<String> aiTags) {}
   public record CreationsPage(List<Creation> items, String nextCursor, long total, boolean timeFiltered) {}
 }

@@ -1,6 +1,7 @@
 package com.dreamspace.admin.models;
 
 import com.dreamspace.shared.security.CredentialCipher;
+import com.dreamspace.shared.tags.TagAnalysisClient;
 import java.net.URI;
 import java.security.MessageDigest;
 import java.sql.ResultSet;
@@ -8,8 +9,10 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Semaphore;
 import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Transactional;
@@ -23,14 +26,22 @@ import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.server.ResponseStatusException;
 
 /** Configuration storage for tag analysis only. It never writes to image-generation routing tables. */
 @RestController
 @RequestMapping("/api/admin/models/ai-tag-analysis")
 public class AiTagModelAdminController {
+  // Keep the sanitized model error code ahead of the global auth fallback.
+  @Order(0)
+  @RestControllerAdvice(assignableTypes = AiTagModelAdminController.class)
+  public static class Errors extends ModelAdminErrorHandler {}
+
   private final JdbcTemplate jdbc;
   private final CredentialCipher cipher;
+  private final Semaphore probes = new Semaphore(1);
+  private static final String SAMPLE = "一只橘猫坐在窗台上，清晨的阳光洒进房间，水彩插画，温暖柔和的色调。";
 
   public AiTagModelAdminController(JdbcTemplate jdbc,
       @Value("${dream-space.admin.credential-encryption-key:}") String activeKey,
@@ -107,6 +118,8 @@ public class AiTagModelAdminController {
   public AiTagModelConfigView createConfig(@RequestBody AiTagModelConfigRequest request,
       @RequestAttribute(name="dreamspace.admin.employeeNo", required=false) String employeeNo) {
     validateConfigRequest(request, true);
+    boolean analyzing = lockAnalysisSettings();
+    validateActiveModel(analyzing, false, request.enabled(), request.protocol());
     String actor = actor(employeeNo);
     String modelCode = identifier(request.modelCode(), "内部模型编码");
     if (jdbc.queryForObject("select count(*) from ai_tag_model_configs where model_code=?", Long.class, modelCode) > 0) {
@@ -124,7 +137,7 @@ public class AiTagModelAdminController {
     String encrypted = encrypt(requiredKey(request.apiKey()));
     String status = Boolean.TRUE.equals(request.enabled()) ? "active" : "disabled";
     String before = null;
-    if ("active".equals(status)) jdbc.update("update ai_tag_model_configs set status='disabled',version=version+1,updated_by=?,updated_at=now()", actor);
+    if ("active".equals(status)) deactivateCurrent(actor);
     jdbc.update("""
         insert into ai_tag_model_configs(id,display_name,model_code,provider_code,provider_name,
           provider_model_id,protocol,base_url,encrypted_api_key,timeout_ms,max_retries,status,
@@ -143,6 +156,7 @@ public class AiTagModelAdminController {
   public AiTagModelConfigView updateConfig(@PathVariable UUID id, @RequestBody AiTagModelConfigRequest request,
       @RequestAttribute(name="dreamspace.admin.employeeNo", required=false) String employeeNo) {
     validateConfigRequest(request, false);
+    boolean analyzing = lockAnalysisSettings();
     String actor = actor(employeeNo);
     Map<String,Object> current = configRow(id);
     long currentVersion = ((Number) current.get("version")).longValue();
@@ -167,8 +181,9 @@ public class AiTagModelAdminController {
     String encrypted = suppliedKey == null ? String.valueOf(current.get("encrypted_api_key")) : encrypt(suppliedKey);
     String before = snapshot(current);
     String status = Boolean.TRUE.equals(request.enabled()) ? "active" : "disabled";
-    jdbc.queryForList("select id from ai_tag_model_configs for update");
-    if ("active".equals(status)) jdbc.update("update ai_tag_model_configs set status='disabled',updated_by=?,updated_at=now() where id<>?", actor, id);
+    boolean active = "active".equals(current.get("status"));
+    validateActiveModel(analyzing, active, request.enabled(), protocol);
+    if (!active && request.enabled()) deactivateCurrent(actor);
     jdbc.update("""
         update ai_tag_model_configs set display_name=?,model_code=?,provider_code=?,provider_name=?,
           provider_model_id=?,protocol=?,base_url=?,encrypted_api_key=?,timeout_ms=?,max_retries=?,
@@ -186,6 +201,7 @@ public class AiTagModelAdminController {
   public AiTagModelConfigView toggleConfig(@PathVariable UUID id, @RequestBody ToggleConfigRequest request,
       @RequestAttribute(name="dreamspace.admin.employeeNo", required=false) String employeeNo) {
     if (request == null || request.enabled() == null) throw bad("必须填写启用状态");
+    boolean analyzing = lockAnalysisSettings();
     String actor = actor(employeeNo);
     Map<String,Object> current = configRow(id);
     long version = ((Number) current.get("version")).longValue();
@@ -193,8 +209,9 @@ public class AiTagModelAdminController {
       throw new ResponseStatusException(HttpStatus.CONFLICT, "标签分析模型配置已被其他管理员更新，请刷新后重试");
     }
     String before = snapshot(current);
-    jdbc.queryForList("select id from ai_tag_model_configs for update");
-    if (request.enabled()) jdbc.update("update ai_tag_model_configs set status='disabled',updated_by=?,updated_at=now() where id<>?", actor, id);
+    boolean active = "active".equals(current.get("status"));
+    validateActiveModel(analyzing, active, request.enabled(), (String) current.get("protocol"));
+    if (!active && request.enabled()) deactivateCurrent(actor);
     jdbc.update("update ai_tag_model_configs set status=?,version=version+1,updated_by=?,updated_at=now() where id=?",
         request.enabled() ? "active" : "disabled", actor, id);
     AiTagModelConfigView after = configById(id);
@@ -207,6 +224,7 @@ public class AiTagModelAdminController {
   @Transactional
   public void deleteConfig(@PathVariable UUID id,
       @RequestAttribute(name="dreamspace.admin.employeeNo", required=false) String employeeNo) {
+    lockAnalysisSettings();
     String actor = actor(employeeNo);
     Map<String,Object> current = configRow(id);
     if ("active".equals(current.get("status"))) throw bad("启用中的模型不能删除，请先停用");
@@ -216,6 +234,53 @@ public class AiTagModelAdminController {
     audit(id, modelCode, actor, before, "{\"deleted\":true,\"modelCode\":\"" + safeJson(modelCode) + "\"}");
     syncLegacySingleton();
   }
+
+  // Always lock the singleton first so settings and model changes see the same active model.
+  private boolean lockAnalysisSettings() {
+    return Boolean.TRUE.equals(jdbc.queryForObject("select enabled from system_tag_analysis_settings where id=1 for update", Boolean.class));
+  }
+
+  private void validateActiveModel(boolean analyzing, boolean active, boolean enable, String protocol) {
+    if (analyzing && ((active && !enable) || (enable && !"openai_chat".equals(protocol)))) {
+      throw new ResponseStatusException(HttpStatus.CONFLICT,
+          "自动分析已开启，请先启用另一个兼容模型，或到系统设置关闭自动分析。");
+    }
+  }
+
+  private void deactivateCurrent(String actor) {
+    jdbc.update("update ai_tag_model_configs set status='disabled',version=version+1,updated_by=?,updated_at=now() where status='active'", actor);
+  }
+
+  /** Fixed synthetic input only. This does not enable the model or submit a generation job. */
+  @PostMapping("/{id}/test")
+  public ProbeResult testConfig(@PathVariable UUID id, @RequestBody ProbeRequest request) {
+    if (request == null || request.expectedVersion() == null) throw bad("请刷新模型列表后重试");
+    if (!probes.tryAcquire()) throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "已有分析测试进行中，请稍后重试。");
+    try {
+      var model = jdbc.queryForMap("""
+          select version,protocol,base_url,provider_model_id,encrypted_api_key,timeout_ms
+          from ai_tag_model_configs where id=?
+          """, id);
+      if (!request.expectedVersion().equals(model.get("version")))
+        throw new ResponseStatusException(HttpStatus.CONFLICT, "模型配置已更新，请刷新列表后重试。");
+      if (!"openai_chat".equals(model.get("protocol"))) throw bad("该协议暂不支持测试分析。");
+      if (model.get("encrypted_api_key") == null) throw bad("请先保存完整的模型配置。");
+      long start = System.nanoTime();
+      var tags = new TagAnalysisClient(cipher).analyze((String)model.get("base_url"), (String)model.get("provider_model_id"),
+          (String)model.get("encrypted_api_key"), (int)model.get("timeout_ms"), SAMPLE);
+      return new ProbeResult(SAMPLE, tags, (System.nanoTime() - start) / 1_000_000);
+    } catch (EmptyResultDataAccessException missing) {
+      throw new ResponseStatusException(HttpStatus.NOT_FOUND, "标签分析模型不存在");
+    } catch (TagAnalysisClient.Failure failure) {
+      // Business validation failures must retain their safe explanation through gateway error pages.
+      throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, failure.getMessage());
+    } finally {
+      probes.release();
+    }
+  }
+
+  public record ProbeRequest(Long expectedVersion) {}
+  public record ProbeResult(String sample, List<String> tags, long durationMs) {}
 
   private void validateConfigRequest(AiTagModelConfigRequest request, boolean creating) {
     if (request == null) throw bad("缺少 AI 标签分析模型配置");

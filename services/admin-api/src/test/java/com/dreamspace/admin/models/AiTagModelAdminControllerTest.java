@@ -13,6 +13,21 @@ import org.springframework.jdbc.core.JdbcTemplate;
 class AiTagModelAdminControllerTest {
   private String key() { return Base64.getEncoder().encodeToString(new byte[32]); }
 
+  @Test void rejectsStaleOrUnsupportedProbesAndDeactivationDuringAnalysis() {
+    JdbcTemplate jdbc = mock(JdbcTemplate.class);
+    UUID id = UUID.randomUUID();
+    var controller = new AiTagModelAdminController(jdbc, key(), "");
+    when(jdbc.queryForMap(anyString(),eq(id))).thenReturn(Map.of("status","active","protocol","custom","version",2L));
+    when(jdbc.queryForObject(contains("system_tag_analysis_settings"),eq(Boolean.class))).thenReturn(true);
+    assertEquals(409, assertThrows(org.springframework.web.server.ResponseStatusException.class, () ->
+        controller.testConfig(id,new AiTagModelAdminController.ProbeRequest(1L))).getStatusCode().value());
+    assertEquals(400, assertThrows(org.springframework.web.server.ResponseStatusException.class, () ->
+        controller.testConfig(id,new AiTagModelAdminController.ProbeRequest(2L))).getStatusCode().value());
+    assertEquals(409, assertThrows(org.springframework.web.server.ResponseStatusException.class, () ->
+        controller.toggleConfig(id,new AiTagModelAdminController.ToggleConfigRequest(false,2L),"admin")).getStatusCode().value());
+    verify(jdbc, never()).update(anyString(), any(Object[].class));
+  }
+
   @Test void storesEncryptedSecretAndReturnsOnlyConfiguredBoolean() {
     JdbcTemplate jdbc = mock(JdbcTemplate.class);
     String key = key();

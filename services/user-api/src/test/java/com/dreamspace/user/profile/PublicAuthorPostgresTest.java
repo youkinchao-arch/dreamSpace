@@ -41,6 +41,43 @@ class PublicAuthorPostgresTest {
   }
   UUID published(UUID uid) {return work(uid,false,"published","approved","approved",false,false);}
 
+  @Test void freeTagsFollowThePublicPromptAndOwnerVisibilityWithoutEnteringSearchOrSystemTags() {
+    UUID id = published(owner);
+    UUID task = jdbc.queryForObject("select a.task_id from generation_assets a join inspiration_items i on i.asset_id=a.id where i.id=?",UUID.class,id);
+    jdbc.update("insert into generation_task_tags(task_id,tag_id,position) select ?,id,0 from inspiration_tags where slug='design'",task);
+    jdbc.update("""
+        insert into generation_tag_analyses(task_id,settings_version,status,attempts,tags)
+        values(?,2,'succeeded',1,array['夜景','暖色调','胶片感'])
+        """,task);
+    var expected = List.of("夜景","暖色调","胶片感");
+    var home = new PersonalHomeService(jdbc);
+    var query = new GalleryQuery(null,24,null,null);
+    var own = home.creations(owner,query).items().getFirst();
+    assertEquals(expected, own.aiTags());
+    assertEquals("design",own.tags().getFirst().get("slug"));
+    assertTrue(home.creations(other,query).items().isEmpty());
+    assertEquals(List.of(),authors.inspirationDetail(id,k->true).get("ai_tags"));
+    assertTrue(authors.works(owner,null,24).items().getFirst().aiTags().isEmpty());
+    jdbc.update("update generation_tasks set prompt='PUBLIC PROMPT' where id=?",task);
+    var detail = authors.inspirationDetail(id,k->true);
+    assertEquals(expected,detail.get("ai_tags"));
+    assertFalse(detail.containsKey("ai_tags_json"));
+    assertEquals(detail,authors.inspirationFeed("recommended",null,null,null,24).items().getFirst());
+    assertEquals(expected,authors.works(owner,null,24).items().getFirst().aiTags());
+    var social = new com.dreamspace.user.social.SocialService(jdbc);
+    social.like(other,id,true);
+    social.favorite(other,id,true);
+    for (var saved : List.of(social.saved(other,"liked",query),social.saved(other,"favorites",query),social.published(owner,query))) {
+      assertEquals(expected,saved.items().getFirst().aiTags());
+      assertEquals(own.tags(),saved.items().getFirst().tags());
+    }
+    assertTrue(authors.inspirationFeed("recommended",null,"胶片感",null,24).items().isEmpty());
+    assertTrue(authors.inspirationTagSuggestions("recommended","胶片感",10).isEmpty());
+    jdbc.update("update generation_tasks set is_private=true where id=?",task);
+    assertThrows(ResponseStatusException.class,()->authors.inspirationDetail(id,k->true));
+    assertTrue(social.saved(other,"liked",query).items().isEmpty());
+  }
+
   @Test void sharedDetailUsesInspirationIdAndFeedProjectionWithoutExposingStorageOrPersonalFields() {
     var visible = published(owner);
     var asset = jdbc.queryForObject("select asset_id from inspiration_items where id=?",UUID.class,visible);

@@ -1,3 +1,4 @@
+import { renderArtworkTags } from './artwork-tags.js';
 import { draftFromWork, workSettings, fileDescription, imageMime, imageExtension, downloadWork } from './work-image.js';
 import { dateHtml, errorText, t, h, bindText, bindAttr, getLocale, onLocaleChange, refreshMessages, formatDate, displayValue, apiError, UiError } from './i18n.js';
 import { createPaymentUi, paymentReturnOrder, paypalReturnContext } from './payment-ui.js';
@@ -871,17 +872,7 @@ const demoArtworks = [
       bindAttr(authorLink, 'aria-label', () => t("profile.viewNamedAuthor", {p0: item.authorIsDefault?t('profile.creator'):item.author}));
       document.getElementById('detailTitle').textContent = item.title;
       bindText(document.getElementById('detailDate'), () => item.publishedAt ? (t("explore.publishedDate", {p0: new Date(item.publishedAt).toLocaleDateString(getLocale())})) : (t("explore.publicInspiration")));
-      const detailTagsSection = document.getElementById('detailTagsSection'), detailTags = document.getElementById('detailTags');
-      detailTags.replaceChildren();
-      const tags = Array.isArray(item.tags) ? item.tags : [];
-      detailTagsSection.classList.toggle('hidden', !tags.length);
-      for (const tag of tags) {
-        const chip = document.createElement('button');
-        chip.type = 'button'; chip.className = 'detail-tag-chip'; chip.textContent = `#${tag.name || tag.slug}`;
-        chip.title = chip.textContent;
-        chip.addEventListener('click', () => selectInspirationTag(tag, true));
-        detailTags.append(chip);
-      }
+      renderArtworkTags(document.getElementById('detailTagsSection'), item, tag => selectInspirationTag(tag, true));
       document.getElementById('detailPrompt').textContent = item.prompt;
       document.getElementById('detailPrompt').classList.add('prompt-text-collapsed');
       document.getElementById('detailPromptToggle').classList.add('hidden');
@@ -2647,6 +2638,7 @@ const demoArtworks = [
       state, request: (url, options) => window.fetch(url, { signal: lifecycle.signal, ...options }),
       signal: lifecycle.signal, showToast, refreshBalance,
       onEditProfile: openProfile, onUnauthorized: expireAccount,
+      onSelectTag: tag => selectInspirationTag(tag, true),
       onOpenAuthor: authorId => { void openAuthorPage(authorId); },
       onOpenTask: async item => {
         const token = state.authToken;

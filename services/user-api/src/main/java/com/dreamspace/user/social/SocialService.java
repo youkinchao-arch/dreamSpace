@@ -1,5 +1,6 @@
 package com.dreamspace.user.social;
 
+import com.dreamspace.user.profile.ArtworkTags;
 import com.dreamspace.user.profile.GalleryQuery;
 import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
@@ -7,6 +8,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -112,14 +114,15 @@ public class SocialService {
                case when u.avatar_object_key is not null then '/api/user/authors/' || u.id || '/avatar' end as author_avatar_url,
                (select count(*) from inspiration_likes x where x.inspiration_id=i.id) as like_count,
                (select count(*) from inspiration_favorites x where x.inspiration_id=i.id) as favorite_count,
-        """ + sortTime + " as sort_time," + flags + visible + page,
+        """ + ArtworkTags.PUBLIC_COLUMNS + "," + sortTime + " as sort_time," + flags + visible + page,
         (rs, n) -> new WorkRow(new SavedWork(rs.getObject("id", UUID.class), rs.getString("title"),
             rs.getString("public_prompt"), rs.getString("aspect_ratio"), rs.getString("resolution"),
             (Integer) rs.getObject("image_count"), rs.getTimestamp("published_at").toInstant(), rs.getString("image_url"),
             rs.getObject("author_id", UUID.class), rs.getString("author_nickname"), rs.getString("author_avatar_url"),
             rs.getLong("like_count"), rs.getLong("favorite_count"), rs.getBoolean("liked"), rs.getBoolean("favorited"),
             rs.getString("quality"), rs.getString("output_format"), rs.getObject("pixel_width", Integer.class),
-            rs.getObject("pixel_height", Integer.class), rs.getString("content_type")), rs.getTimestamp("sort_time").toInstant()),
+            rs.getObject("pixel_height", Integer.class), rs.getString("content_type"),
+            ArtworkTags.manual(rs.getString("tags_json")), ArtworkTags.analyzed(rs.getString("ai_tags_json"))), rs.getTimestamp("sort_time").toInstant()),
         args.toArray());
     var items = rows.stream().limit(query.limit()).map(WorkRow::work).toList();
     String next = null;
@@ -157,7 +160,8 @@ public class SocialService {
   public record Status(UUID inspirationId,long likeCount,long favoriteCount,boolean liked,boolean favorited) {}
   public record FollowStatus(UUID authorId,long followerCount,long followingCount,boolean following) {}
   public record SavedWork(UUID id,String title,String publicPrompt,String aspectRatio,String resolution,Integer imageCount,Instant publishedAt,String imageUrl,UUID authorId,String authorNickname,String authorAvatarUrl,long likeCount,long favoriteCount,boolean liked,boolean favorited,
-      String quality, String outputFormat, Integer pixelWidth, Integer pixelHeight, String contentType) {}
+      String quality, String outputFormat, Integer pixelWidth, Integer pixelHeight, String contentType,
+      List<Map<String,Object>> tags, List<String> aiTags) {}
   public record SavedPage(List<SavedWork> items, String nextCursor, long total) {}
   public record FollowedAuthor(UUID id,String nickname,String biography,String avatarUrl,Instant followedAt) {}
   public record FollowPage(List<FollowedAuthor> items,String nextCursor) {}

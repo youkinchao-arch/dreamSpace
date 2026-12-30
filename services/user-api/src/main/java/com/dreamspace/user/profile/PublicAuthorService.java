@@ -1,7 +1,5 @@
 package com.dreamspace.user.profile;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -35,17 +33,12 @@ public class PublicAuthorService {
         + "t.image_parameters->>'quality' as quality,t.image_parameters->>'outputFormat' as output_format,a.pixel_width,a.pixel_height,a.content_type,"
         + "'/api/user/inspirations/' || i.asset_id || '/image' as image_url,u.id as author_id," + NAME + " as author_nickname," + AVATAR + " as author_avatar_url,"
         + "(select count(*) from inspiration_likes x where x.inspiration_id=i.id) as like_count,(select count(*) from inspiration_favorites x where x.inspiration_id=i.id) as favorite_count,"
-        + "coalesce((select jsonb_agg(jsonb_build_object('id',tag.id,'slug',tag.slug,'name',tag.name) order by task_tag.position,tag.name) "
-        + "from generation_task_tags task_tag join inspiration_tags tag on tag.id=task_tag.tag_id and tag.status='active' where task_tag.task_id=t.id),'[]'::jsonb)::text as tags_json";
-  private final ObjectMapper json;
-  private static final TypeReference<List<Map<String,Object>>> TAG_LIST = new TypeReference<>() {};
+        + ArtworkTags.PUBLIC_COLUMNS;
   private static final Map<String,String> CATEGORY_NAMES = Map.of(
       "design", "设计", "portrait", "人像", "anime", "动漫",
       "photography", "摄影", "illustration", "插画");
 
-  public PublicAuthorService(JdbcTemplate jdbc) { this(jdbc, new ObjectMapper()); }
-  @org.springframework.beans.factory.annotation.Autowired
-  public PublicAuthorService(JdbcTemplate jdbc, ObjectMapper json) { this.jdbc = jdbc; this.json = json; }
+  public PublicAuthorService(JdbcTemplate jdbc) { this.jdbc = jdbc; }
 
   public List<Map<String,Object>> feed() {
     // Preserve the established snake_case feed contract and ordering; only add public author fields.
@@ -177,15 +170,9 @@ public class PublicAuthorService {
     var item = new LinkedHashMap<String,Object>(row);
     item.remove("sort_order");
     item.remove("created_at");
-    Object raw = item.remove("tags_json");
-    try { item.put("tags", raw == null ? List.of() : json.readValue(String.valueOf(raw), TAG_LIST)); }
-    catch (Exception ignored) { item.put("tags", List.of()); }
+    item.put("tags", ArtworkTags.manual((String)item.remove("tags_json")));
+    item.put("ai_tags", ArtworkTags.analyzed((String)item.remove("ai_tags_json")));
     return item;
-  }
-
-  private List<Map<String,Object>> parseTags(String raw) {
-    try { return raw == null ? List.of() : json.readValue(raw, TAG_LIST); }
-    catch (Exception ignored) { return List.of(); }
   }
 
   private String normalizeCategory(String category) {
@@ -241,15 +228,13 @@ public class PublicAuthorService {
         select i.id,i.title,i.public_prompt,i.aspect_ratio,i.resolution,i.image_count,
                t.image_parameters->>'quality' as quality,t.image_parameters->>'outputFormat' as output_format,a.pixel_width,a.pixel_height,a.content_type,
                i.category,
-               coalesce((select jsonb_agg(jsonb_build_object('id',tag.id,'slug',tag.slug,'name',tag.name) order by task_tag.position,tag.name)
-                 from generation_task_tags task_tag join inspiration_tags tag on tag.id=task_tag.tag_id and tag.status='active' where task_tag.task_id=t.id),'[]'::jsonb)::text as tags_json,
                coalesce(i.published_at,i.created_at) as published_at,
-               '/api/user/inspirations/' || i.asset_id || '/image' as image_url
-        """ + FROM + VISIBLE + " and u.id=?" + after + " order by coalesce(i.published_at,i.created_at) desc,i.id desc limit ?",
+               '/api/user/inspirations/' || i.asset_id || '/image' as image_url,
+        """ + ArtworkTags.PUBLIC_COLUMNS + FROM + VISIBLE + " and u.id=?" + after + " order by coalesce(i.published_at,i.created_at) desc,i.id desc limit ?",
         (rs,n) -> new Work(rs.getObject("id",UUID.class),rs.getString("title"),rs.getString("public_prompt"),
             rs.getString("aspect_ratio"),rs.getString("resolution"),(Integer)rs.getObject("image_count"),rs.getTimestamp("published_at").toInstant(),rs.getString("image_url"),
             rs.getString("quality"), rs.getString("output_format"), rs.getObject("pixel_width", Integer.class), rs.getObject("pixel_height", Integer.class), rs.getString("content_type"),
-            rs.getString("category"), parseTags(rs.getString("tags_json"))),args.toArray());
+            rs.getString("category"), ArtworkTags.manual(rs.getString("tags_json")), ArtworkTags.analyzed(rs.getString("ai_tags_json"))),args.toArray());
     boolean more=rows.size()>limit; List<Work> items=List.copyOf(rows.subList(0,Math.min(limit,rows.size()))); String next=null;
     if (more) { var last=items.getLast(); next=Base64.getUrlEncoder().withoutPadding().encodeToString((last.publishedAt()+","+last.id()).getBytes(StandardCharsets.UTF_8)); }
     return new WorksPage(items,next,count(id));
@@ -267,7 +252,7 @@ public class PublicAuthorService {
   public record Author(UUID id,String nickname,String biography,String avatarUrl,long publishedCount,long followerCount,long followingCount) {}
   public record Work(UUID id,String title,String publicPrompt,String aspectRatio,String resolution,Integer imageCount,Instant publishedAt,String imageUrl,
                      String quality, String outputFormat, Integer pixelWidth, Integer pixelHeight, String contentType, String category,
-                     List<Map<String,Object>> tags) {}
+                     List<Map<String,Object>> tags, List<String> aiTags) {}
   public record WorksPage(List<Work> items,String nextCursor,long total) {}
   public record InspirationPage(List<Map<String,Object>> items, String nextCursor) {}
 }

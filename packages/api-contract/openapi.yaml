@@ -536,6 +536,74 @@ paths:
       responses:
         '204': { description: Session invalidated }
         '401': { description: Authentication required }
+  /api/admin/system-settings/tag-analysis:
+    get:
+      operationId: getTagAnalysisSettings
+      security: [{ bearerAuth: [] }]
+      description: Requires system_settings.read. Availability checks configuration only and never contacts a provider.
+      responses:
+        '200':
+          description: Current switch and model readiness
+          content: { application/json: { schema: { $ref: '#/components/schemas/TagAnalysisSettings' } } }
+        '401': { description: Authentication required }
+        '403': { description: Settings access denied }
+    put:
+      operationId: saveTagAnalysisSettings
+      security: [{ bearerAuth: [] }]
+      description: Requires system_settings.write. Enabling applies only to new tasks. Disabling cancels unfinished analyses and retains successful results.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled, expectedVersion]
+              properties:
+                enabled: { type: boolean }
+                expectedVersion: { type: integer, format: int64, minimum: 1 }
+      responses:
+        '200':
+          description: Current configuration after saving
+          content: { application/json: { schema: { $ref: '#/components/schemas/TagAnalysisSettings' } } }
+        '400': { description: Invalid settings }
+        '401': { description: Authentication required }
+        '403': { description: Settings access denied }
+        '409': { description: Version conflict or no active compatible model }
+  /api/admin/models/ai-tag-analysis/{id}/test:
+    post:
+      operationId: testAiTagModel
+      security: [{ bearerAuth: [] }]
+      description: Requires models.write. Sends a fixed synthetic sample once, regardless of switch state. Provider fees may apply. Does not create a generation or persist tags.
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expectedVersion]
+              properties:
+                expectedVersion: { type: integer, format: int64, minimum: 1 }
+      responses:
+        '200':
+          description: Sample, extracted labels and elapsed time
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sample, tags, durationMs]
+                properties:
+                  sample: { type: string }
+                  tags: { $ref: '#/components/schemas/AnalyzedTags', minItems: 3 }
+                  durationMs: { type: integer, format: int64, minimum: 0 }
+        '400': { description: Missing key, invalid version or unsupported protocol }
+        '401': { description: Authentication required }
+        '403': { description: Model write access denied }
+        '404': { description: Missing model }
+        '409': { description: Model configuration changed }
+        '422': { description: Safe diagnostic without provider response or credentials }
+        '429': { description: An analysis test is already running }
   /api/admin/system-settings/wechat-login:
     get:
       operationId: getWechatLoginSettings
@@ -1547,10 +1615,30 @@ components:
         avatarAvailable: { type: boolean }
         nickname: { type: string, description: Fallback display name contains no email; derived at read time for existing accounts }
         biography: { type: string }
+    TagAnalysisSettings:
+      type: object
+      required: [enabled, available, modelConfigured, reason, version, updatedBy, updatedAt]
+      properties:
+        enabled: { type: boolean }
+        available: { type: boolean, description: A complete compatible model is active }
+        modelConfigured: { type: boolean }
+        reason: { type: string }
+        version: { type: integer, format: int64, minimum: 1 }
+        updatedBy: { type: string }
+        updatedAt: { type: string }
+    AnalyzedTags:
+      type: array
+      description: Display-only labels ordered by relevance. Empty when unavailable or withheld. No system tag IDs.
+      uniqueItems: true
+      maxItems: 5
+      anyOf: [{ maxItems: 0 }, { minItems: 3 }]
+      items: { type: string, minLength: 1, maxLength: 24 }
     OwnCreation:
       type: object
-      required: [assetId, taskId, assetIndex, prompt, aspectRatio, resolution, imageCount, createdAt, privateContent, published, imageUrl]
+      required: [assetId, taskId, assetIndex, prompt, aspectRatio, resolution, imageCount, createdAt, privateContent, published, imageUrl, tags, aiTags]
       properties:
+        tags: { type: array, maxItems: 5, items: { $ref: '#/components/schemas/PublicInspirationTag' } }
+        aiTags: { $ref: '#/components/schemas/AnalyzedTags' }
         quality: { type: [string, 'null'], enum: [auto, low, medium, high, null] }
         outputFormat: { type: [string, 'null'], enum: [png, jpeg, webp, null] }
         pixelWidth: { type: [integer, 'null'], minimum: 1 }
@@ -1952,9 +2040,10 @@ components:
         nextCursor: { type: [string, 'null'] }
     DiscoveredInspiration:
       $ref: '#/components/schemas/UserInspiration'
-      required: [category, tags]
+      required: [category, tags, ai_tags]
       properties:
         category: { type: string }
+        ai_tags: { $ref: '#/components/schemas/AnalyzedTags' }
         tags: { type: array, maxItems: 5, items: { $ref: '#/components/schemas/PublicInspirationTag' } }
     PublicAuthor:
       type: object
@@ -1970,15 +2059,16 @@ components:
         followingCount: { type: integer, format: int64, minimum: 0 }
     PublicAuthorWork:
       $ref: '#/components/schemas/PublicWorkFields'
-      required: [category, tags]
+      required: [category]
       properties:
         category: { type: string }
-        tags: { type: array, maxItems: 5, items: { $ref: '#/components/schemas/PublicInspirationTag' } }
       unevaluatedProperties: false
     PublicWorkFields:
       type: object
-      required: [id, title, publicPrompt, aspectRatio, resolution, imageCount, publishedAt, imageUrl]
+      required: [id, title, publicPrompt, aspectRatio, resolution, imageCount, publishedAt, imageUrl, tags, aiTags]
       properties:
+        tags: { type: array, maxItems: 5, items: { $ref: '#/components/schemas/PublicInspirationTag' } }
+        aiTags: { $ref: '#/components/schemas/AnalyzedTags' }
         quality: { type: [string, 'null'], enum: [auto, low, medium, high, null] }
         outputFormat: { type: [string, 'null'], enum: [png, jpeg, webp, null] }
         pixelWidth: { type: [integer, 'null'], minimum: 1 }

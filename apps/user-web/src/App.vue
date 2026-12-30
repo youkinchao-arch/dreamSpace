@@ -126,7 +126,12 @@ onUnmounted(() => { dispose?.(); });
     </main>
 
     <AccountCenter><RewardActions ref="rewards" /></AccountCenter>
-    <div class="legal-backdrop hidden" id="creationDetailBackdrop" role="dialog" aria-modal="true" aria-labelledby="creationDetailTitle"><section class="legal-dialog creation-detail-dialog"><header class="legal-header"><h2 id="creationDetailTitle">{{ t('profile.workDetails') }}</h2><button class="icon-btn" id="creationDetailClose" type="button" :aria-label="t('profile.closeWork')"><i data-lucide="x" aria-hidden="true"></i></button></header><div class="creation-detail-layout"><div class="creation-detail-stage"><img id="creationDetailImage" :alt="t('profile.workPreview')"></div><section class="creation-detail-info"><div class="home-work-status" id="creationDetailStatus"></div><h3>{{ t('generation.imagePrompt') }}</h3><p class="creation-detail-prompt" id="creationDetailPrompt" v-once></p><dl class="creation-detail-parameters">
+    <div class="legal-backdrop hidden" id="creationDetailBackdrop" role="dialog" aria-modal="true" aria-labelledby="creationDetailTitle"><section class="legal-dialog creation-detail-dialog"><header class="legal-header"><h2 id="creationDetailTitle">{{ t('profile.workDetails') }}</h2><button class="icon-btn" id="creationDetailClose" type="button" :aria-label="t('profile.closeWork')"><i data-lucide="x" aria-hidden="true"></i></button></header><div class="creation-detail-layout"><div class="creation-detail-stage"><img id="creationDetailImage" :alt="t('profile.workPreview')"></div><section class="creation-detail-info"><div class="home-work-status" id="creationDetailStatus"></div><h3>{{ t('generation.imagePrompt') }}</h3><p class="creation-detail-prompt" id="creationDetailPrompt" v-once></p>
+        <section class="detail-tags hidden" id="creationDetailTags" :aria-label="t('explore.tags')">
+          <h3>{{ t('explore.tags') }}</h3>
+          <div class="detail-tags-list" v-once></div>
+        </section>
+        <dl class="creation-detail-parameters">
         <div><dt>{{ t('generation.aspectRatio') }}</dt><dd id="creationDetailRatio" v-once>—</dd></div>
         <div><dt>{{ t('generation.resolution') }}</dt><dd id="creationDetailResolution" v-once>—</dd></div>
         <div><dt>{{ t('generation.taskImageCount') }}</dt><dd id="creationDetailCount" v-once>—</dd></div>
@@ -187,9 +192,9 @@ onUnmounted(() => { dispose?.(); });
             <p class="detail-date" id="detailDate" v-once><span data-message="explore.initialPublished">{{ t('explore.initialPublished') }}</span></p>
             <button type="button" id="shareArtwork" class="share-artwork"><i data-lucide="share-2" aria-hidden="true"></i>{{ t('share.open') }}</button>
           </header>
-          <section class="detail-tags hidden" id="detailTagsSection" :aria-label="t('explore.tags')"><div class="prompt-label">{{ t('explore.tags') }}</div><div class="detail-tags-list" id="detailTags"></div></section>
           <div class="prompt-label">{{ t('generation.imagePrompt') }}</div>
           <p class="prompt-text prompt-text-collapsed" id="detailPrompt"></p><button class="prompt-toggle hidden" id="detailPromptToggle" type="button" aria-expanded="false" v-once><span data-message="generation.expandPrompt">{{ t('generation.expandPrompt') }}</span></button>
+          <section class="detail-tags hidden" id="detailTagsSection" :aria-label="t('explore.tags')"><div class="prompt-label">{{ t('explore.tags') }}</div><div class="detail-tags-list" id="detailTags"></div></section>
           <section class="work-spec" :aria-label="t('generation.parameters')">
             <div class="work-spec-chips" id="detailSpecs" v-once></div>
             <p class="work-file" id="detailFile" v-once></p>

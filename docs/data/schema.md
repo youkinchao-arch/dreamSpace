@@ -1,6 +1,6 @@
 # PostgreSQL 字段和外键索引
 
-以下结构来自 PostgreSQL 17 空库执行 52 个活动迁移（最高 V55）后的 public 模式。共 73 张业务与运维表、635 个字段、70 条外键。未采集行数据。非空指数据库 NOT NULL 标记，写入时还应核对默认值、索引和检查约束。安装器自己的 `dreamspace_deployment` 与 `dreamspace_schema_history` 不列入下方业务表清单。
+以下结构来自 PostgreSQL 17 空库执行 53 个活动迁移（最高 V56）后的 public 模式。共 74 张业务与运维表、647 个字段、71 条外键。未采集行数据。非空指数据库 NOT NULL 标记，写入时还应核对默认值、索引和检查约束。安装器自己的 `dreamspace_deployment` 与 `dreamspace_schema_history` 不列入下方业务表清单。
 
 [业务含义](data-dictionary.md) · [索引和约束原文](../../database/migrations)
 
@@ -375,6 +375,29 @@ V51 的旧单条配置审计表，保留用于回退和历史核对。
 | `deleted_at` | timestamp with time zone | 否 |
 
 - `FOREIGN KEY (user_id) REFERENCES users(id)`
+
+</details>
+
+<details><summary>generation_tag_analyses · 12 个字段</summary>
+
+每个任务只保留一条分析记录。领取令牌隔离过期响应。成功时按相关性存储 3～5 个词，其余状态标签为空。模型编号用于追溯，删除模型配置不删除结果。
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `task_id` | uuid | 是 |
+| `settings_version` | bigint | 是 |
+| `model_id` | uuid | 否 |
+| `model_version` | bigint | 否 |
+| `status` | character varying(16) | 是 |
+| `attempts` | smallint | 是 |
+| `claim_token` | uuid | 否 |
+| `due_at` | timestamp with time zone | 是 |
+| `tags` | text[] | 是 |
+| `failure_code` | character varying(32) | 否 |
+| `created_at` | timestamp with time zone | 是 |
+| `updated_at` | timestamp with time zone | 是 |
+
+- `FOREIGN KEY (task_id) REFERENCES generation_tasks(id) ON DELETE CASCADE`
 
 </details>
 
@@ -1123,7 +1146,7 @@ V51 的旧单条配置审计表，保留用于回退和历史核对。
 
 <details><summary>system_tag_analysis_settings · 5 个字段</summary>
 
-默认关闭的 AI 标签分析总开关。当前版本因为分析执行器尚未接入，管理端不允许开启。
+默认关闭的 AI 标签分析总开关。V56 起，配置并启用一个兼容模型后可开启。版本号与更新时间用于区分每次开启后的新任务。
 
 | 字段 | 类型 | 非空 |
 | --- | --- | --- |
