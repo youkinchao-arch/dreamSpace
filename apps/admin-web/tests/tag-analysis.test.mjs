@@ -58,65 +58,27 @@ test('read-only and unavailable switches are disabled, a rejected write keeps th
   });
 });
 
-test('model test submits a saved revision only and displays the returned tags without any other action',async()=>{
-  const list=[{id:'demo',displayName:'示例',version:7,configured:true,protocol:'openai_chat',timeoutMs:3000}];
-  const sent=[];
-  const api=createAdminApi({token:()=> 'fixture',unauthorized:assert.fail,fetch:async(path,options)=>{
-    if (options.method==='GET') return Response.json(list);
-    sent.push([path,options.method,JSON.parse(options.body)]);
-    return Response.json({sample:'橘猫',tags:['猫咪','写实','窗台'],durationMs:128});
-  }});
-  await mount(Models,api,async root=>{
-    const button=nodes(root,n=>n.tag==='button' && content(n).includes('测试分析'))[0];
-    const pending=button.props.onClick();
-    button.props.onClick();
-    await pending;await flush();
-    assert.deepEqual(sent,[['/api/admin/models/ai-tag-analysis/demo/test','POST',{expectedVersion:7}]]);
-    assert.match(content(root),/测试成功.*128 ms.*橘猫.*#猫咪.*#窗台/);
-  });
-});
-
-test('a saved Responses model can be tested without enabling it, custom and read-only rows cannot',async()=>{
-  const rows = ['openai_responses','custom'].map(protocol=>({
-    id:protocol,displayName:'样例',version:3,status:'disabled',protocol,configured:true
+test('tag model rows only offer edit and delete, with no manual probe UI or calls', async () => {
+  const rows = ['openai_chat', 'openai_responses', 'custom'].map(protocol => ({
+    id:protocol, displayName:'示例', version:3, status:'disabled', protocol, configured:true,
   }));
-  let count=0;
-  for(const allowed of [false,true]){
-    await mount(Models,{
-      aiTagModelSettings:async()=>rows,
-      testAiTagModel:async row=>{
-        assert.equal(row.id,'openai_responses');
-        count++;
-        return {sample:'样例',durationMs:30,tags:['书桌','窗边','灯光']};
-      }
-    },async root=>{
-      const [responses,custom]=nodes(root,n=>n.tag==='button' && content(n).includes('测试分析'));
-      assert.match(content(root),/Responses API/);
-      assert.equal(responses.props.disabled,!allowed);
-      assert.equal(custom.props.disabled,true);
-      await custom.props.onClick();
-      await responses.props.onClick();
-      await flush();
-      assert.equal(count,allowed?1:0);
-      if(allowed) assert.match(content(root),/#书桌.*#灯光/);
-    },allowed);
-  }
-});
-
-test('provider errors retain safe feedback, gateway timeout warns against repeat billing',async()=>{
-  for(const status of [422,504]){
-    const model={id:'probe',version:2,configured:true,protocol:'openai_chat',timeoutMs:5000};
-    const api=createAdminApi({token:()=> 'fixture',unauthorized:assert.fail,fetch:async(_,options)=>{
-      if(options.method==='GET')return Response.json([model]);
-      if(status===422)return Response.json({code:'MODEL_CONFIGURATION_ERROR',message:'模型鉴权失败（HTTP 401）'},{status});
-      return new Response('untrusted diagnostic text',{status});
+  for (const allowed of [false, true]) {
+    const requests = [];
+    const api = createAdminApi({token:()=> 'fixture', unauthorized:assert.fail, fetch:async (path, options) => {
+      requests.push([path, options.method]);
+      return Response.json(rows);
     }});
-    await mount(Models,api,async root=>{
-      const button=nodes(root,n=>n.tag==='button' && content(n).includes('测试分析'))[0];
-      await button.props.onClick();await flush();
-      assert.match(content(root),status===422?/模型鉴权失败（HTTP 401）/:/请勿连续重试/);
-      assert.doesNotMatch(content(root),/untrusted diagnostic text/);
-      assert.equal(button.props.disabled,false);
-    });
+    await mount(Models, api, async root => {
+      assert.match(content(root), /系统设置.*基础设置.*自动分析/);
+      assert.doesNotMatch(content(root), /测试分析|测试成功|分析中|系统示例|调用费用/);
+      const groups = nodes(root, n => n.props.class === 'ai-tag-model-row-actions');
+      assert.equal(groups.length, rows.length);
+      for (const group of groups) {
+        const actions = nodes(group, n => n.tag === 'button');
+        assert.deepEqual(actions.map(content), ['编辑配置', '删除']);
+        assert.equal(actions[1].props.disabled, !allowed);
+      }
+      assert.deepEqual(requests, [['/api/admin/models/ai-tag-analysis', 'GET']]);
+    }, allowed);
   }
 });

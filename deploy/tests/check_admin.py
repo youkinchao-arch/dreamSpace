@@ -32,13 +32,22 @@ def check(base, password, certificate=None):
         request("/actuator/health", 404)
         request("/api/admin/auth/me", 401)
         request("/api/admin/system-settings/tag-analysis", 401)
-        request("/api/admin/models/ai-tag-analysis", 401)
+        tag_models = "/api/admin/models/ai-tag-analysis"
+        # Keep the legacy route protected. A missing version stops before any model lookup or call.
+        legacy_test = tag_models + "/00000000-0000-0000-0000-000000000000/test"
+        request(tag_models, 401)
+        request(legacy_test, 401, {})
         token = json.loads(request("/api/admin/auth/login", 200,
                                    {"employeeNo": "admin", "password": password}))["token"]
         assert json.loads(request("/api/admin/auth/me", 200, token=token))["employeeNo"] == "admin"
         settings = json.loads(request("/api/admin/system-settings/tag-analysis", 200, token=token))
         assert isinstance(settings["enabled"], bool) and settings["version"] >= 1
-        assert isinstance(json.loads(request("/api/admin/models/ai-tag-analysis", 200, token=token)), list)
+        models = json.loads(request(tag_models, 200, token=token))
+        assert isinstance(models, list)
+        for model in models:
+            assert isinstance(model["keyConfigured"], bool)
+            assert not {"apiKey", "encryptedApiKey", "encrypted_api_key"}.intersection(model)
+        assert json.loads(request(legacy_test, 400, {}, token))["code"] == "MODEL_CONFIGURATION_ERROR"
         checks = json.loads(request("/api/admin/operations/release-preflight", 200, token=token))["checks"]
         assert not [c["code"] for c in checks if c["status"] == "critical"], "preflight"
         request("/api/admin/auth/logout", 204, {}, token)

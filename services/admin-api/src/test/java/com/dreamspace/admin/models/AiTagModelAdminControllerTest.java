@@ -63,6 +63,39 @@ class AiTagModelAdminControllerTest {
     verify(jdbc, never()).update(anyString(), any(Object[].class));
   }
 
+  @Test void legacyProtocolSwitchRetainsSavedKeyWithoutReturningIt() {
+    JdbcTemplate jdbc = mock(JdbcTemplate.class);
+    var before = Map.<String,Object>of("version", 1L, "provider_code", "openai", "protocol", "openai_chat",
+        "base_url", "https://api.example.test/v1", "encrypted_api_key", "v1:saved", "timeout_ms", 30000,
+        "max_retries", 1, "provider_name", "Example", "provider_model_id", "model");
+    var after = new java.util.HashMap<>(before);
+    after.put("protocol", "openai_responses");
+    after.put("updated_at", "now");
+    when(jdbc.queryForMap(anyString())).thenReturn(before, after);
+    var controller = new AiTagModelAdminController(jdbc,key(),"");
+    var request = new AiTagModelAdminController.AiTagModelRequest("openai","Example","model",
+        "openai_responses","https://api.example.test/v1/","",30000,1,1L);
+    var result = controller.save(request,"admin-1");
+    assertEquals("openai_responses",result.protocol());
+    assertTrue(result.keyConfigured());
+    assertFalse(result.toString().contains("v1:saved"));
+    verify(jdbc).update(startsWith("update ai_tag_model_config"),eq("openai"),eq("Example"),eq("model"),
+        eq("openai_responses"),eq("https://api.example.test/v1"),eq("v1:saved"),eq(30000),eq(1),eq("admin-1"));
+  }
+
+  @Test void switchingProtocolWithNoStoredKeyStillFailsBeforeWriting() {
+    JdbcTemplate jdbc = mock(JdbcTemplate.class);
+    UUID id = UUID.randomUUID();
+    when(jdbc.queryForMap(anyString(),eq(id))).thenReturn(Map.of("version", 1L, "provider_code", "openai",
+        "protocol", "openai_chat", "base_url", "https://api.example.test/v1", "status", "disabled"));
+    var controller = new AiTagModelAdminController(jdbc,key(),"");
+    var request = new AiTagModelAdminController.AiTagModelConfigRequest("标签","tag","openai","Example","model",
+        "openai_responses","https://api.example.test/v1","",30000,1,false,1L);
+    assertEquals(400,assertThrows(org.springframework.web.server.ResponseStatusException.class,
+        () -> controller.updateConfig(id,request,"admin-1")).getStatusCode().value());
+    verify(jdbc, never()).update(anyString(), any(Object[].class));
+  }
+
   @Test void rejectsChangingCredentialTargetWithoutNewKey() {
     JdbcTemplate jdbc = mock(JdbcTemplate.class);
     when(jdbc.queryForMap(anyString())).thenReturn(Map.of("version", 1L, "provider_code", "openai",

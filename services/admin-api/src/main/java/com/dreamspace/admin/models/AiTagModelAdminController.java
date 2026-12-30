@@ -60,7 +60,7 @@ public class AiTagModelAdminController {
         from ai_tag_model_config where id=1
         """, (rs, row) -> view(rs.getString("provider_code"), rs.getString("provider_name"),
             rs.getString("provider_model_id"), rs.getString("protocol"), rs.getString("base_url"),
-            rs.getString("encrypted_api_key") != null, rs.getInt("timeout_ms"), rs.getInt("max_retries"),
+            hasKey(rs.getString("encrypted_api_key")), rs.getInt("timeout_ms"), rs.getInt("max_retries"),
             rs.getLong("version"), rs.getString("updated_by"), rs.getObject("updated_at").toString()));
   }
 
@@ -82,12 +82,7 @@ public class AiTagModelAdminController {
     Integer timeout = request.timeoutMs();
     Integer retries = request.maxRetries();
     if (timeout == null || timeout < 1000 || timeout > 300000 || retries == null || retries < 0 || retries > 5) throw bad("超时和重试次数超出允许范围");
-    String suppliedKey = safeKey(request.apiKey());
-    boolean keyExists = current.get("encrypted_api_key") != null;
-    boolean targetChanged = !providerCode.equals(current.get("provider_code"))
-        || !protocol.equals(current.get("protocol")) || !baseUrl.equals(current.get("base_url"));
-    if (suppliedKey == null && (!keyExists || targetChanged)) throw bad("首次配置或变更厂商、协议、API 地址时必须填写 API Key");
-    String encrypted = suppliedKey == null ? String.valueOf(current.get("encrypted_api_key")) : encrypt(suppliedKey);
+    String encrypted = updatedKey(current, providerCode, protocol, baseUrl, request.apiKey());
     String actor = employeeNo == null || employeeNo.isBlank() ? "unknown" : employeeNo;
     String before = snapshot(current);
     jdbc.update("""
@@ -173,12 +168,7 @@ public class AiTagModelAdminController {
     String baseUrl = baseUrl(request.baseUrl(), protocol);
     int timeout = timeout(request.timeoutMs());
     int retries = retries(request.maxRetries());
-    String suppliedKey = safeKey(request.apiKey());
-    boolean keyExists = current.get("encrypted_api_key") != null;
-    boolean targetChanged = !providerCode.equals(current.get("provider_code"))
-        || !protocol.equals(current.get("protocol")) || !baseUrl.equals(current.get("base_url"));
-    if (suppliedKey == null && (!keyExists || targetChanged)) throw bad("首次配置或变更厂商、协议、API 地址时必须填写 API Key");
-    String encrypted = suppliedKey == null ? String.valueOf(current.get("encrypted_api_key")) : encrypt(suppliedKey);
+    String encrypted = updatedKey(current, providerCode, protocol, baseUrl, request.apiKey());
     String before = snapshot(current);
     String status = Boolean.TRUE.equals(request.enabled()) ? "active" : "disabled";
     boolean active = "active".equals(current.get("status"));
@@ -321,7 +311,7 @@ public class AiTagModelAdminController {
   }
 
   private AiTagModelConfigView configView(ResultSet rs) throws java.sql.SQLException {
-    boolean keyConfigured = rs.getString("encrypted_api_key") != null;
+    boolean keyConfigured = hasKey(rs.getString("encrypted_api_key"));
     boolean configured = !rs.getString("provider_code").isBlank()
         && !rs.getString("provider_name").isBlank()
         && !rs.getString("provider_model_id").isBlank()
@@ -409,7 +399,7 @@ public class AiTagModelAdminController {
         + "\",\"providerModelId\":\"" + safeJson(String.valueOf(row.get("provider_model_id")))
         + "\",\"protocol\":\"" + safeJson(String.valueOf(row.get("protocol")))
         + "\",\"baseUrl\":\"" + safeJson(String.valueOf(row.get("base_url")))
-        + "\",\"keyConfigured\":" + (row.get("encrypted_api_key") != null)
+        + "\",\"keyConfigured\":" + hasKey((String) row.get("encrypted_api_key"))
         + ",\"timeoutMs\":" + row.get("timeout_ms") + ",\"maxRetries\":" + row.get("max_retries") + "}";
   }
 
@@ -440,6 +430,29 @@ public class AiTagModelAdminController {
     }
     return normalized.replaceAll("/+$", "");
   }
+  // The list and legacy API both read the ciphertext from a locked row.
+  private String updatedKey(Map<String,Object> current, String providerCode, String protocol,
+      String baseUrl, String input) {
+    String replacement = safeKey(input);
+    if (replacement != null) return encrypt(replacement);
+
+    String saved = (String) current.get("encrypted_api_key");
+    if (!hasKey(saved)) throw bad("请填写 API Key");
+    String previous = (String) current.get("protocol");
+    boolean compatible = protocol.equals(previous)
+        || ("openai_chat".equals(previous) && "openai_responses".equals(protocol))
+        || ("openai_responses".equals(previous) && "openai_chat".equals(protocol));
+    String savedUrl = (String) current.get("base_url");
+    if (!providerCode.equalsIgnoreCase((String) current.get("provider_code"))
+        || savedUrl == null || !baseUrl.equals(savedUrl.trim().replaceAll("/+$", ""))
+        || !compatible) {
+      throw bad("变更厂商编码、API 地址或切换自定义协议后，请重新填写 API Key");
+    }
+    return saved;
+  }
+
+  private boolean hasKey(String value) { return value != null && !value.isBlank(); }
+
   private String safeKey(String value) {
     if (value == null || value.isBlank()) return null;
     String normalized = value.trim();

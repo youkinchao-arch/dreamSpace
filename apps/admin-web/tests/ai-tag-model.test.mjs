@@ -71,9 +71,6 @@ async function withEditor(overrides, run) {
     button('编辑配置').props.onClick();
     await flush();
     const field = nodes(dialog(), n => n.tag === 'input')[0];
-    field.value = '编辑后';
-    field.dispatchEvent(new Event('input'));
-    await flush();
     await run({ root, button, dialog, submit, field });
   } finally { app.unmount(); }
 }
@@ -92,27 +89,77 @@ async function typeInto(field, value) {
   await flush();
 }
 
-test('switching protocol previews the effective endpoint and requires a fresh key before saving', async () => {
-  const writes = [];
-  await withEditor({saveAiTagModelSettings: async (id, body) => writes.push(body)},
-    async ({dialog, submit, button}) => {
-      assert.match(content(dialog()), /\/v1\/chat\/completions/);
-      await selectProtocol(dialog, 'openai_responses');
-      assert.match(content(dialog()), /\/v1\/responses/);
-      assert.match(content(dialog()), /重新填写密钥/);
+test('switching only the protocol saves both ways with the existing key, reverting stays clean', async () => {
+  for (const [from, to, path] of [
+    ['openai_chat', 'openai_responses', '/v1/responses'],
+    ['openai_responses', 'openai_chat', '/v1/chat/completions'],
+  ]) {
+    const original = { ...model, protocol:from, baseUrl:'https://api.example.test' };
+    const writes = [];
+    await withEditor({
+      aiTagModelSettings: async () => [original],
+      saveAiTagModelSettings: async (id, body) => writes.push([id, body]),
+    }, async ({dialog, submit, button}) => {
+      const key = nodes(dialog(), n => n.props.type === 'password')[0];
+      assert.equal(button('保存配置').props.disabled, true);
+      await selectProtocol(dialog, to);
+      assert.equal(content(nodes(dialog(), n => n.tag === 'code')[0]), path);
+      assert.equal(key.value, '');
+      assert.equal(key.props.required, false);
+      assert.equal(button('保存配置').props.disabled, false);
+      await selectProtocol(dialog, from);
       assert.equal(button('保存配置').props.disabled, true);
       await submit();
       assert.equal(writes.length, 0);
-      const key = nodes(dialog(), n => n.props.type === 'password')[0];
-      await typeInto(key, 'synthetic-only');
-      assert.equal(button('保存配置').props.disabled, false);
+      await selectProtocol(dialog, to);
       await submit(); await flush();
-      assert.equal(writes.length, 1);
-      assert.equal(writes[0].protocol, 'openai_responses');
-      assert.equal(writes[0].baseUrl, model.baseUrl);
-      assert.equal(writes[0].apiKey, 'synthetic-only');
+      assert.deepEqual(writes, [[original.id, { ...input, baseUrl:original.baseUrl, protocol:to }]]);
       assert.equal(Boolean(dialog()), false);
     });
+  }
+});
+
+test('a saved key cannot follow a changed provider, URL or custom protocol', async () => {
+  await withEditor({ saveAiTagModelSettings: assert.fail }, async ({dialog, submit, button}) => {
+    const inputs = nodes(dialog(), n => n.tag === 'input');
+    const key = nodes(dialog(), n => n.props.type === 'password')[0];
+    const url = nodes(dialog(), n => n.props.type === 'url')[0];
+    const provider = inputs[2];
+    await selectProtocol(dialog, 'openai_responses');
+    for (const [field, value, restore] of [
+      [provider, 'another', model.providerCode], [url, model.baseUrl + '/other', model.baseUrl],
+    ]) {
+      await typeInto(field, value);
+      assert.equal(key.props.required, true);
+      assert.match(content(dialog()), /重新填写/);
+      assert.equal(button('保存配置').props.disabled, true);
+      await submit();
+      await typeInto(field, restore);
+      assert.equal(key.props.required, false);
+      assert.equal(button('保存配置').props.disabled, false);
+    }
+    await selectProtocol(dialog, 'custom');
+    assert.equal(key.props.required, true);
+    assert.equal(button('保存配置').props.disabled, true);
+    await submit();
+    await typeInto(key, 'synthetic-only');
+    assert.equal(button('保存配置').props.disabled, false);
+  });
+});
+
+test('leaving custom or configuring a missing key still requires input', async () => {
+  for (const row of [{...model, protocol:'custom'}, {...model, keyConfigured:false, configured:false}]) {
+    await withEditor({ aiTagModelSettings:async () => [row], saveAiTagModelSettings:assert.fail },
+      async ({dialog, button, submit}) => {
+        const key = nodes(dialog(), n => n.props.type === 'password')[0];
+        await selectProtocol(dialog, 'openai_responses');
+        assert.equal(key.props.required, true);
+        assert.equal(button('保存配置').props.disabled, true);
+        await submit();
+        await typeInto(key, 'new-local-key');
+        assert.equal(button('保存配置').props.disabled, false);
+      });
+  }
 });
 
 test('rejects mismatched or unsafe URLs, preserves proxy prefixes, and never appends a path twice', async () => {
@@ -154,7 +201,8 @@ test('a single successful save closes the model editor and refreshes the list', 
       await new Promise(resolve => { finish = resolve; });
       saved = true;
     }
-  }, async ({ root, dialog, submit }) => {
+  }, async ({ root, dialog, submit, field }) => {
+    await typeInto(field, '编辑后');
     const pending = submit();
     submit();
     await flush();
@@ -175,8 +223,10 @@ test('an unsuccessful model write keeps the editable draft, a failed refresh doe
     aiTagModelSettings: async () => { if (calls) throw Error(); return [model]; },
     saveAiTagModelSettings: async () => { if (++calls === 1) throw Error(); }
   }, async ({ root, dialog, submit, field }) => {
+    await typeInto(field, '编辑后');
     await submit(); await flush();
     assert.match(content(dialog()), /保存失败/);
+    assert.equal(nodes(dialog(), n => n.props.role === 'alert')[0].props.tabindex, '-1');
     assert.equal(field.value, '编辑后');
     await submit(); await flush();
     assert.equal(Boolean(dialog()), false);

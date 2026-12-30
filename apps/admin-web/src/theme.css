@@ -427,18 +427,28 @@
 #app .app-shell .panel:has(.switch) th:nth-child(7),
 #app .app-shell .panel:has(.switch) td:nth-child(7) { width: 180px; }
 #app .tag-analysis-settings #tag-analysis-hint,
-#app .tag-analysis-settings .meta, #app .ai-tag-probe { color: var(--text); }
+#app .tag-analysis-settings .meta { color: var(--text); }
 #app .tag-analysis-settings .settings-tag.active { background: var(--green-soft); color: var(--green); }
 #app .app-shell .panel.ai-tag-model-settings { margin-top: 24px; }
 #app .app-shell .panel.ai-tag-model-settings table { min-width: 1030px; }
-#app .app-shell .panel.ai-tag-model-settings :is(th,td):nth-child(7) { width: 214px; }
 #app .ai-tag-model-row-actions .link { margin: 0; padding-inline: 4px; }
 #app .modal.ai-tag-model-modal { width: min(760px,100%); }
 #app .ai-tag-model-modal .modal-foot .meta { min-width: 0; margin-block: 0; line-height: 1.6; }
 #app .ai-tag-model-modal .modal-foot .btn { flex-shrink: 0; }
+@media (min-width: 901px) and (max-width: 1359px) {
+  #app .app-shell .panel.ai-tag-model-settings table { min-width: 760px; }
+  #app .app-shell .panel.ai-tag-model-settings :is(th,td) { padding-inline: 10px; }
+  #app .app-shell .panel.ai-tag-model-settings :is(th,td):nth-child(-n+4) { width: auto; }
+  #app .app-shell .panel.ai-tag-model-settings :is(th,td):nth-child(1) { width: 19%; }
+  #app .app-shell .panel.ai-tag-model-settings :is(th,td):nth-child(5) { width: 90px; }
+  #app .app-shell .panel.ai-tag-model-settings :is(th,td):nth-child(6) { width: 66px; }
+  #app .app-shell .panel.ai-tag-model-settings :is(th,td):nth-child(7) { width: 136px; }
+}
 @media (max-width: 760px) {
   #app .ai-tag-model-modal .modal-foot { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   #app .ai-tag-model-modal .modal-foot .meta { grid-column: 1 / -1; }
+}
+@media (max-width: 900px) {
   #app .app-shell .panel.ai-tag-model-settings table { display: block; width: 100%; min-width: 0; }
   #app .ai-tag-model-settings thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
   #app .ai-tag-model-settings tbody { display: block; }

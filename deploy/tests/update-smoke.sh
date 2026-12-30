@@ -111,6 +111,7 @@ test "$(psql -XAtc 'SELECT enabled FROM system_tag_analysis_settings WHERE id=1'
 test "$(configuration)" = "$original"
 test "$(ledger)" = "$history"
 test "$(psql -XAtc 'SELECT count(*) FROM admin_users')" = 1
+printf '%s' "$ADMIN_TEST" | python3 -I -B deploy/tests/check_admin.py http://127.0.0.1:9080
 updated=$(state)
 running=$(invocations)
 test "$updated" != "$before"

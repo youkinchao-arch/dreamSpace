@@ -8,7 +8,6 @@ export interface MailTemplate extends MailTemplateInput { event:'verification_co
 export interface AiTagModelSettings { id:string;displayName:string;modelCode:string;providerCode:string;providerName:string;providerModelId:string;protocol:AiTagProtocol;baseUrl:string;keyConfigured:boolean;configured:boolean;timeoutMs:number;maxRetries:number;status:'active'|'disabled';version:number;updatedBy:string;updatedAt:string }
 export interface AiTagModelSettingsInput { displayName:string;modelCode:string;providerCode:string;providerName:string;providerModelId:string;protocol:AiTagProtocol;baseUrl:string;apiKey:string;timeoutMs:number;maxRetries:number;enabled:boolean;expectedVersion?:number }
 export interface TagAnalysisSettings { enabled:boolean;available:boolean;modelConfigured:boolean;reason:string;version:number;updatedBy:string;updatedAt:string }
-export interface TagAnalysisProbe { sample:string; tags:string[]; durationMs:number }
 export interface MailTestResult { success:boolean; message:string }
 export type PaymentGateway = 'epay'|'stripe'|'creem'|'waffo_pancake'|'waffo'|'airwallex'|'paypal'|'wechat'|'alipay';
 export interface PaymentSettings { version:number; enabled:boolean; provider:PaymentGateway; testMode:boolean; merchantRegion:string; currency:'CNY'; stripeSecretConfigured:boolean; stripeWebhookSecretConfigured:boolean; airwallexClientIdConfigured:boolean; airwallexClientSecretConfigured:boolean; airwallexWebhookSecretConfigured:boolean; successUrl:string; cancelUrl:string; updatedBy:string; updatedAt:string; wechatEnabled:boolean; alipayEnabled:boolean; unionpayEnabled:boolean; visaEnabled:boolean; mastercardEnabled:boolean; gatewayConfigs:Record<string,Record<string,unknown>>; paymentMethods:Array<{name:string;type:string;icon?:string;provider?:string;minAmountMinor?:number;payMethodName?:string}> }
@@ -205,9 +204,6 @@ export function createAdminApi(options: {
     saveAiTagModelSettings: (id:string, body:AiTagModelSettingsInput) => request<AiTagModelSettings>(`/models/ai-tag-analysis/${encodeURIComponent(id)}`,'PUT',body),
     toggleAiTagModelSettings: (id:string, enabled:boolean, expectedVersion:number) => request<AiTagModelSettings>(`/models/ai-tag-analysis/${encodeURIComponent(id)}`,'PATCH',{enabled,expectedVersion}),
     deleteAiTagModelSettings: (id:string) => request<void>(`/models/ai-tag-analysis/${encodeURIComponent(id)}`,'DELETE'),
-    testAiTagModel: (model:AiTagModelSettings) => request<TagAnalysisProbe>(
-      `/models/ai-tag-analysis/${encodeURIComponent(model.id)}/test`, 'POST',
-      { expectedVersion: model.version }, true, undefined, model.timeoutMs + 5000),
     wechatLoginSettings: () => request<WechatLoginSettings>('/system-settings/wechat-login'),
     saveWechatLoginSettings: (body:WechatLoginInput) => request<WechatLoginSettings>('/system-settings/wechat-login','PUT',body),
     rewardSettings: () => request<RewardSettings>('/system-settings/rewards'),
