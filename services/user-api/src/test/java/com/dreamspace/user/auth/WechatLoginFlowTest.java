@@ -101,10 +101,10 @@ class WechatLoginFlowTest {
     }
     config = new WechatLoginConfig(jdbc,KEY,"",ORIGIN);
     a = node();
-    b = node();
+    b = spy(node());
     auth = new UserAuthService("unused","unused-password",UUID.randomUUID(),600,redis,jdbc,new RewardService(jdbc));
     verification = org.mockito.Mockito.mock(EmailVerificationService.class);
-    accounts = new WechatAccounts(jdbc,config,b,auth,verification);
+    accounts = new WechatAccounts(config,b,auth,new IdentityAccounts(jdbc,auth));
   }
 
   @AfterEach void cleanup() {
@@ -170,23 +170,21 @@ class WechatLoginFlowTest {
         new org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder(4).encode(PASSWORD),id);
     return id;
   }
-  private UserAuthService.RegistrationResult bind(Start flow, UUID user, String password, String code) {
-    return tx.execute(s -> accounts.bind(flow.attempt(),flow.browser(),user+"@example.test",password,code));
+  private UserAuthService.RegistrationResult bind(Start flow, UUID user, String password) {
+    return tx.execute(s -> accounts.bind(flow.attempt(),flow.browser(),user+"@example.test",password));
   }
 
-  // Keep the actual mail throttling, per-attempt proof and Redis consumption. Only SMTP is replaced.
+  // Keep the actual mail throttling, account-scoped proof and Redis consumption. Only SMTP is replaced.
   private java.util.concurrent.atomic.AtomicReference<String> captureMail() {
     var sent = new java.util.concurrent.atomic.AtomicReference<String>();
     verification = spy(new EmailVerificationService(jdbc,redis,KEY,"","Test"));
     doAnswer(call -> { sent.set(call.getArgument(1)); return null; })
         .when(verification).sendMail(anyString(),anyString(),anyBoolean());
-    accounts = new WechatAccounts(jdbc,config,b,auth,verification);
     return sent;
   }
 
-  @Test void existingAccountProvesPasswordAndDedicatedMailWithoutCreatingASecondAccountOrReward() {
+  @Test void existingAccountProvesPasswordWithoutMailOrNewAccountOrReward() {
     enable();
-    var mail = captureMail();
     var user = existing();
     String email = user+"@example.test";
     var before = redis.keys(UserAuthService.SESSION_PREFIX+"*");
@@ -194,111 +192,237 @@ class WechatLoginFlowTest {
     var flow = beginRegistration("website");
     String key = onlyNewKey("flow",keys);
     redis.expire(key,java.time.Duration.ofSeconds(45));
-    reject(400,()->accounts.sendBindingCode(flow.attempt(),flow.browser(),email,"wrong",schema));
-    reject(400,()->accounts.sendBindingCode(flow.attempt(),flow.browser(),"absent@example.test",PASSWORD,schema));
-    reject(410,()->accounts.sendBindingCode(flow.attempt(),"0".repeat(32),email,PASSWORD,schema));
-    assertNull(mail.get());
-    assertThrows(UserAuthService.EmailAlreadyExistsException.class,()->verification.send(email,schema));
-    accounts.sendBindingCode(flow.attempt(),flow.browser()," "+email.toUpperCase()+" ",PASSWORD,schema);
-    String code = mail.get();
-    assertTrue(code.matches("[0-9]{6}"));
-    verify(verification).sendMail(email,code,true);
+    reject(400,()->bind(flow,user,"wrong"));
+    reject(400,()->bind(flow,user,"测".repeat(25)));
+    reject(400,()->bind(flow,UUID.randomUUID(),PASSWORD));
+    reject(410,()->bind(new Start(flow.attempt(),"0".repeat(32),""),user,PASSWORD));
     assertEquals(before,redis.keys(UserAuthService.SESSION_PREFIX+"*"));
     assertEquals(0,count("user_auth_identities"));
-    assertThrows(UserAuthService.VerificationRateLimitException.class,
-        ()->accounts.sendBindingCode(flow.attempt(),flow.browser(),email,PASSWORD,schema));
-    assertThrows(UserAuthService.VerificationCodeInvalidException.class,()->verification.verifyAndConsume(email,code));
-    assertThrows(UserAuthService.VerificationCodeInvalidException.class,
-        ()->verification.consumeBinding(email,code,flow.attempt(),UUID.randomUUID()));
     var other = beginRegistration("service");
-    assertThrows(UserAuthService.VerificationCodeInvalidException.class,()->bind(other,user,PASSWORD,code));
-    assertThrows(UserAuthService.VerificationCodeInvalidException.class,
-        ()->bind(flow,user,PASSWORD,code.equals("111111")?"222222":"111111"));
     assertTrue(redis.getExpire(key)>0 && redis.getExpire(key)<=45);
-    var result = bind(flow,user,PASSWORD,code);
+    var result = tx.execute(s -> accounts.bind(flow.attempt(),flow.browser()," "+email.toUpperCase()+" ",PASSWORD));
     assertEquals(user,auth.require(result.token()).userId());
     assertEquals(70,result.creditsRemaining());
     assertFalse(redis.opsForHash().hasKey(UserAuthService.SESSION_PREFIX+result.token(),"agreementVersion"));
     assertFalse(redis.hasKey(key));
-    reject(410,()->bind(flow,user,PASSWORD,code));
-    reject(409,()->bind(other,user,PASSWORD,code));
+    reject(410,()->bind(flow,user,PASSWORD));
+    reject(409,()->bind(other,user,PASSWORD));
+    assertEquals(user,auth.login(email,PASSWORD).userId());
     assertEquals(user,complete(authorized("service","ok")).userId());
     assertEquals(1,count("users"));
     assertEquals(1,count("credit_accounts"));
-    assertEquals(3,count("user_auth_identities"));
-    assertEquals(0,count("credit_transactions"));
     assertEquals(0,count("credit_rewards"));
-    assertEquals(0,count("invitation_codes"));
+    assertEquals(0,count("credit_transactions"));
+    assertEquals(2,count("user_identity_audits where action='link' and method='wechat'"));
+    verifyNoInteractions(verification);
   }
 
-  @Test void expiredCodeWrongUserAndRegistrationProofNeverAuthorizeBinding() {
+  @Test void bindingChecksCurrentStatusPasswordAndConfiguration() {
     enable();
+    UUID user = existing();
+    var form = beginRegistration("service");
+    for (String status : List.of("banned","disabled")) {
+      jdbc.update("update users set status=? where id=?",status,user);
+      reject(400,()->bind(form,user,PASSWORD));
+    }
+    jdbc.update("update users set status='active',password_hash=? where id=?",
+        new org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder(4).encode("new-password"),user);
+    reject(400,()->bind(form,user,PASSWORD));
+    jdbc.update("update system_wechat_login_settings set revision=revision+1");
+    reject(410,()->bind(form,user,"new-password"));
+    assertEquals(0,count("user_auth_identities"));
+    assertEquals(0,count("user_identity_audits"));
+  }
+
+  private UserAuthService.RegistrationResult linkEmail(String token, String email, String code) {
+    return tx.execute(s -> auth.linkEmail(token,email,PASSWORD,code,verification));
+  }
+
+  @Test void emailIsOptionalAndOnlyTheDedicatedAccountBoundProofCanAddIt() {
+    enable();
+    var account = register(beginRegistration("website"),true);
+    var other = complete(authorized("service","ok"));
+    String email = UUID.randomUUID()+"@example.test";
+    assertNull(auth.profile(account.token()).email());
+    assertThrows(UserAuthService.InvalidProfileException.class,
+        ()->tx.execute(s->auth.updateProfile(account.token(),email,PASSWORD,null)));
+    assertThrows(UserAuthService.CurrentPasswordInvalidException.class,
+        ()->auth.updatePassword(account.token(),PASSWORD,"another-password"));
+    var sent = captureMail();
+    auth.sendEmailLinkCode(account.token(),email,schema,verification);
+    String code = sent.get();
+    assertTrue(code.matches("[0-9]{6}"));
+    verify(verification).sendMail(email,code,true);
+    assertThrows(UserAuthService.VerificationRateLimitException.class,
+        ()->auth.sendEmailLinkCode(account.token(),email,schema,verification));
+    assertThrows(UserAuthService.VerificationCodeInvalidException.class,()->verification.verifyAndConsume(email,code));
+    assertThrows(UserAuthService.VerificationCodeInvalidException.class,
+        ()->verification.consumeBinding(email,code,UUID.randomUUID()));
+    assertThrows(UserAuthService.VerificationCodeInvalidException.class,
+        ()->linkEmail(account.token(),email,"111111".equals(code) ? "222222" : "111111"));
+    assertThrows(UserAuthService.InvalidProfileException.class,
+        ()->tx.execute(s->auth.linkEmail(account.token(),email,"测".repeat(25),code,verification)));
+    var linked = linkEmail(account.token()," "+email.toUpperCase()+" ",code);
+    assertEquals(email,linked.email());
+    assertEquals(account.userId(),linked.userId());
+    assertThrows(UserAuthService.VerificationCodeInvalidException.class,()->verification.consumeBinding(email,code,linked.userId()));
+    assertThrows(UserAuthService.UnauthorizedException.class,()->auth.require(account.token()));
+    assertThrows(UserAuthService.UnauthorizedException.class,()->auth.require(other.token()));
+    assertEquals(email,auth.profile(linked.token()).email());
+    assertEquals(account.userId(),auth.login(email,PASSWORD).userId());
+    assertEquals(email,complete(authorized("website","ok")).email());
+    assertThrows(UserAuthService.InvalidProfileException.class,()->linkEmail(linked.token(),email,code));
+    assertEquals(1,count("users"));
+    assertEquals(1,count("credit_accounts"));
+    assertEquals(1,count("user_identity_audits where method='email' and action='link'"));
+    assertEquals(0,count("credit_rewards"));
+  }
+
+  @Test void emailLinkRejectsRegistrationCodesExpiredCodesAndExistingAccountsAndRecoversFromMailFailure() {
+    enable();
+    var account = register(beginRegistration("website"),true);
     var mail = captureMail();
-    UUID user = existing(), second = existing();
-    var flow = beginRegistration("website");
-    String email = user+"@example.test";
+    String token = account.token(), occupied = existing()+"@example.test";
+    assertThrows(UserAuthService.EmailAlreadyExistsException.class,
+        ()->auth.sendEmailLinkCode(token,occupied,schema,verification));
+    assertThrows(UserAuthService.EmailAlreadyExistsException.class,()->linkEmail(token,occupied,"123456"));
+    assertNull(mail.get());
     String fresh = UUID.randomUUID()+"@example.test";
     verification.send(fresh,schema);
     String signupCode = mail.get();
-    assertThrows(UserAuthService.VerificationCodeInvalidException.class,
-        ()->verification.consumeBinding(fresh,signupCode,flow.attempt(),user));
+    assertThrows(UserAuthService.VerificationCodeInvalidException.class,()->linkEmail(token,fresh,signupCode));
     verification.verifyAndConsume(fresh,signupCode);
-    var old=redis.keys(WechatFlows.PREFIX+"*");
-    accounts.sendBindingCode(flow.attempt(),flow.browser(),email,PASSWORD,schema);
-    String key=onlyNewKey("binding-code",old);
-    assertFalse(key.contains(email) || key.contains(flow.attempt()));
-    assertTrue(redis.getExpire(key)>0 && redis.getExpire(key)<=600);
-    String code=mail.get();
-    assertThrows(UserAuthService.VerificationCodeInvalidException.class,()->bind(flow,second,PASSWORD,code));
-    String wrong=code.equals("111111")?"222222":"111111";
-    for (int i=0;i<5;i++) assertThrows(UserAuthService.VerificationCodeInvalidException.class,
-        ()->bind(flow,user,PASSWORD,wrong));
-    assertThrows(UserAuthService.VerificationCodeInvalidException.class,()->bind(flow,user,PASSWORD,code));
-    assertFalse(redis.hasKey(key));
-    assertEquals(0,count("user_auth_identities"));
-    assertEquals(0,count("credit_rewards"));
+    var keys = redis.keys("dreamspace:user:email-verification:link:*");
+    String address = UUID.randomUUID()+"@example.test";
+    doThrow(new UserAuthService.MailUnavailableException()).doAnswer(call->{mail.set(call.getArgument(1));return null;})
+        .when(verification).sendMail(eq(address),anyString(),eq(true));
+    assertThrows(UserAuthService.MailUnavailableException.class,
+        ()->auth.sendEmailLinkCode(token,address,schema,verification));
+    auth.sendEmailLinkCode(token,address,schema,verification);
+    var added = redis.keys("dreamspace:user:email-verification:link:*");
+    added.removeAll(keys);
+    assertEquals(1,added.size());
+    redis.expire(added.iterator().next(),java.time.Duration.ZERO);
+    assertThrows(UserAuthService.VerificationCodeInvalidException.class,()->linkEmail(token,address,mail.get()));
+    assertNull(auth.profile(token).email());
+    assertEquals(0,count("user_identity_audits where method='email'"));
   }
 
-  @Test void passwordStatusAndSettingsAreCheckedAgainAndMailFailureIsRetryable() {
+  @Test void futurePhoneVerifierCanRegisterAnIndependentAccountOnlyAfterSignInProofAndConsent() {
+    VerifiedIdentity.Verifier<String> verifier = VerifiedIdentity::phone;
+    var accounts = new IdentityAccounts(jdbc,auth);
+    var signIn = verifier.verify("opaque-test-subject",VerifiedIdentity.Purpose.SIGN_IN);
+    var link = verifier.verify("opaque-test-subject",VerifiedIdentity.Purpose.LINK);
+    assertThrows(IllegalArgumentException.class,()->verifier.verify("",VerifiedIdentity.Purpose.SIGN_IN));
+    assertThrows(IllegalArgumentException.class,()->verifier.verify("x".repeat(256),VerifiedIdentity.Purpose.LINK));
+    assertThrows(UnsupportedOperationException.class,()->signIn.subjects().clear());
+    assertThrows(IdentityAccounts.Conflict.class,()->tx.execute(s->accounts.register(link,true,null)));
+    assertThrows(UserAuthService.AgreementRequiredException.class,()->tx.execute(s->accounts.register(signIn,false,null)));
+    assertEquals(0,count("users"));
+    var created = tx.execute(s->accounts.register(signIn,true,null));
+    assertNull(created.email());
+    assertEquals(created.userId(),auth.require(created.token()).userId());
+    assertEquals(created.userId(),tx.execute(s->accounts.signIn(signIn)).orElseThrow().userId());
+    assertThrows(IdentityAccounts.Conflict.class,()->tx.execute(s->accounts.register(signIn,true,null)));
+    assertEquals(1,count("users where email is null and password_hash is null"));
+    assertEquals(1,count("credit_accounts"));
+    assertEquals(1,count("user_identity_audits where action='register' and method='phone'"));
+    assertEquals(0,count("credit_rewards"));
+    verifyNoInteractions(verification);
+  }
+
+  @Test void futureVerifiedPhoneCanShareAnAccountWithoutSharingAProofOrIssuingNewRewards() {
     enable();
+    var signup = register(beginRegistration("website"),true);
+    VerifiedIdentity.Verifier<String> verified = (opaque, purpose) -> VerifiedIdentity.phone(opaque,purpose);
+    var link = verified.verify("test-opaque-subject",VerifiedIdentity.Purpose.LINK);
+    var login = verified.verify("test-opaque-subject",VerifiedIdentity.Purpose.SIGN_IN);
+    var accounts = new IdentityAccounts(jdbc,auth);
+    assertFalse(login.toString().contains("test-opaque-subject"));
+    assertTrue(tx.execute(s->accounts.signIn(login)).isEmpty());
+    assertThrows(IdentityAccounts.Conflict.class,()->tx.execute(s->accounts.signIn(link)));
+    assertThrows(IdentityAccounts.Conflict.class,()->tx.execute(s->accounts.link(signup.userId(),login)));
+    var linked = tx.execute(s -> accounts.link(signup.userId(),link));
+    assertEquals(signup.userId(),auth.require(linked.token()).userId());
+    var returning = tx.execute(s -> accounts.signIn(login)).orElseThrow();
+    assertEquals(signup.userId(),auth.require(returning.token()).userId());
+    assertEquals(signup.userId(),complete(authorized("website","ok")).userId());
+    UUID other = existing();
+    assertThrows(IdentityAccounts.Conflict.class,()->tx.execute(s->accounts.link(other,link)));
+    assertThrows(IdentityAccounts.Conflict.class,()->tx.execute(s->accounts.register(login,true,null)));
+    var different = verified.verify("another-subject",VerifiedIdentity.Purpose.LINK);
+    assertThrows(IdentityAccounts.Conflict.class,()->tx.execute(s->accounts.link(signup.userId(),different)));
+    assertEquals(1,count("user_auth_identities where provider='phone'"));
+    assertEquals(1,count("user_identity_audits where method='phone'"));
+    assertEquals(0,count("credit_rewards"));
+    for (String state: List.of("banned","disabled")) {
+      jdbc.update("update users set status=? where id=?",state,signup.userId());
+      assertThrows(IdentityAccounts.Inactive.class,()->tx.execute(s->accounts.signIn(login)));
+      assertThrows(UserAuthService.UnauthorizedException.class,()->auth.require(returning.token()));
+    }
+  }
+
+  @Test void emailLessInviterCanReferBothVerifiedExternalAndEmailAccounts() {
+    enable();
+    var signup = register(beginRegistration("website"),true);
+    var reward = new RewardService(jdbc);
+    var code = tx.execute(s -> reward.invitation(signup.userId())).code();
+    var second = authorized("service","local");
+    assertNull(complete(second));
+    var referred = register(second,true,code);
+    assertNotEquals(signup.userId(),referred.userId());
+    var email = UUID.randomUUID()+"@example.test";
+    var sent = captureMail();
+    verification.send(email,schema);
+    tx.execute(s -> auth.register(email,PASSWORD,sent.get(),true,verification,code));
+    assertEquals(2,count("credit_rewards where invited_user_id is not null"));
+    assertEquals(100,auth.require(signup.token()).creditsRemaining());
+    assertEquals(0,auth.require(referred.token()).creditsRemaining());
+  }
+
+  @Test void emailLinkRacesAndRollbackCannotLoseTheOriginalIdentityOrReuseTheCode() throws Exception {
+    enable();
+    var account = register(beginRegistration("website"),true);
     var mail = captureMail();
-    UUID user = existing();
-    String email = user+"@example.test";
-    var flow = beginRegistration("website");
-    var proofs = redis.keys(WechatFlows.PREFIX+"binding-code:*");
-    // Fail at delivery, after Redis has reserved the cooldown and written the code.
-    doThrow(new UserAuthService.MailUnavailableException())
-        .doAnswer(call -> { mail.set(call.getArgument(1)); return null; })
-        .when(verification).sendMail(eq(email),anyString(),eq(true));
-    assertThrows(UserAuthService.MailUnavailableException.class,
-        ()->accounts.sendBindingCode(flow.attempt(),flow.browser(),email,PASSWORD,schema));
-    assertEquals(proofs,redis.keys(WechatFlows.PREFIX+"binding-code:*"));
-    assertFalse(redis.hasKey("dreamspace:user:email-verification:cooldown:"+email));
-    accounts.sendBindingCode(flow.attempt(),flow.browser(),email,PASSWORD,schema);
-    String code=mail.get();
-    assertNotNull(code);
-    verify(verification,times(2)).sendMail(eq(email),anyString(),eq(true));
-    jdbc.update("update users set status='banned' where id=?",user);
-    assertThrows(UserAuthService.VerificationCodeInvalidException.class,()->bind(flow,user,PASSWORD,code));
-    jdbc.update("update users set status='active',password_hash=? where id=?",
-        new org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder(4).encode("changed"),user);
-    reject(400,()->bind(flow,user,PASSWORD,code));
-    assertThrows(UserAuthService.VerificationCodeInvalidException.class,()->bind(flow,user,"changed",code));
-    enable();
-    reject(410,()->bind(flow,user,"changed",code));
-    assertEquals(0,count("user_auth_identities"));
-    assertEquals(0,count("credit_transactions"));
+    var email = UUID.randomUUID()+"@example.test";
+    auth.sendEmailLinkCode(account.token(),email,schema,verification);
+    String firstCode = mail.get();
+    var before = redis.keys(UserAuthService.SESSION_PREFIX+"*");
+    tx.executeWithoutResult(s->{
+      linkEmail(account.token(),email,firstCode);
+      s.setRollbackOnly();
+    });
+    assertEquals(before,redis.keys(UserAuthService.SESSION_PREFIX+"*"));
+    assertNull(auth.profile(account.token()).email());
+    assertThrows(UserAuthService.VerificationCodeInvalidException.class,()->linkEmail(account.token(),email,firstCode));
+    var address = UUID.randomUUID()+"@example.test";
+    auth.sendEmailLinkCode(account.token(),address,schema,verification);
+    var code = mail.get();
+    try (var pool=Executors.newFixedThreadPool(4)) {
+      var futures=IntStream.range(0,8).mapToObj(i->pool.submit(()->{
+        try { return linkEmail(account.token(),address,code); }
+        catch (UserAuthService.UnauthorizedException | UserAuthService.InvalidProfileException expected) { return null; }
+      })).toList();
+      int accepted=0;
+      for (var future:futures) {
+        var result=future.get(15,TimeUnit.SECONDS);
+        if (result==null) continue;
+        accepted++;
+        assertEquals(account.userId(),auth.require(result.token()).userId());
+      }
+      assertEquals(1,accepted);
+    }
+    assertEquals(1,count("user_identity_audits where method='email'"));
+    assertEquals(1,count("users"));
   }
 
   @Test void concurrentBindsUseOneProofAndCannotReplaceAnotherProviderIdentity() throws Exception {
     enable();
-    var mail = captureMail();
     UUID user = existing();
     var flow = beginRegistration("website");
-    accounts.sendBindingCode(flow.attempt(),flow.browser(),user+"@example.test",PASSWORD,schema);
     try (var pool=Executors.newFixedThreadPool(6)) {
       var futures=IntStream.range(0,12).mapToObj(i->pool.submit(()->{
-        try { assertEquals(user,bind(flow,user,PASSWORD,mail.get()).userId()); return 1; }
+        try { assertEquals(user,bind(flow,user,PASSWORD).userId()); return 1; }
         catch (ResponseStatusException expired) { assertEquals(410,expired.getStatusCode().value()); return 0; }
       })).toList();
       int accepted=0;
@@ -313,15 +437,13 @@ class WechatLoginFlowTest {
 
   @Test void verifiedCredentialsCannotReplaceAnExistingWechatAccount() {
     enable();
-    var mail = captureMail();
     UUID user = existing();
     Grant original = proof("website","other");
     identity(user,"wechat_open",original.open());
     var sessions = redis.keys(UserAuthService.SESSION_PREFIX+"*");
     var flow = beginRegistration("website");
-    accounts.sendBindingCode(flow.attempt(),flow.browser(),user+"@example.test",PASSWORD,schema);
-    reject(409,()->bind(flow,user,PASSWORD,mail.get()));
-    reject(410,()->bind(flow,user,PASSWORD,mail.get()));
+    reject(409,()->bind(flow,user,PASSWORD));
+    reject(410,()->bind(flow,user,PASSWORD));
     assertEquals(List.of(original.open()),jdbc.queryForList(
         "select provider_subject from user_auth_identities where user_id=?",String.class,user));
     assertEquals(sessions,redis.keys(UserAuthService.SESSION_PREFIX+"*"));
@@ -335,14 +457,13 @@ class WechatLoginFlowTest {
     String email = user+"@example.test";
     var before = redis.keys(UserAuthService.SESSION_PREFIX+"*");
     var cancelled = beginRegistration("website");
-    doAnswer(invocation -> { a.cancel(cancelled.attempt(),cancelled.browser()); return null; })
-        .when(verification).consumeBinding(email,"111111",cancelled.attempt(),user);
-    reject(410,()->bind(cancelled,user,PASSWORD,"111111"));
+    cancelAtCommit(cancelled);
+    reject(410,()->bind(cancelled,user,PASSWORD));
     var failed = beginRegistration("service");
     jdbc.execute("alter table user_auth_identities add constraint no_write check(provider <> 'wechat_union')");
     assertThrows(org.springframework.dao.DataIntegrityViolationException.class,
-        ()->bind(failed,user,PASSWORD,"111111"));
-    reject(410,()->bind(failed,user,PASSWORD,"111111"));
+        ()->bind(failed,user,PASSWORD));
+    reject(410,()->bind(failed,user,PASSWORD));
     assertEquals(1,count("users"));
     assertEquals(0,count("user_auth_identities"));
     assertEquals(0,count("credit_transactions"));
@@ -541,12 +662,19 @@ class WechatLoginFlowTest {
     return start;
   }
 
-  private UserAuthService.RegistrationResult register(Start flow, String email, String code, boolean accepted) {
-    return register(flow,email,code,accepted,null);
+  private void cancelAtCommit(Start flow) {
+    doAnswer(call -> {
+      a.cancel(flow.attempt(),flow.browser());
+      return call.callRealMethod();
+    }).when(b).finish(flow.attempt(),flow.browser());
   }
 
-  private UserAuthService.RegistrationResult register(Start flow, String email, String code, boolean accepted, String invite) {
-    var request = new WechatAccounts.Registration(flow.attempt(),email,"local-test-password",code,accepted,invite);
+  private UserAuthService.RegistrationResult register(Start flow, boolean accepted) {
+    return register(flow,accepted,null);
+  }
+
+  private UserAuthService.RegistrationResult register(Start flow, boolean accepted, String invite) {
+    var request = new WechatAccounts.Registration(flow.attempt(),accepted,invite);
     return tx.execute(s -> accounts.register(request,flow.browser()));
   }
 
@@ -557,23 +685,21 @@ class WechatLoginFlowTest {
     return id;
   }
 
-  @Test void invalidInvitationCanBeChangedOnTheSameAuthorizationBeforeConsumingTheMailProof() {
+  @Test void invalidInvitationCanBeChangedOnTheSameAuthorizationWithoutMail() {
     enable();
     UUID inviter=inviter();
-    String email="invited@example.test";
     var old=redis.keys(WechatFlows.PREFIX+"*");
     var form=beginRegistration("website");
     String key=onlyNewKey("flow",old);
     redis.expire(key,java.time.Duration.ofSeconds(45));
-    for(String bad:List.of("bad","XYZZXYZZXYZZ")) reject(400,()->register(form,email,"111111",true,bad));
-    assertThrows(UserAuthService.EmailAlreadyExistsException.class,()->register(form,inviter+"@example.test","111111",true,INVITE));
+    for(String bad:List.of("bad","XYZZXYZZXYZZ")) reject(400,()->register(form,true,bad));
     verifyNoInteractions(verification);
     assertTrue(redis.getExpire(key)>0 && redis.getExpire(key)<=45);
     jdbc.update("update system_reward_settings set invite_points=77,revision=revision+1");
-    var signup=register(form,email,"111111",true," abcdefgh2345 ");
+    var signup=register(form,true," abcdefgh2345 ");
     assertEquals(0,signup.creditsRemaining());
-    verify(verification).verifyAndConsume(email,"111111");
-    reject(410,()->register(form,email,"111111",true,INVITE));
+    verifyNoInteractions(verification);
+    reject(410,()->register(form,true,INVITE));
     assertEquals(signup.userId(),complete(authorized("service","ok")).userId());
     assertEquals(2,count("users"));
     assertEquals(1,count("credit_rewards"));
@@ -595,12 +721,12 @@ class WechatLoginFlowTest {
     UUID inviter=inviter();
     jdbc.update("update system_reward_settings set invite_points=0,revision=revision+1");
     var first=beginRegistration("website");
-    reject(400,()->register(first,"clear@example.test","111111",true,"wrong"));
-    register(first,"clear@example.test","111111",true,"  ");
+    reject(400,()->register(first,true,"wrong"));
+    register(first,true,"  ");
     assertEquals(0,count("credit_rewards"));
     var second=authorized("service","local");
     assertNull(complete(second));
-    var paused=register(second,"paused@example.test","111111",true,INVITE);
+    var paused=register(second,true,INVITE);
     jdbc.update("update system_reward_settings set invite_points=100,revision=revision+1");
     assertEquals(paused.userId(),complete(authorized("service","local")).userId());
     assertEquals(1,count("credit_rewards"));
@@ -619,8 +745,8 @@ class WechatLoginFlowTest {
     var form=beginRegistration("website");
     jdbc.execute("alter table user_auth_identities add constraint no_write check(provider <> 'wechat_union')");
     assertThrows(org.springframework.dao.DataIntegrityViolationException.class,
-        ()->register(form,"failed@example.test","111111",true,INVITE));
-    reject(410,()->register(form,"failed@example.test","111111",true,INVITE));
+        ()->register(form,true,INVITE));
+    reject(410,()->register(form,true,INVITE));
     assertEquals(1,count("users"));
     assertEquals(1,count("credit_accounts"));
     assertEquals(70,jdbc.queryForObject("select available_points from credit_accounts where user_id=?",Integer.class,inviter));
@@ -631,7 +757,7 @@ class WechatLoginFlowTest {
 
   @Test void onlyExplicitRegistrationRecordsAgreementAndReturningWechatSessionsRemainRevocable() {
     enable();
-    var signup = register(beginRegistration("website"),"consent@example.test","111111",true);
+    var signup = register(beginRegistration("website"),true);
     String registrationKey = UserAuthService.SESSION_PREFIX + signup.token();
     assertEquals("V1",redis.opsForHash().get(registrationKey,"agreementVersion"));
     for (String channel : List.of("website","service")) {
@@ -666,33 +792,27 @@ class WechatLoginFlowTest {
     assertEquals(0,count("users"));
   }
 
-  @Test void registrationRequiresPendingProofAndVerifiedNewEmailAndPreservesDeadlineOnCorrection() {
+  @Test void registrationRequiresPendingProofAndConsentAndPreservesDeadlineOnCorrection() {
     enable();
-    String email = "registration@example.test";
     var keys = redis.keys(WechatFlows.PREFIX+"*");
     Start first = authorized("website","ok");
-    reject(410,()->register(first,email,"111111",true));
+    reject(410,()->register(first,true));
     assertNull(complete(first));
     String pending = onlyNewKey("flow",keys);
     redis.expire(pending,java.time.Duration.ofSeconds(45));
-    reject(410,()->register(new Start(first.attempt(),"1".repeat(32),""),email,"111111",true));
-    assertThrows(UserAuthService.AgreementRequiredException.class,()->register(first,email,"111111",false));
-    assertThrows(UserAuthService.InvalidProfileException.class,()->register(first,"no-email","111111",true));
-    var tooLong = new WechatAccounts.Registration(first.attempt(),email,"测".repeat(25),"111111",true,null);
-    assertThrows(UserAuthService.InvalidProfileException.class,()->tx.execute(s->accounts.register(tooLong,first.browser())));
-    org.mockito.Mockito.verifyNoInteractions(verification);
-    org.mockito.Mockito.doThrow(new UserAuthService.VerificationCodeInvalidException())
-        .when(verification).verifyAndConsume(email,"123456");
-    assertThrows(UserAuthService.VerificationCodeInvalidException.class,()->register(first,email,"123456",true));
+    reject(410,()->register(new Start(first.attempt(),"1".repeat(32),""),true));
+    assertThrows(UserAuthService.AgreementRequiredException.class,()->register(first,false));
     assertTrue(redis.getExpire(pending) > 0 && redis.getExpire(pending) <= 45);
     assertEquals(0,count("users"));
-    var result = register(first,"  REGISTRATION@example.test  ","111111",true);
-    org.mockito.Mockito.verify(verification).verifyAndConsume(email,"111111");
-    assertEquals(email,result.email());
+    var result = register(first,true);
+    verifyNoInteractions(verification);
+    assertNull(result.email());
+    assertEquals(1,count("users where email is null and password_hash is null"));
+    assertEquals(1,count("user_identity_audits where method='wechat' and action='register'"));
     assertEquals(0,result.creditsRemaining());
     assertFalse(redis.hasKey(pending));
     assertEquals(result.userId(),auth.require(result.token()).userId());
-    reject(410,()->register(first,email,"111111",true));
+    reject(410,()->register(first,true));
     assertEquals(result.userId(),complete(authorized("service","ok")).userId());
     assertEquals(1,count("users"));
     assertEquals(1,count("credit_accounts"));
@@ -700,20 +820,19 @@ class WechatLoginFlowTest {
     assertEquals(0,count("credit_transactions"));
   }
 
-  @Test void registrationRejectsExistingEmailAndCancelledExpiredOrDisabledAttempts() {
+  @Test void registrationRejectsCancelledExpiredOrDisabledAttempts() {
     enable();
     UUID existing = user();
     Start cancelled = beginRegistration("service");
-    assertThrows(UserAuthService.EmailAlreadyExistsException.class,()->register(cancelled,existing+"@example.test","111111",true));
     a.cancel(cancelled.attempt(),cancelled.browser());
-    reject(410,()->register(cancelled,"new@example.test","111111",true));
+    reject(410,()->register(cancelled,true));
     var before = redis.keys(WechatFlows.PREFIX+"*");
     Start expired = beginRegistration("website");
     redis.expire(onlyNewKey("flow",before),java.time.Duration.ZERO);
-    reject(410,()->register(expired,"new@example.test","111111",true));
+    reject(410,()->register(expired,true));
     Start disabled = beginRegistration("website");
     jdbc.update("update system_wechat_login_settings set enabled=false,revision=revision+1");
-    reject(410,()->register(disabled,"new@example.test","111111",true));
+    reject(410,()->register(disabled,true));
     org.mockito.Mockito.verifyNoInteractions(verification);
     assertEquals(1,count("users"));
     assertEquals(0,count("user_auth_identities"));
@@ -746,7 +865,7 @@ class WechatLoginFlowTest {
     try (var pool = Executors.newFixedThreadPool(6)) {
       var futures = IntStream.range(0,12).mapToObj(i -> pool.submit(() -> {
         try {
-          return register(forms.get(i%2),"person"+i+"@example.test","111111",true,invitationCode);
+          return register(forms.get(i%2),true,invitationCode);
         } catch (ResponseStatusException rejected) {
           assertTrue(List.of(409,410).contains(rejected.getStatusCode().value()));
           return null;
@@ -769,17 +888,13 @@ class WechatLoginFlowTest {
     enable();
     var before = redis.keys(UserAuthService.SESSION_PREFIX+"*");
     var cancelled = beginRegistration("website");
-    String email = "cancelled@example.test";
-    org.mockito.Mockito.doAnswer(call -> {
-      a.cancel(cancelled.attempt(),cancelled.browser());
-      return null;
-    }).when(verification).verifyAndConsume(email,"111111");
-    reject(410,()->register(cancelled,email,"111111",true));
+    cancelAtCommit(cancelled);
+    reject(410,()->register(cancelled,true));
     var failed = beginRegistration("service");
     jdbc.execute("alter table user_auth_identities add constraint no_write check(provider <> 'wechat_union')");
     assertThrows(org.springframework.dao.DataIntegrityViolationException.class,
-        ()->register(failed,"failed@example.test","111111",true));
-    reject(410,()->register(failed,"failed@example.test","111111",true));
+        ()->register(failed,true));
+    reject(410,()->register(failed,true));
     assertEquals(0,count("users"));
     assertEquals(0,count("user_auth_identities"));
     assertEquals(0,count("credit_accounts"));

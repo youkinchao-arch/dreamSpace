@@ -107,14 +107,14 @@ class WechatLoginControllerTest {
   }
 
   @Test void registrationRequiresTheInitiatingBrowserAndDoesNotEchoTheSubmittedProof() throws Exception {
-    var input = new WechatAccounts.Registration(ATTEMPT,"new@example.test","local-password","123456",true,"ABCDEFGH2345");
-    var session = new UserAuthService.RegistrationResult(UUID.randomUUID(),input.email(),"session",Instant.now(),0,0);
+    var input = new WechatAccounts.Registration(ATTEMPT,true,"ABCDEFGH2345");
+    var session = new UserAuthService.RegistrationResult(UUID.randomUUID(),null,"session",Instant.now(),0,0);
     when(accounts.register(input,BROWSER)).thenReturn(session);
     var response = http.perform(post(PATH+"/register").header("Origin",SITE).cookie(cookie).contentType("application/json")
         .content(new ObjectMapper().writeValueAsBytes(input))).andExpect(status().isOk())
         .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.token").value("session"))
-        .andExpect(jsonPath("$.email").value(input.email())).andReturn().getResponse().getContentAsString();
-    for (String value : List.of(input.password(),input.verificationCode(),input.invitationCode(),ATTEMPT,BROWSER)) {
+        .andExpect(jsonPath("$.email").isEmpty()).andReturn().getResponse().getContentAsString();
+    for (String value : List.of(input.invitationCode(),ATTEMPT,BROWSER)) {
       assertFalse(response.contains(value));
       assertFalse(input.toString().contains(value));
     }
@@ -123,8 +123,7 @@ class WechatLoginControllerTest {
 
   @Test void invitationIsOptionalButCannotBeCoercedFromOtherJsonTypes() throws Exception {
     var json=new ObjectMapper();
-    var input=json.createObjectNode().put("attempt",ATTEMPT).put("email","new@example.test")
-        .put("password","local-password").put("verificationCode","001234").put("agreementAccepted",true);
+    var input=json.createObjectNode().put("attempt",ATTEMPT).put("agreementAccepted",true);
     for (var bad : List.of("123456789012","true","[\"ABCDEFGH2345\"]","{}")) {
       var body=input.deepCopy().set("invitationCode",json.readTree(bad));
       http.perform(post(PATH+"/register").cookie(cookie).header("Origin",SITE).contentType("application/json")
@@ -141,8 +140,7 @@ class WechatLoginControllerTest {
 
   @Test void registrationRequiresExplicitBooleanConsentAndNeverCoercesNumericCodesOrPasswords() throws Exception {
     var json = new ObjectMapper();
-    var input = json.createObjectNode().put("attempt",ATTEMPT).put("email","new@example.test")
-        .put("password","local-password").put("verificationCode","123456").put("agreementAccepted",true);
+    var input = json.createObjectNode().put("attempt",ATTEMPT).put("agreementAccepted",true);
     for (var invalid : List.of(input.deepCopy().put("agreementAccepted","true"),
         input.deepCopy().put("agreementAccepted",1),input.deepCopy().put("agreementAccepted",false),
         input.deepCopy().putNull("agreementAccepted"),input.deepCopy().without("agreementAccepted"))) {
@@ -152,7 +150,9 @@ class WechatLoginControllerTest {
           .andExpect(header().doesNotExist("Set-Cookie")).andExpect(jsonPath("$.token").doesNotExist());
     }
     for (var invalid : List.of(input.deepCopy().put("verificationCode",123456),input.deepCopy().put("password",12345678),
-        input.deepCopy().put("email",123),input.deepCopy().put("attempt",123),input.deepCopy().putNull("verificationCode"))) {
+        input.deepCopy().put("email",123),input.deepCopy().put("attempt",123),input.deepCopy().putNull("verificationCode"),
+        input.deepCopy().put("email","old@example.test").put("password","old-password").put("verificationCode","123456"),
+        input.deepCopy().put("confirmed",true))) {
       http.perform(post(PATH+"/register").header("Origin",SITE).cookie(cookie).contentType("application/json")
           .content(json.writeValueAsBytes(invalid))).andExpect(status().isBadRequest())
           .andExpect(header().doesNotExist("Set-Cookie")).andExpect(jsonPath("$.token").doesNotExist());
@@ -185,13 +185,16 @@ class WechatLoginControllerTest {
     verify(flows).cancel(ATTEMPT,BROWSER);
   }
 
-  @Test void bindingMailRequiresItsOwnPuzzleAndDoesNotIssueALogin() throws Exception {
+  @Test void retiredMailNeverSendsAndBindingRequiresItsOwnPuzzle() throws Exception {
     var json = new ObjectMapper();
     String email = "existing@example.test";
     var input = json.createObjectNode().put("attempt",ATTEMPT).put("email",email).put("password","test-pw");
+    http.perform(post(PATH+"/binding-codes").cookie(cookie).header("Origin",SITE).contentType("application/json")
+        .content(json.writeValueAsBytes(input))).andExpect(status().isGone());
+    input.put("confirmed",true);
     for (var invalid : List.of(input,input.deepCopy().put("sliderChallengeId","challenge").put("sliderX","33"),
         input.deepCopy().put("sliderChallengeId","challenge").put("sliderX",33.1))) {
-      http.perform(post(PATH+"/binding-codes").cookie(cookie).header("Origin",SITE).contentType("application/json")
+      http.perform(post(PATH+"/bind").cookie(cookie).header("Origin",SITE).contentType("application/json")
           .content(json.writeValueAsBytes(invalid))).andExpect(status().isBadRequest())
           .andExpect(jsonPath("$.messageKey").value("errors.sliderInvalid"));
     }
@@ -199,23 +202,24 @@ class WechatLoginControllerTest {
     input.put("sliderChallengeId","challenge").put("sliderX",33);
     doThrow(new UserAuthService.SliderInvalidException()).doNothing().when(slider)
         .verify("wechat_binding",email,"challenge",33);
-    var post = post(PATH+"/binding-codes").cookie(cookie).header("Origin",SITE).contentType("application/json")
+    var post = post(PATH+"/bind").cookie(cookie).header("Origin",SITE).contentType("application/json")
         .content(json.writeValueAsBytes(input));
     http.perform(post).andExpect(status().isBadRequest()).andExpect(jsonPath("$.messageKey").value("errors.sliderInvalid"));
     verifyNoInteractions(accounts);
-    http.perform(post).andExpect(status().isNoContent()).andExpect(header().string("Cache-Control","no-store"))
+    http.perform(post).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
         .andExpect(header().doesNotExist("Set-Cookie")).andExpect(content().string(""));
-    verify(accounts).sendBindingCode(eq(ATTEMPT),eq(BROWSER),eq(email),eq("test-pw"),anyString());
+    verify(accounts).bind(ATTEMPT,BROWSER,email,"test-pw");
     verifyNoMoreInteractions(accounts);
   }
 
   @Test void onlyExplicitBindingReceivesTheExistingSessionWithoutRegistering() throws Exception {
     var json = new ObjectMapper();
     var input = json.createObjectNode().put("attempt",ATTEMPT).put("email","user@example.test")
-        .put("password","test-password").put("verificationCode","123456");
+        .put("password","test-password").put("sliderChallengeId","slider").put("sliderX",33);
     for (var invalid : List.of(input,input.deepCopy().put("confirmed","true"),input.deepCopy().put("confirmed",false),
         input.deepCopy().put("confirmed",true).put("password",12345678),
-        input.deepCopy().put("confirmed",true).put("verificationCode",123456))) {
+        input.deepCopy().put("confirmed",true).put("verificationCode","123456"),
+        input.deepCopy().put("confirmed",true).put("invitationCode","ABCDABCDABCD"))) {
       var rejected = http.perform(post(PATH+"/bind").cookie(cookie).header("Origin",SITE).contentType("application/json")
           .content(json.writeValueAsBytes(invalid))).andExpect(status().isBadRequest())
           .andExpect(jsonPath("$.token").doesNotExist());
@@ -224,14 +228,15 @@ class WechatLoginControllerTest {
     }
     verifyNoInteractions(accounts,slider);
     var session = new UserAuthService.RegistrationResult(UUID.randomUUID(),"user@example.test","session",Instant.now(),70,90);
-    when(accounts.bind(ATTEMPT,BROWSER,session.email(),"test-password","123456")).thenReturn(session);
-    input.put("confirmed",true).put("invitationCode","ABCDABCDABCD");
+    when(accounts.bind(ATTEMPT,BROWSER,session.email(),"test-password")).thenReturn(session);
+    input.put("confirmed",true);
     var result = http.perform(post(PATH+"/bind").cookie(cookie).header("Origin",SITE).contentType("application/json")
         .content(json.writeValueAsBytes(input))).andExpect(status().isOk())
         .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.token").value("session"))
         .andExpect(jsonPath("$.creditsRemaining").value(70)).andReturn().getResponse().getContentAsString();
     for (String secret : List.of(ATTEMPT,BROWSER,"test-password","123456","ABCDABCDABCD")) assertFalse(result.contains(secret));
-    verify(accounts).bind(ATTEMPT,BROWSER,session.email(),"test-password","123456");
+    verify(slider).verify("wechat_binding",session.email(),"slider",33);
+    verify(accounts).bind(ATTEMPT,BROWSER,session.email(),"test-password");
     verifyNoMoreInteractions(accounts);
   }
 }

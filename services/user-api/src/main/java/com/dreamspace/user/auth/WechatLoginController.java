@@ -98,28 +98,19 @@ public class WechatLoginController {
     JsonNode consent = body.path("agreementAccepted");
     if (!consent.isBoolean() || !consent.booleanValue())
       throw new UserAuthService.AgreementRequiredException();
-    validateCredentials(body,true);
+    validateForm(body,"attempt","agreementAccepted","invitationCode");
     JsonNode invitation = body.path("invitationCode");
     if (!invitation.isMissingNode() && !invitation.isNull() && !invitation.isTextual())
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"邀请码无效，请修改或清空后继续");
-    var input = new WechatAccounts.Registration(body.get("attempt").textValue(),body.get("email").textValue(),
-        body.get("password").textValue(),body.get("verificationCode").textValue(),true,invitation.textValue());
+    var input = new WechatAccounts.Registration(body.get("attempt").textValue(),true,invitation.textValue());
     var session = accounts.register(input,browser);
     return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL,"no-store").body(session);
   }
 
   @PostMapping(value="/binding-codes", consumes=MediaType.APPLICATION_JSON_VALUE)
-  public ResponseEntity<Void> sendBindingCode(@RequestBody JsonNode body, HttpServletRequest http,
-      @CookieValue(name=COOKIE,required=false) String browser) {
+  public ResponseEntity<Void> retiredBindingCode(@RequestBody JsonNode ignored, HttpServletRequest http) {
     config.requireOrigin(http.getHeader(HttpHeaders.ORIGIN));
-    validateCredentials(body,false);
-    if (!body.path("sliderChallengeId").isTextual() || !body.path("sliderX").isInt())
-      throw new UserAuthService.SliderInvalidException();
-    String email = body.get("email").textValue();
-    slider.verify("wechat_binding",email,body.get("sliderChallengeId").textValue(),body.get("sliderX").intValue());
-    accounts.sendBindingCode(body.get("attempt").textValue(),browser,email,
-        body.get("password").textValue(),http.getRemoteAddr());
-    return ResponseEntity.noContent().header(HttpHeaders.CACHE_CONTROL,"no-store").build();
+    throw WechatLoginConfig.expired();
   }
 
   @PostMapping(value="/bind", consumes=MediaType.APPLICATION_JSON_VALUE)
@@ -128,19 +119,26 @@ public class WechatLoginController {
     config.requireOrigin(http.getHeader(HttpHeaders.ORIGIN));
     if (!body.path("confirmed").isBoolean() || !body.get("confirmed").booleanValue())
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"请求参数无效");
-    validateCredentials(body,true);
-    var session = accounts.bind(body.get("attempt").textValue(),browser,body.get("email").textValue(),
-        body.get("password").textValue(),body.get("verificationCode").textValue());
+    validateForm(body,"attempt","email","password","confirmed","sliderChallengeId","sliderX");
+    if (!body.path("email").isTextual() || !body.path("password").isTextual())
+      throw new UserAuthService.InvalidProfileException();
+    if (!body.path("sliderChallengeId").isTextual() || !body.path("sliderX").isInt())
+      throw new UserAuthService.SliderInvalidException();
+    String email = body.get("email").textValue();
+    slider.verify("wechat_binding",email,body.get("sliderChallengeId").textValue(),body.get("sliderX").intValue());
+    var session = accounts.bind(body.get("attempt").textValue(),browser,email,body.get("password").textValue());
     return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL,"no-store").body(session);
   }
 
-  private static void validateCredentials(JsonNode body, boolean withCode) {
+  // Reject cached V54 forms instead of silently discarding credentials and creating another account.
+  private static void validateForm(JsonNode body, String... allowed) {
     if (!body.path("attempt").isTextual())
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"请求参数无效");
-    if (!body.path("email").isTextual() || !body.path("password").isTextual())
-      throw new UserAuthService.InvalidProfileException();
-    if (withCode && !body.path("verificationCode").isTextual())
-      throw new UserAuthService.VerificationCodeInvalidException();
+    var names = java.util.Set.of(allowed);
+    var fields = body.fieldNames();
+    while (fields.hasNext()) {
+      if (!names.contains(fields.next())) throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"请求参数无效");
+    }
   }
 
   @PostMapping(value="/cancel", consumes=MediaType.APPLICATION_JSON_VALUE)

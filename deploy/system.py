@@ -239,6 +239,12 @@ def ready(app, config, release):
         # This read does not start an authorization, contact WeChat or set a browser cookie.
         if not request(port, "/api/user/auth/wechat/options", 200, '"website"', host, origin=origin):
             return False
+    if "optional-email" in features:
+        # Empty unauthenticated requests must stop before checking a puzzle or contacting SMTP.
+        for action in ("profile/email", "profile/email/verification-codes"):
+            if not request(port, "/api/user/auth/" + action, 401, '"errors.sessionExpired"', host,
+                           origin=origin, payload={}):
+                return False
     if "user-slider" in features:
         # No password, email address or valid answer. The temporary puzzle expires on its own.
         if not request(port, "/api/user/auth/slider-challenges", 200, '"challengeId"', host,

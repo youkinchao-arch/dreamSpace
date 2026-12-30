@@ -142,6 +142,7 @@ const collections = [
               <div id="rechargePlans" class="recharge-plans" role="group" aria-labelledby="plansLabel" v-once></div>
               <h2 id="methodsLabel">{{ t('payment.method') }}</h2>
               <div id="paymentMethodPicker" class="payment-method-picker" role="group" aria-labelledby="methodsLabel" v-once></div>
+              <p class="checkout-email-hint hidden" role="status" id="checkoutEmailHint">{{ t('errors.paymentEmailRequired') }}</p>
               <div class="checkout-summary">
                 <div><span>{{ t('account.receive') }}</span><strong id="checkoutPoints" aria-live="polite" v-once>—</strong></div>
                 <button class="action-btn primary" type="button" id="checkoutSubmit" disabled v-once>{{ t('payment.proceed') }}</button>

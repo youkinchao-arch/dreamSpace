@@ -278,7 +278,7 @@ test('email verification and submission keep the optional login button inactive 
 });
 
 test('only same-tab success restores the selected page, and the attempt is spent once',async()=>{
-  const session={...validSession,creditsRemaining:12,creditsTotal:50};
+  const session={...validSession,email:null,creditsRemaining:12,creditsTotal:50};
   await mount(async({ui,store,restored,sessions,requests,node})=>{
     rememberWechat(store,attempt,{page:'profile'});
     await ui.enter('complete');
@@ -294,7 +294,7 @@ test('only same-tab success restores the selected page, and the attempt is spent
 test('an incomplete linked sign-in never opens the account or replaces its balance with a default',async()=>{
   const linked={bindingRequired:false,bindingExpiresInMs:0,session:validSession};
   for(const result of [{...linked,bindingExpiresInMs:undefined},{...linked,bindingExpiresInMs:1000},
-    ...[{token:'  '},{userId:'incomplete'},{email:null},{expiresAt:'unknown'},{creditsRemaining:undefined},
+    ...[{token:'  '},{userId:'incomplete'},{email:undefined},{email:''},{email:123},{expiresAt:'unknown'},{creditsRemaining:undefined},
         {creditsRemaining:'25'},{creditsTotal:null},{creditsTotal:1.5}].map(fields=>({
       ...linked,session:{...validSession,...fields}
     }))]) {
@@ -389,15 +389,15 @@ test('an in-flight binding locks inputs and respects the server result at the de
 });
 
 test('first registration sends the pending attempt only to the same-origin endpoint and never retries silently',async()=>{
-  const fields={email:'qa@example.test',password:'fake-password',verificationCode:'123456',agreementAccepted:true};
-  for(const result of ['created','bad-email','no-body','interrupted','server-error','malformed','partial']) {
+  const fields={agreementAccepted:true,invitationCode:'ABCDABCDABCD'};
+  for(const result of ['created','bad-invite','no-body','interrupted','server-error','malformed','partial']) {
     await mount(async({ui,store,requests})=>{
       await assert.rejects(ui.register(fields),e=>e.messageKey==='errors.wechatExpired');
       rememberWechat(store,attempt,{});
       await ui.enter('complete');
       ui.setEmailBusy(true,true);
       if (result==='created') assert.deepEqual(await ui.register(fields),validSession);
-      else await assert.rejects(ui.register(fields),e=>e.messageKey===(result==='bad-email'?'errors.emailExists':'errors.wechatUncertain'));
+      else await assert.rejects(ui.register(fields),e=>e.messageKey===(result==='bad-invite'?'errors.invalidInvitation':'errors.wechatUncertain'));
       assert.deepEqual(requests,[['complete',{attempt}],['register',{...fields,attempt}]]);
     },{request:async (action,init)=>{
       if (action==='complete') return {ok:true,json:async()=>({bindingRequired:true,session:null,bindingExpiresInMs:10000})};
@@ -408,7 +408,7 @@ test('first registration sends the pending attempt only to the same-origin endpo
       assert.equal(init.cache,'no-store');
       if (result==='interrupted') throw new Error('network');
       if (result==='server-error') return {status:502,ok:false,json:async()=>({messageKey:'errors.serviceUnavailable'})};
-      if (result==='bad-email') return {status:409,ok:false,json:async()=>({messageKey:'errors.emailExists'})};
+      if (result==='bad-invite') return {status:400,ok:false,json:async()=>({messageKey:'errors.invalidInvitation'})};
       if (result==='no-body') return {ok:true,json:async()=>{throw new Error('empty');}};
       if (result==='partial') return {ok:true,json:async()=>({...validSession,creditsTotal:undefined})};
       return {ok:true,json:async()=>result==='created'?validSession:{}};
@@ -421,7 +421,7 @@ test('leaving the pending form aborts an outgoing registration and cancels its a
     rememberWechat(store,attempt,{});
     await ui.enter('complete');
     ui.setEmailBusy(true,true);
-    const registration=ui.register({email:'qa@example.test'});
+    const registration=ui.register({agreementAccepted:true});
     ui.leave();
     await assert.rejects(registration,e=>e.messageKey==='errors.wechatUncertain');
     assert.deepEqual(requests.map(r=>r[0]),['complete','register','cancel']);
@@ -434,21 +434,27 @@ test('leaving the pending form aborts an outgoing registration and cancels its a
 });
 
 test('binding only includes confirmed credentials, never forwards an invitation and never retries a lost response',async()=>{
-  for(const outcome of ['ok','network','missing','wrong-code']) {
+  for(const outcome of ['ok','network','missing','wrong-password']) {
     await mount(async({ui,store,requests})=>{
-      const fields={email:'qa@example.test',password:'test-only',verificationCode:'001234'};
+      const fields={email:'qa@example.test',password:'test-only'};
+      const proof={sliderChallengeId:'challenge',sliderX:89};
+      const slider={run:async(purpose,email,send)=>{
+        assert.equal(purpose,'wechat_binding');
+        assert.equal(email,fields.email);
+        return send(proof,new AbortController().signal);
+      }};
       await assert.rejects(ui.bind(fields),e=>e.messageKey==='errors.wechatExpired');
       rememberWechat(store,attempt,{});
       await ui.enter('complete');
       ui.setEmailBusy(true,true);
-      const result=ui.bind({...fields,invitationCode:'ABCDABCDABCD',agreementAccepted:true,attempt:'wrong'});
+      const result=ui.bind({...fields,invitationCode:'ABCDABCDABCD',agreementAccepted:true,verificationCode:'123456',attempt:'wrong'},slider);
       if (outcome==='ok') assert.deepEqual(await result,validSession);
-      else await assert.rejects(result,e=>e.messageKey===(outcome==='wrong-code'?'errors.verificationExpired':'errors.wechatUncertain'));
-      assert.deepEqual(requests,[['complete',{attempt}],['bind',{...fields,confirmed:true,attempt}]]);
+      else await assert.rejects(result,e=>e.messageKey===(outcome==='wrong-password'?'errors.invalidCredentials':'errors.wechatUncertain'));
+      assert.deepEqual(requests,[['complete',{attempt}],['bind',{...fields,...proof,confirmed:true,attempt}]]);
     },{request:async(action)=>{
       if(action==='complete') return {ok:true,json:async()=>({bindingRequired:true,session:null,bindingExpiresInMs:540000})};
       if(outcome==='network') throw new Error();
-      if(outcome==='wrong-code') return {ok:false,status:400,json:async()=>({messageKey:'errors.verificationExpired'})};
+      if(outcome==='wrong-password') return {ok:false,status:400,json:async()=>({messageKey:'errors.invalidCredentials'})};
       return {ok:true,json:async()=>outcome==='ok'?validSession:{token:'only'}};
     }});
   }
@@ -484,4 +490,42 @@ test('leaving while the callback is in flight cannot activate a late account',as
     await completion;
     assert.equal(sessions.length,0);
   },{request:action=>action==='complete' ? new Promise(resolve=>finish=resolve) : Promise.resolve({ok:true})});
+});
+
+test('cancelled binding puzzle does not submit credentials and a rejected puzzle keeps the original deadline',async()=>{
+  const realNow=Date.now;
+  let now=realNow();
+  const fields={email:'account@example.test',password:'fixture-only'};
+  const challenge={sliderChallengeId:'test',sliderX:5};
+  try {
+    Date.now=()=>now;
+    await mount(async({ui,store,requests,cancelled,node,events})=>{
+      rememberWechat(store,attempt,{});
+      await ui.enter('complete');
+      ui.setEmailBusy(true);
+      assert.equal(await ui.bind(fields,{run:async()=>null}),null);
+      ui.setEmailBusy(false);
+      assert.equal(ui.canUseEmail(),true);
+      assert.deepEqual(requests.map(r=>r[0]),['complete']);
+      ui.setEmailBusy(true);
+      const slider={run:async(purpose,email,send)=>{
+        const response=await send(challenge,new AbortController().signal);
+        assert.equal(response.status,400);
+        assert.equal((await response.clone().json()).messageKey,'errors.sliderInvalid');
+        assert.equal(node('emailFields').disabled,false);
+        now+=3001;
+        events.focus();
+        assert.equal(cancelled(),1);
+        return null;
+      }};
+      assert.equal(await ui.bind(fields,slider),null);
+      assert.equal(ui.binding(),'');
+      assert.equal(node('wechatFeedback').textContent,t('errors.wechatExpired'));
+      assert.deepEqual(requests.map(r=>r[0]),['complete','bind','cancel','options']);
+    },{request:async action=>{
+      if(action==='complete') return Response.json({bindingRequired:true,session:null,bindingExpiresInMs:3000});
+      if(action==='bind') return Response.json({messageKey:'errors.sliderInvalid'},{status:400});
+      return Response.json(both);
+    }});
+  } finally {Date.now=realNow;}
 });

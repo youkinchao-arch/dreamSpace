@@ -2,6 +2,7 @@ import { draftFromWork, workSettings, fileDescription, imageMime, imageExtension
 import { dateHtml, errorText, t, h, bindText, bindAttr, getLocale, onLocaleChange, refreshMessages, formatDate, displayValue, apiError, UiError } from './i18n.js';
 import { createPaymentUi, paymentReturnOrder, paypalReturnContext } from './payment-ui.js';
 import { mountRechargeRedeem } from './recharge-redeem.js';
+import { mountProfileEmail } from './profile-email.js';
 import { mountPersonalHome } from './personal-home.js';
 import { mountPublicAuthor, authorRouteId, isOwnAuthor, escapePublicText, pixelDimensions } from './public-author.js';
 import { createInspirationDiscovery } from './inspiration-discovery.js';
@@ -773,7 +774,8 @@ const demoArtworks = [
     let paymentReturn = null;
     const accountOptions = { state, session: () => state, refreshBalance, onUnauthorized: expireAccount, signal: lifecycle.signal };
     const accountCenter = mountAccountCenter(accountOptions);
-    const paymentUi = createPaymentUi({ ...accountOptions, toast: showToast, route, escape: escapePublicText });
+    const paymentUi = createPaymentUi({ ...accountOptions, toast: showToast, route, escape: escapePublicText,
+      onLinkEmail: trigger => openProfile(trigger,'email') });
     const rechargeRedeem = mountRechargeRedeem(accountOptions);
     const historyPanel = mountCreditHistory({
       ...accountOptions, request: fetch, mountPicker: mountAccountPicker,
@@ -2577,7 +2579,24 @@ const demoArtworks = [
     const profileBackdrop = document.getElementById('profileBackdrop');
     const profileClose = document.getElementById('profileClose');
     let profileTrigger = null, profileRenderVersion = 0;
+    const profileEmail = mountProfileEmail({
+      state,slider,signal:lifecycle.signal,onUnauthorized:expireAccount,
+      onLinked: result => {
+        if (checkSharedAccount()) return;
+        sessionRevision++;
+        state.authToken = result.token;
+        try { localStorage.setItem(authStorageKey,result.token); } catch { /* Keep the current tab signed in. */ }
+        // The old token is revoked. Recreate clients that capture it on entry.
+        rewards.open(accountOptions);
+        void refreshBalance();
+        showToast(()=>t('profile.emailLinked'));
+        profileClose.focus();
+        if (state.page === 'recharge') void paymentUi.refreshMethods();
+      }
+    });
     const closeProfile = (restoreFocus = true) => {
+      if (restoreFocus && profileEmail.saving()) return;
+      profileEmail.reset();
       profileRenderVersion += 1; profileBackdrop.classList.add('hidden'); document.body.classList.remove('profile-dialog-open');
       document.getElementById('profilePasswordForm').reset(); document.getElementById('profilePasswordMessage').textContent = '';
       if (restoreFocus) (profileTrigger?.getClientRects().length ? profileTrigger :
@@ -2593,7 +2612,7 @@ const demoArtworks = [
         if (response.status === 401) return expireAccount();
         if (!response.ok) throw new UiError('errors.profileLoad');
         const profile = await response.json(); if (token !== state.authToken || version !== profileRenderVersion) return false;
-        document.getElementById('profileEmail').textContent = profile.email || '—';
+        profileEmail.show(profile.email);
         const accountStatus = ['active', 'banned', 'disabled'].includes(profile.status)
           ? 'account.' + profile.status : 'account.statusUnknown';
         bindText(document.getElementById('profileStatus'), () => t(accountStatus));
@@ -2618,6 +2637,8 @@ const demoArtworks = [
       profileBackdrop.classList.remove('hidden'); document.body.classList.add('profile-dialog-open'); profileClose.focus();
       const loaded = await renderProfile();
       if (loaded && !profileBackdrop.classList.contains('hidden')) {
+        if (section === 'email' && !document.getElementById('emailLinkPanel').classList.contains('hidden'))
+          return profileEmail.open();
         const target = document.getElementById(section === 'avatar' ? 'profileAvatarChoose' : section === 'password' ? 'profileCurrentPassword' : 'profileNickname');
         target.focus(); target.scrollIntoView({ block: 'nearest' });
       }
@@ -2752,8 +2773,8 @@ const demoArtworks = [
       },
       onSession:result=>acceptWechatSession(result,false),
       onBinding:()=>{
-        setAuthMode(state.authMode);
-        focusAuthControl(document.getElementById('usernameInput'));
+        setAuthMode('register');
+        focusAuthControl(document.getElementById('registerModeButton'));
       },
       onCancel:()=>{
         selectAuthMode('login',true);
@@ -2850,8 +2871,7 @@ const demoArtworks = [
     }
     function authRequest(url, body, signal) {
       return window.fetch(url, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal,
-        ...(url.endsWith('/wechat/binding-codes') ? {credentials:'same-origin',cache:'no-store',redirect:'error'} : {})
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal
       });
     }
     function cancelAuthRequests() {
@@ -2876,6 +2896,9 @@ const demoArtworks = [
       const registering = mode === 'register';
       const linking = !!wechat.binding();
       const existing = linking && !registering;
+      const creatingWithWechat = linking && registering;
+      if (linking && registerModeButton.previousElementSibling === loginModeButton) registerModeButton.after(loginModeButton);
+      if (!linking && loginModeButton.previousElementSibling === registerModeButton) loginModeButton.after(registerModeButton);
       bindText(loginModeButton, () => t(linking ? 'auth.wechatExisting' : 'auth.signIn'));
       bindText(registerModeButton, () => t(linking ? 'auth.wechatNew' : 'auth.registerTab'));
       loginModeButton.classList.toggle('active', !registering);
@@ -2883,11 +2906,15 @@ const demoArtworks = [
       loginModeButton.setAttribute('aria-selected', String(!registering));
       registerModeButton.setAttribute('aria-selected', String(registering));
       registrationFields.forEach(field => field.classList.toggle('hidden', !registering));
-      const codeRow = document.getElementById('verificationCodeRow');
-      codeRow.classList.toggle('hidden', !registering && !existing);
-      // Keep the tab order equal to the visual order. Sending a binding code needs the current password.
-      document.getElementById(existing ? 'passwordInput' : 'usernameInput').after(codeRow);
-      bindText(document.getElementById('verificationCodeLabel'), () => t(existing ? 'auth.wechatCode' : 'auth.emailCode'));
+      document.getElementById('wechatAccountHint').classList.toggle('hidden', !creatingWithWechat);
+      for (const id of ['usernameLabel','usernameInput','passwordLabel','passwordInput']) {
+        const control = document.getElementById(id);
+        control.classList.toggle('hidden',creatingWithWechat);
+        if (id.endsWith('Input')) control.disabled = creatingWithWechat;
+      }
+      document.getElementById('passwordHelp').classList.toggle('hidden',!registering || linking);
+      document.getElementById('verificationCodeRow').classList.toggle('hidden',!registering || linking);
+      document.getElementById('verificationCodeInput').disabled = !registering || linking;
       agreement.disabled = !registering;
       invitationInput.disabled = invitationClear.disabled = !registering;
       invitationInput.setAttribute('aria-invalid', 'false');
@@ -2896,7 +2923,7 @@ const demoArtworks = [
       const returningToArt = state.pendingIntent?.type === 'artwork';
       bindText(document.getElementById('loginSubtitle'), () =>
         returningToArt ? t('share.authReturn') : linking ? t('auth.wechatLinkHint') : registering ? t("auth.registerCopy") : t("auth.loginCopy"));
-      bindText(document.getElementById('usernameLabel'), () => registering || existing ? t("auth.email") : t("auth.emailOrAccount"));
+      bindText(document.getElementById('usernameLabel'), () => existing ? t("auth.originalEmail") : registering ? t("auth.email") : t("auth.emailOrAccount"));
       bindText(document.getElementById('passwordLabel'), () => existing ? t('auth.currentPassword') : registering ? t("auth.setPassword") : t("auth.password"));
       bindText(document.getElementById('loginSubmit'), () => existing ? t('auth.wechatBind') : linking ? t('auth.wechatRegister') : registering ? t("auth.register") : t("auth.signIn"));
       document.getElementById('usernameInput').value = '';
@@ -2918,33 +2945,25 @@ const demoArtworks = [
     document.getElementById('authModeSwitch').addEventListener('keydown', event => {
       if (!wechat.binding() || !['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
       event.preventDefault();
-      const login = event.key === 'Home' || (event.key !== 'End' && state.authMode === 'register');
+      const login = event.key === 'End' || (event.key !== 'Home' && state.authMode === 'register');
       selectAuthMode(login ? 'login' : 'register');
       (login ? loginModeButton : registerModeButton).focus();
     });
     sendVerificationButton.addEventListener('click', async () => {
       if (!wechat.canUseEmail() || sendVerificationButton.disabled) return;
-      const bindingAttempt = state.authMode === 'login' && wechat.binding();
-      if (state.authMode !== 'register' && !bindingAttempt) return;
+      if (state.authMode !== 'register' || wechat.binding()) return;
       const email = document.getElementById('usernameInput').value.trim();
       const error = document.getElementById('loginError');
       error.classList.toggle('notice', false);
       if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return showLinkFieldError('usernameInput','errors.emailInvalid');
-      const password = bindingAttempt ? document.getElementById('passwordInput').value : '';
-      if (bindingAttempt && !password) return showLinkFieldError('passwordInput','errors.passwordRequired');
-      if (bindingAttempt && new TextEncoder().encode(password).length > 72)
-        return showLinkFieldError('passwordInput','errors.wechatPasswordBytes');
       clearLinkError();
       sendVerificationButton.disabled = true;
       wechat.setEmailBusy(true);
       const attempt = ++mailAttempt;
       bindText(error, () => '');
       try {
-        const response = bindingAttempt
-          ? await slider.run('wechat_binding', email, (proof, signal) =>
-              authRequest('/api/user/auth/wechat/binding-codes', {attempt:bindingAttempt,email,password,...proof},signal))
-          : await slider.run('verification_code', email, (proof, signal) =>
-              authRequest('/api/user/auth/verification-codes', { email, ...proof }, signal));
+        const response = await slider.run('verification_code', email, (proof, signal) =>
+          authRequest('/api/user/auth/verification-codes', { email, ...proof }, signal));
         if (attempt !== mailAttempt || lifecycle.signal.aborted) return;
         if (!response) { sendVerificationButton.disabled = false; sendVerificationButton.focus(); return; }
         const result = response.status === 204 ? {} : await response.json();
@@ -2959,12 +2978,6 @@ const demoArtworks = [
       } catch (failure) {
         if (attempt !== mailAttempt || lifecycle.signal.aborted) return;
         sendVerificationButton.disabled = false;
-        if (bindingAttempt && ['errors.wechatExpired','errors.wechatUnavailable','errors.wechatConflict',
-            'errors.wechatInactive'].includes(failure.messageKey)) return wechat.exitBinding(failure);
-        if (bindingAttempt && failure.messageKey === 'errors.invalidCredentials')
-          return showLinkFieldError('passwordInput',failure.messageKey);
-        if (wechat.binding() && failure.messageKey === 'errors.emailExists')
-          return showLinkFieldError('usernameInput',failure.messageKey);
         sendVerificationButton.focus();
         bindText(error, () => errorText(failure, 'errors.verificationSend'));
       } finally {
@@ -2983,15 +2996,16 @@ const demoArtworks = [
       const verificationCode = document.getElementById('verificationCodeInput').value.trim();
       const invitationCode = registering ? invitationInput.value.trim().toUpperCase() : '';
       clearLinkError();
+      const creatingWithWechat = wechatAttempt && registering;
       const needsProof = registering || !!wechatAttempt;
-      if (!username) return showLinkFieldError('usernameInput',needsProof ? 'errors.emailRequired' : 'errors.accountRequired');
-      if (needsProof && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(username)) return showLinkFieldError('usernameInput','errors.emailInvalid');
-      if (registering && !/^\d{6}$/.test(verificationCode)) return showLinkFieldError('verificationCodeInput','errors.verificationRequired');
-      if (!password) return showLinkFieldError('passwordInput','errors.passwordRequired');
-      if (wechatAttempt && !registering && !/^\d{6}$/.test(verificationCode)) return showLinkFieldError('verificationCodeInput','errors.verificationRequired');
-      if (registering && (password.length < 8 || password.length > 72)) return showLinkFieldError('passwordInput','errors.passwordLength');
-      if (wechatAttempt && new TextEncoder().encode(password).length > 72) {
-        return showLinkFieldError('passwordInput','errors.wechatPasswordBytes');
+      if (!creatingWithWechat) {
+        if (!username) return showLinkFieldError('usernameInput',needsProof ? 'errors.emailRequired' : 'errors.accountRequired');
+        if (needsProof && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(username)) return showLinkFieldError('usernameInput','errors.emailInvalid');
+        if (registering && !/^\d{6}$/.test(verificationCode)) return showLinkFieldError('verificationCodeInput','errors.verificationRequired');
+        if (!password) return showLinkFieldError('passwordInput','errors.passwordRequired');
+        if (registering && (password.length < 8 || password.length > 72)) return showLinkFieldError('passwordInput','errors.passwordLength');
+        if (wechatAttempt && new TextEncoder().encode(password).length > 72)
+          return showLinkFieldError('passwordInput','errors.wechatPasswordBytes');
       }
       if (registering && !agreement.checked) return showLinkFieldError('agreement','errors.agreementRequired');
       if (!validInvitation(invitationCode)) return;
@@ -3000,18 +3014,26 @@ const demoArtworks = [
       const submit = document.getElementById('loginSubmit');
       if (submit.disabled) return;
       submit.disabled = true;
-      wechat.setEmailBusy(true,!!wechatAttempt);
+      wechat.setEmailBusy(true,!!creatingWithWechat);
       if (registering) invitationInput.disabled = invitationClear.disabled = true;
       const attempt = ++loginAttempt;
       let loginResult;
       try {
         const registration = registering ? {
-          email: username, password, verificationCode, agreementAccepted: agreement.checked,
+          ...(!wechatAttempt ? { email: username, password, verificationCode } : {}), agreementAccepted: agreement.checked,
           ...(invitationCode ? { invitationCode } : {})
         } : null;
         if (wechatAttempt) {
           loginResult = registering ? await wechat.register(registration)
-            : await wechat.bind({email:username,password,verificationCode});
+            : await wechat.bind({email:username,password},slider);
+          if (attempt !== loginAttempt || lifecycle.signal.aborted) return;
+          if (!loginResult) {
+            wechat.setEmailBusy(false);
+            bindText(error, () => '');
+            submit.disabled = false;
+            submit.focus();
+            return;
+          }
         } else {
           const response = registering
             ? await authRequest('/api/user/auth/register',registration,lifecycle.signal)
@@ -3039,14 +3061,8 @@ const demoArtworks = [
           return;
         }
         error.classList.toggle('notice', false);
-        if (wechatAttempt && loginFailure.messageKey === 'errors.verificationExpired')
-          return showLinkFieldError('verificationCodeInput',loginFailure.messageKey);
-        if (wechatAttempt && loginFailure.messageKey === 'errors.wechatPasswordChanged') {
-          document.getElementById('verificationCodeInput').value = '';
+        if (wechatAttempt && loginFailure.messageKey === 'errors.invalidCredentials')
           return showLinkFieldError('passwordInput',loginFailure.messageKey);
-        }
-        if (wechatAttempt && loginFailure.messageKey === 'errors.emailExists')
-          return showLinkFieldError('usernameInput',loginFailure.messageKey);
         if (registering && loginFailure.messageKey === 'errors.invalidInvitation') {
           invitationInput.setAttribute('aria-invalid', 'true');
           invitationInput.focus();
@@ -3362,6 +3378,7 @@ const demoArtworks = [
       }
     });
     listenDocument('keydown', event => {
+      if (document.querySelector('dialog[open]')) return;
       if (event.key === 'Escape' && !document.getElementById('imagePreviewBackdrop').classList.contains('hidden')) { closeImagePreview(); return; }
       if (event.key === 'Escape' && !announcementBackdrop.classList.contains('hidden')) { closeAnnouncements(); return; }
       if (event.key === 'Escape' && !profileBackdrop.classList.contains('hidden')) { closeProfile(); return; }

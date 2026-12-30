@@ -77,6 +77,26 @@ public class UserAuthController {
     return ResponseEntity.noContent().build();
   }
 
+  @PostMapping(value="/profile/email/verification-codes", consumes=MediaType.APPLICATION_JSON_VALUE)
+  public ResponseEntity<Void> sendEmailLinkCode(HttpServletRequest http, @RequestBody VerificationCodeRequest request) {
+    String bearer = token(http);
+    slider.verify("email_link",request.email(),request.sliderChallengeId(),request.sliderX());
+    auth.sendEmailLinkCode(bearer,request.email(),http.getRemoteAddr(),verification);
+    return ResponseEntity.noContent().header(HttpHeaders.CACHE_CONTROL,"private, no-store").build();
+  }
+
+  @PostMapping(value="/profile/email", consumes=MediaType.APPLICATION_JSON_VALUE)
+  public ResponseEntity<UserAuthService.RegistrationResult> linkEmail(HttpServletRequest http,
+      @RequestBody com.fasterxml.jackson.databind.JsonNode body) {
+    String bearer = token(http);
+    if (!body.path("email").isTextual() || !body.path("password").isTextual())
+      throw new UserAuthService.InvalidProfileException();
+    if (!body.path("verificationCode").isTextual()) throw new UserAuthService.VerificationCodeInvalidException();
+    var session = auth.linkEmail(bearer,body.get("email").textValue(),body.get("password").textValue(),
+        body.get("verificationCode").textValue(),verification);
+    return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL,"private, no-store").body(session);
+  }
+
   @GetMapping("/profile")
   public UserAuthService.Profile profile(HttpServletRequest request) { return auth.profile(token(request)); }
 

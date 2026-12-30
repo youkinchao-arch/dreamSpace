@@ -103,7 +103,7 @@ public class RewardService {
     throw new IllegalStateException("No invitation code available");
   }
 
-  // Resolve the optional code before consuming the email proof. Never return inviter details to guests.
+  // Resolve the optional code for either registration method. Never return inviter details to guests.
   @Transactional(propagation=Propagation.MANDATORY)
   public UUID inviter(String raw, String normalizedEmail) {
     if (raw == null || raw.isBlank()) return null;
@@ -112,8 +112,8 @@ public class RewardService {
     var matches = jdbc.queryForList("""
         select u.id from invitation_codes c join users u on u.id=c.user_id
         join credit_accounts a on a.user_id=u.id
-        where c.code=? and u.status='active' and lower(u.email)<>? for share of u
-        """, UUID.class, code, normalizedEmail);
+        where c.code=? and u.status='active' and (?::text is null or lower(u.email) is distinct from ?) for share of u
+        """, UUID.class, code, normalizedEmail, normalizedEmail);
     if (matches.isEmpty()) throw invalid();
     return matches.getFirst();
   }

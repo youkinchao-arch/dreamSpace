@@ -181,6 +181,9 @@ body.theme-dark { --account-accent: #64dfc8; --account-subtle: #b1bbc3; --accoun
 #rechargePage #methodsLabel { margin-top: 46px; }
 .payment-method-picker { grid-template-columns: repeat(4, minmax(0,1fr)); gap: 14px; }
 #profilePage .payment-method-option { min-height: 66px; }
+.payment-method-option small { display: block; font-size: 12px; font-weight: 400; color: var(--muted); margin-top: 3px; }
+.payment-method-option > span:first-of-type { min-width: 0; overflow-wrap: anywhere; }
+.checkout-email-hint { margin: 12px 0 0; color: var(--muted); line-height: 1.6; font-size: 13px; }
 .payment-method-option { display: flex; align-items: center; gap: 12px; padding: 16px 20px; font-size: 15px; font-weight: 550; }
 .payment-method-picker .account-empty { grid-column: 1/-1; text-align: left; padding: 8px 0; margin: 0; }
 .checkout-summary { margin-top: 52px; padding: 26px; display: flex; justify-content: space-between; flex-wrap: wrap; align-items: center; gap: 14px; }

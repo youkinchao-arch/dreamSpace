@@ -11,7 +11,7 @@ public final class UserMessageKeys {
       Map.entry("账号不可用，无法使用微信登录", "errors.wechatInactive"),
       Map.entry("邀请码无效，请修改或清空后继续", "errors.invalidInvitation"),
       Map.entry("账号或密码错误", "errors.invalidCredentials"),
-      Map.entry("请核对原密码后重新获取绑定验证码", "errors.wechatPasswordChanged"),
+      Map.entry("此支付方式需要邮箱，请先在个人资料绑定邮箱或选择其他支付方式", "errors.paymentEmailRequired"),
       Map.entry("请先阅读并同意相关协议", "errors.agreementRequired"),
       Map.entry("邮箱已存在", "errors.emailExists"),
       Map.entry("邮箱或密码格式无效", "errors.invalidProfile"),

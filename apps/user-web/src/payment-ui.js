@@ -81,7 +81,7 @@ export function compatibleMethods(methods, planId) {
   return methods.filter(method => Array.isArray(method.planVersionIds) && method.planVersionIds.includes(planId));
 }
 
-export function createPaymentUi({ session, refreshBalance, toast, route, escape, signal, onUnauthorized }) {
+export function createPaymentUi({ session, refreshBalance, toast, route, escape, signal, onUnauthorized, onLinkEmail }) {
   const byId = id => document.getElementById(id);
   const choices = byId('checkoutChoices'), submit = byId('checkoutSubmit'), notice = byId('rechargeState');
   const planList = byId('rechargePlans'), methodList = byId('paymentMethodPicker');
@@ -128,7 +128,12 @@ export function createPaymentUi({ session, refreshBalance, toast, route, escape,
   function updateChoices() {
     const plan = plans.find(p => p.version_id === planId);
     const compatible = compatibleMethods(methods, planId);
-    if (!compatible.some(m => m.id === methodId)) methodId = compatible[0]?.id || '';
+    if (!compatible.some(m => m.id === methodId))
+      methodId = (compatible.find(m=>!m.requiresEmailLink) || compatible[0])?.id || '';
+    const needsEmail = compatible.some(m => m.id === methodId && m.requiresEmailLink);
+    const hint = byId('checkoutEmailHint');
+    if (needsEmail && !activeOrder) hint.classList.remove('hidden');
+    else hint.classList.add('hidden');
     const locked = busy || Boolean(submitting) || checking || Boolean(activeOrder);
     for (const button of planList.querySelectorAll('button')) {
       button.setAttribute('aria-pressed', String(button.dataset.plan === planId));
@@ -141,7 +146,7 @@ export function createPaymentUi({ session, refreshBalance, toast, route, escape,
     byId('checkoutPoints').textContent = plan ? points(plan.grant_points) : '—';
     submit.disabled = locked || !methodId || !plan;
     submit.textContent = busy || submitting ? t('payment.creatingOrder') : activeOrder ? t('payment.awaitingConfirmation')
-      : !plan || !methodId ? t('payment.unavailableMethod') : t('account.confirmPayment', { p0: money(plan.price_cents) });
+      : !plan || !methodId ? t('payment.unavailableMethod') : needsEmail ? t('profile.linkEmail') : t('account.confirmPayment', { p0: money(plan.price_cents) });
   }
   function renderMethods() {
     const compatible = compatibleMethods(methods, planId);
@@ -149,7 +154,7 @@ export function createPaymentUi({ session, refreshBalance, toast, route, escape,
       const type = method.provider === 'wechat' || method.type === 'wechat' ? 'message-circle'
         : ['visa', 'mastercard', 'card', 'unionpay'].includes(method.type) ? 'credit-card' : 'wallet';
       return `<button class="payment-method-option" type="button" data-payment-method="${escape(method.id)}">
-        ${icon(type)}<span>${escape(methodName(method))}</span>${check}</button>`;
+        ${icon(type)}<span>${escape(methodName(method))}${method.requiresEmailLink ? '<small>'+h('payment.needsEmail')+'</small>' : ''}</span>${check}</button>`;
     }).join('') : `<p class="account-empty" role="status">${h('payment.noMethods')}</p>`;
     updateChoices();
     window.lucide?.createIcons();
@@ -368,6 +373,7 @@ export function createPaymentUi({ session, refreshBalance, toast, route, escape,
   }
   async function createOrder() {
     if (busy || submitting || submit.disabled || !planId || !methodId || !compatibleMethods(methods, planId).some(m => m.id === methodId)) return;
+    if (methods.some(m=>m.id === methodId && m.requiresEmailLink)) return onLinkEmail(submit);
     const current = scope('recharge');
     const token = session().authToken;
     const plan = planId, method = methodId;
@@ -525,5 +531,5 @@ export function createPaymentUi({ session, refreshBalance, toast, route, escape,
     choices.classList.add('hidden');
     updateChoices();
   }
-  return { page, billing, stopPolling, cancelBilling, reset };
+  return { page, billing, stopPolling, cancelBilling, reset, refreshMethods:load };
 }

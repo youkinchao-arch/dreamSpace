@@ -9,6 +9,7 @@
 ```mermaid
 erDiagram
     USERS ||--o{ USER_AUTH_IDENTITIES : authenticates
+    USERS ||--o{ USER_IDENTITY_AUDITS : records
     SYSTEM_WECHAT_LOGIN_SETTINGS ||..o{ WECHAT_LOGIN_SETTING_AUDITS : changes
     USERS ||--o{ AGREEMENT_ACCEPTANCES : accepts
     USERS ||--o{ USER_PROFILE_AUDITS : updates
@@ -19,7 +20,7 @@ erDiagram
     OPERATIONS_ALERTS ||--o{ OPERATIONS_ALERT_DELIVERIES : delivers
 ```
 
-微信登录设置和修订审计为逻辑关联，未新增外键。应用内身份与跨端身份复用用户身份表。详见[微信身份与登录配置](data-dictionary.md#微信身份与登录配置)。
+微信登录设置和修订审计为逻辑关联，未新增外键。应用内身份与跨端身份复用用户身份表。无邮箱账号使用同一用户主键，新增身份写入独立审计。详见[微信身份与登录配置](data-dictionary.md#微信身份与登录配置)。
 
 工号与用户分表。后台角色具有多个权限点。普通运营审计、价格变更、模型配置、凭据轮换和运行告警各自保留记录。
 

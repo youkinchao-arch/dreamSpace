@@ -51,6 +51,13 @@ def check(side, port, public=""):
             assert reply.status == 200 and reply.getheader("Set-Cookie") is None
             assert reply.getheader("Referrer-Policy") == "strict-origin-when-cross-origin"
             assert json.loads(reply.read()) == {"website": False, "service": False}
+            for action in ("profile/email", "profile/email/verification-codes"):
+                conn.request("POST", "/api/user/auth/" + action, body=b"{}",
+                             headers={"Host": local, "Origin": public or "http://" + local,
+                                      "Content-Type": "application/json"})
+                reply = conn.getresponse()
+                assert reply.status == 401 and reply.getheader("Set-Cookie") is None
+                assert json.loads(reply.read())["messageKey"] == "errors.sessionExpired"
             # Missing state always takes the local expiry branch. No provider request or user data.
             conn.request("GET", "/api/user/auth/wechat/callback", headers={"Host": local})
             reply = conn.getresponse()

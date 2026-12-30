@@ -8,7 +8,7 @@ import { apiError } from './i18n.js';
 type Puzzle = { challengeId: string, background: string, piece: string, maxX: number };
 type Proof = { sliderChallengeId: string, sliderX: number };
 type Attempt = {
-  purpose: 'login' | 'verification_code' | 'wechat_binding', binding: string,
+  purpose: 'login' | 'verification_code' | 'wechat_binding' | 'email_link', binding: string,
   send: (proof: Proof, signal: AbortSignal) => Promise<Response>, finish: (response: Response | null) => void,
   fail: (error: unknown) => void
 };

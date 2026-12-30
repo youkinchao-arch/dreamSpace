@@ -16,8 +16,8 @@ export interface AdminSession { employeeNo: string; expiresAt: string; permissio
 export interface AdminLoginResult { token: string; employeeNo: string; permissions: string[] }
 export interface AdminPlanRow { code:string; name:string; version_id:string; version:number; price_cents:number; grant_points:number; status:string; expires_at:string }
 export interface AdminCodeBatchRow { batch_id:string; batch_no:string; quantity:number; created_at:string; plan_code:string; plan_name:string; version:number; grant_points:number; available_count:number; allocated_count:number; redeemed_count:number; void_count:number }
-export interface AdminCodeDetail { id:string; status:string; external_order_no?:string; allocated_at?:string; redeemed_at?:string; redeemed_email?:string; code_mask:string }
-export interface AdminUserRow { id:string; email:string; nickname?:string|null; status:string; banned_until?:string; created_at:string; available_points:number; frozen_points:number; generation_count:number; approved_image_count?:number; last_generation_at?:string }
+export interface AdminCodeDetail { id:string; status:string; external_order_no?:string; allocated_at?:string; redeemed_at?:string; redeemed_email?:string|null; redeemed_user_id?:string|null; code_mask:string }
+export interface AdminUserRow { id:string; email:string|null; nickname?:string|null; status:string; banned_until?:string; created_at:string; available_points:number; frozen_points:number; generation_count:number; approved_image_count?:number; last_generation_at?:string }
 export interface AdminUserPage { items:AdminUserRow[]; total:number; page:number; pageSize:number; sort:string; direction:'asc'|'desc'; query:string; status:string }
 export interface AdminUserSummary { total_users:number; active_users:number; banned_users:number; disabled_users:number; available_points:number; frozen_points:number; generation_count:number; approved_image_count:number }
 export type { PricingType, PricingSettingsInput as PricingInput, PricingSettings as AdminPricing } from '../../../packages/api-contract/src/index';
@@ -279,7 +279,7 @@ export function createAdminApi(options: {
     dashboard: (from?:string,to?:string) => request<AdminDashboardResult>(`/dashboard/summary?from=${encodeURIComponent(from || '')}&to=${encodeURIComponent(to || '')}`),
     dashboardDetails: (params:{metric?:string;from?:string;to?:string;userId?:string;page?:number;pageSize?:number} = {}) => { const query=new URLSearchParams(); for (const [key,value] of Object.entries(params)) if(value!==undefined&&value!=='') query.set(key,String(value)); return request<AdminDashboardDetails>(`/dashboard/details?${query.toString()}`); },
     createUser: (body:{email:string;password:string;status:string}) => request<AdminUserRow>('/users', 'POST', body),
-    updateUser: (id:string, body:{email:string;password?:string;status:string}) => request<AdminUserRow>(`/users/${encodeURIComponent(id)}`, 'PATCH', body),
+    updateUser: (id:string, body:{email:string;password?:string;status:string}|{status:string}) => request<AdminUserRow>(`/users/${encodeURIComponent(id)}`, 'PATCH', body),
     deleteUser: (id:string) => request<void>(`/users/${encodeURIComponent(id)}`, 'DELETE'),
     banUser: (id:string) => request<AdminUserRow>(`/users/${encodeURIComponent(id)}/ban`, 'POST'),
     unbanUser: (id:string) => request<AdminUserRow>(`/users/${encodeURIComponent(id)}/unban`, 'POST'),

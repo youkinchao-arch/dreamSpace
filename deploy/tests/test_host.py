@@ -371,6 +371,27 @@ class Configuration(unittest.TestCase):
                                                      '"errors.sessionExpired"', "127.0.0.1"))
                     self.assertEqual(calls[0].kwargs, {"origin": cfg["USER_PUBLIC_URL"]})
 
+    def test_optional_email_probes_are_anonymous_do_not_send_mail_and_skip_older_releases(self):
+        dist = self.folder / "apps/user-web/dist"
+        dist.mkdir(parents=True)
+        (dist / "index.html").write_bytes(b'<div id="vue-root"></div>')
+        inventory = self.folder / "inventory.json"
+        cfg = {**self.cfg, "USER_BIND": "0.0.0.0", "USER_PORT": "8123",
+               "USER_PUBLIC_URL": "https://gallery.example.com"}
+        paths = ["/api/user/auth/profile/email", "/api/user/auth/profile/email/verification-codes"]
+        for declared, unavailable in ((True, None), (True, paths[0]), (True, paths[1]), (False, paths[1])):
+            with self.subTest(declared=declared, unavailable=unavailable), patch.object(system, "request") as probe:
+                inventory.write_text('{"features":["wechat-login","optional-email"]}' if declared else
+                                     '{"features":["wechat-login"]}')
+                probe.side_effect = lambda port, url, *args, **kwargs: url != unavailable
+                self.assertEqual(system.ready("user-api", cfg, self.folder), not declared or unavailable is None)
+                calls = [c for c in probe.call_args_list if "/profile/" in c.args[1]]
+                self.assertEqual([c.args[1] for c in calls], [] if not declared else
+                                 paths[:1] if unavailable == paths[0] else paths)
+                for call in calls:
+                    self.assertEqual(call.args[2:], (401, '"errors.sessionExpired"', "127.0.0.1"))
+                    self.assertEqual(call.kwargs, {"origin": cfg["USER_PUBLIC_URL"], "payload": {}})
+
     def test_wechat_probe_reads_options_only_for_declared_user_releases(self):
         dist = self.folder / "apps/user-web/dist"
         dist.mkdir(parents=True)

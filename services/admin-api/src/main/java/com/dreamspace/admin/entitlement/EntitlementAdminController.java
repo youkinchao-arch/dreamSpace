@@ -46,7 +46,7 @@ public class EntitlementAdminController {
   public List<Map<String,Object>> batchDetails(@PathVariable UUID batchId) {
     return jdbc.queryForList("""
       select rc.id, rc.status, rc.external_order_no, rc.allocated_at, rc.redeemed_at,
-             u.email as redeemed_email,
+             u.email as redeemed_email, rr.user_id as redeemed_user_id,
              case when rc.status='available' then 'DS-********' else 'DS-********' end as code_mask
       from redemption_codes rc
       left join redemption_records rr on rr.code_id=rc.id

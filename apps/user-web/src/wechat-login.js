@@ -9,7 +9,7 @@ const validAttempt = value => typeof value === 'string' && /^[a-f0-9]{32}$/.test
 function validSession(session) {
   return typeof session?.token === 'string' && !!session.token.trim()
     && typeof session.userId === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(session.userId)
-    && typeof session.email === 'string' && !!session.email.trim()
+    && (session.email === null || (typeof session.email === 'string' && !!session.email.trim()))
     && typeof session.expiresAt === 'string' && Number.isFinite(Date.parse(session.expiresAt))
     && Number.isSafeInteger(session.creditsRemaining) && Number.isSafeInteger(session.creditsTotal);
 }
@@ -130,34 +130,54 @@ export function mountWechatLogin({signal,context,restore,onSession,onBinding,onC
     message(hint,()=> '');
     message(feedback,()=> '');
   }
+  function send(action,body,signal) {
+    return window.fetch(base+'/'+action,{
+      method:body ? 'POST' : 'GET', credentials:'same-origin',cache:'no-store',redirect:'error',
+      headers:body ? {'Content-Type':'application/json'} : {},body:body ? JSON.stringify(body) : undefined,signal
+    });
+  }
+  async function readResult(action,response) {
+    const result = await response.json();
+    if ((action === 'register' || action === 'bind') && (response.status >= 500 || response.status === 408)
+        && result?.messageKey !== 'errors.wechatUnavailable') throw new UiError('errors.wechatUncertain');
+    if (!response.ok) throw apiError(result,'errors.wechatUnavailable');
+    return result;
+  }
   async function api(action,body) {
     const active = new AbortController();
     request = active;
     const timeout = setTimeout(()=>active.abort(),12000);
     try {
-      const response = await window.fetch(base+'/'+action,{
-        method:body ? 'POST' : 'GET', credentials:'same-origin',cache:'no-store',redirect:'error',
-        headers:body ? {'Content-Type':'application/json'} : {},body:body ? JSON.stringify(body) : undefined,
-        signal:active.signal
-      });
-      const result = await response.json();
-      if ((action === 'register' || action === 'bind') && (response.status >= 500 || response.status === 408)
-          && result?.messageKey !== 'errors.wechatUnavailable') throw new UiError('errors.wechatUncertain');
-      if (!response.ok) throw apiError(result,'errors.wechatUnavailable');
-      return result;
+      return await readResult(action,await send(action,body,active.signal));
     } finally {
       clearTimeout(timeout);
       if (request === active) request = null;
     }
   }
-  async function submitLink(action,fields) {
-    if (!open || !attempt || !submittingBinding) throw new UiError('errors.wechatExpired');
+  async function submitLink(action,fields,slider) {
+    if (!open || !attempt || !emailBusy) throw new UiError('errors.wechatExpired');
+    const id = attempt;
     try {
-      const result = await api(action,{...fields,attempt});
+      let result;
+      if (action === 'bind') {
+        // Keep the original authorization deadline while the puzzle is open. A
+        // failed puzzle must return its raw response for the slider to refresh.
+        const response = await slider.run('wechat_binding',fields.email,(proof,signal)=>{
+          if (!open || attempt !== id || checkExpiry()) throw new UiError('errors.wechatExpired');
+          setEmailBusy(true,true);
+          return send(action,{...fields,...proof,attempt:id},signal).then(response=>{
+            if (response.status === 400 && attempt === id) setEmailBusy(true,false);
+            return response;
+          });
+        });
+        if (!response) return null;
+        result = await readResult(action,response);
+      } else {
+        result = await api(action,{...fields,attempt:id});
+      }
       if (!validSession(result)) throw new UiError('errors.wechatUncertain');
       return result;
     } catch (error) {
-      // The account may already have been committed if a response is lost.
       if (error instanceof UiError) throw error;
       throw new UiError('errors.wechatUncertain');
     }
@@ -301,8 +321,8 @@ export function mountWechatLogin({signal,context,restore,onSession,onBinding,onC
   signal.addEventListener('abort',leave,{once:true});
   return {
     enter,leave,setEmailBusy,exitBinding,clearNotices,canUseEmail:()=>!busy && !emailBusy && !checkExpiry(),
-    register:fields=>submitLink('register',fields),
-    bind:({email,password,verificationCode})=>submitLink('bind',{email,password,verificationCode,confirmed:true}),
+    register:({agreementAccepted,invitationCode})=>submitLink('register',{agreementAccepted,invitationCode}),
+    bind:({email,password},slider)=>submitLink('bind',{email,password,confirmed:true},slider),
     binding:()=>attempt,completeBinding:clearBinding,
     discard() {
       const saved = take();

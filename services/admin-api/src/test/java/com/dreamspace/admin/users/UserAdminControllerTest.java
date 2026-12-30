@@ -34,5 +34,40 @@ class UserAdminControllerTest {
         .andExpect(header().string("Content-Disposition", org.hamcrest.Matchers.containsString("dream-space-users.csv")))
         .andExpect(content().string(org.hamcrest.Matchers.containsString("'=formula@example.com")));
   }
+  @Test void emailLessAccountsOnlyAcceptExplicitStatusChanges() throws Exception {
+    UUID id=UUID.randomUUID();
+    when(jdbc.queryForList("select email from users where id=? for update",id))
+        .thenReturn(List.of(java.util.Collections.singletonMap("email",null)));
+    for(String body:List.of("{}", "{\"email\":\"x@example.test\",\"status\":\"active\"}",
+        "{\"password\":\"test-password\",\"status\":\"active\"}", "{\"status\":\"unknown\"}")) {
+      mvc.perform(patch("/api/admin/users/"+id).header("Authorization","Bearer ok")
+          .contentType("application/json").content(body)).andExpect(status().isBadRequest());
+    }
+    verify(jdbc,never()).update(anyString(),any(Object[].class));
+    when(jdbc.queryForMap(anyString(),eq(id))).thenReturn(Map.of("id",id,"status","disabled"));
+    mvc.perform(patch("/api/admin/users/"+id).header("Authorization","Bearer ok")
+        .contentType("application/json").content("{\"status\":\"disabled\"}"))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("disabled"));
+    verify(jdbc).update("update users set status=?,updated_at=now() where id=?","disabled",id);
+  }
+
+  @Test void editingExistingEmailCredentialsStillWorks() throws Exception {
+    UUID id=UUID.randomUUID();
+    when(jdbc.queryForList("select email from users where id=? for update",id))
+        .thenReturn(List.of(Map.of("email","old@example.test")));
+    when(jdbc.queryForObject(anyString(),eq(Integer.class),eq("next@example.test"),eq(id))).thenReturn(0);
+    mvc.perform(patch("/api/admin/users/"+id).header("Authorization","Bearer ok")
+        .contentType("application/json").content("{\"email\":\"next@example.test\",\"status\":\"active\"}"))
+        .andExpect(status().isOk());
+    verify(jdbc).update("update users set email=?,status=?,updated_at=now() where id=?","next@example.test","active",id);
+  }
+
+  @Test void exportLeavesUnlinkedEmailBlankAndRetainsAccountId() throws Exception {
+    var user=new java.util.HashMap<String,Object>();
+    user.put("id","without-email"); user.put("email",null); user.put("status","active");
+    when(jdbc.queryForList(anyString(),any(Object[].class))).thenReturn(List.of(user));
+    mvc.perform(get("/api/admin/users/export").header("Authorization","Bearer ok"))
+        .andExpect(status().isOk()).andExpect(content().string(org.hamcrest.Matchers.containsString("\"without-email\",\"\",\"active\"")));
+  }
   @Test void databaseFailureIsSafe() throws Exception { when(jdbc.queryForList(anyString(), any(Object[].class))).thenThrow(new DataAccessResourceFailureException("password_hash secret-host")); mvc.perform(get("/api/admin/users").header("Authorization","Bearer ok")).andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.code").value("MODEL_CONFIGURATION_UNAVAILABLE")); }
 }

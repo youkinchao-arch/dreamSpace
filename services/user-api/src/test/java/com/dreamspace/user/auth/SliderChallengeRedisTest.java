@@ -101,8 +101,8 @@ class SliderChallengeRedisTest {
   @Test void wechatBindingProofCannotBeExchangedWithRegistrationOrLogin() {
     var service = new SliderChallengeService(redis);
     String email = "wechat@example.org";
-    for (String from : new String[]{"login","verification_code","wechat_binding"}) {
-      for (String to : new String[]{"login","verification_code","wechat_binding"}) {
+    for (String from : new String[]{"login","verification_code","wechat_binding","email_link"}) {
+      for (String to : new String[]{"login","verification_code","wechat_binding","email_link"}) {
         String id = service.create(from,email,"wechat-peer").challengeId();
         int x = expected(id);
         if (from.equals(to)) service.verify(to," WECHAT@example.org ",id,x);

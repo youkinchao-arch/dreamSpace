@@ -10,7 +10,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.server.ResponseStatusException;
 
 @Component
-class WechatLoginConfig {
+class WechatLoginConfig implements VerifiedIdentity.Verifier<WechatFlows.Grant> {
   private final JdbcTemplate jdbc;
   private final CredentialCipher cipher;
   final String callbackUrl;
@@ -58,6 +58,12 @@ class WechatLoginConfig {
     Application application = app(current,channel);
     if (application == null) throw disabled();
     return application;
+  }
+
+  @Override public VerifiedIdentity verify(WechatFlows.Grant grant, VerifiedIdentity.Purpose purpose) {
+    Application app = require(grant.channel(),grant.revision(),true);
+    if (!app.appId().equals(grant.appId())) throw expired();
+    return VerifiedIdentity.wechat(grant, purpose);
   }
 
   private Application app(Settings settings, Channel channel) {

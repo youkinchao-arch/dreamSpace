@@ -64,7 +64,7 @@ paths:
     post:
       operationId: completeWechatLogin
       security: [{ wechatBrowser: [] }]
-      description: Claim one result in the initiating browser and tab. Existing identities sign in. New identities require explicit linking.
+      description: Claim one result in the initiating browser and tab. Existing identities sign in. First-time users choose account creation or linking after authorization.
       requestBody:
         required: true
         content: { application/json: { schema: { $ref: '#/components/schemas/WechatLoginAttempt' } } }
@@ -82,41 +82,36 @@ paths:
     post:
       operationId: registerWithWechat
       security: [{ wechatBrowser: [] }]
-      description: Verify email, register, link WeChat and optionally credit the inviter in one transaction. Explicit agreement is required. Invalid invitations can be corrected before consuming the email code.
+      description: Create a new account from a pending WeChat authorization and explicit consent. The account, identity and any invitation reward are committed together. No email or password is accepted. Invalid invitations may be corrected before expiry.
       requestBody:
         required: true
         content: { application/json: { schema: { $ref: '#/components/schemas/WechatRegistration' } } }
       responses:
         '200':
-          description: New user signed in with the same account for future email and WeChat sign-ins.
+          description: New WeChat account with a null email and no password.
           headers: { Cache-Control: { schema: { type: string, const: no-store } } }
-          content: { application/json: { schema: { $ref: '#/components/schemas/UserRegisterResponse' } } }
-        '400': { description: Invalid input, agreement, invitation or email proof }
-        '409': { description: Address already registered or identity belongs to another account }
+          content: { application/json: { schema: { $ref: '#/components/schemas/ExternalSignInResponse' } } }
+        '400': { description: Invalid consent, invitation or legacy registration fields }
+        '409': { description: Identity already registered or conflicting credentials }
         '410': { description: Missing or expired browser authorization }
         '503': { description: Unavailable channel or invalid site }
   /api/user/auth/wechat/binding-codes:
     post:
       operationId: sendWechatBindingCode
-      security: [{ wechatBrowser: [] }]
-      description: Check the original password and a wechat_binding slider proof. Send a one-time code for this authorization, account and email only. Never sign in during delivery.
+      deprecated: true
+      description: Retired in V55. A stale same-origin request never sends mail. Restart authorization with the current client.
       requestBody:
         required: true
-        content: { application/json: { schema: { $ref: '#/components/schemas/WechatBindingCodeRequest' } } }
+        content: { application/json: { schema: { type: object } } }
       responses:
-        '204':
-          description: Binding email accepted for delivery
-          headers: { Cache-Control: { schema: { type: string, const: no-store } } }
-        '400': { description: Invalid credentials or slider proof }
-        '409': { description: Identity already linked }
-        '410': { description: Missing or expired browser authorization }
-        '429': { description: Mail request limit reached }
-        '503': { description: Invalid site or channel, email or challenge service unavailable }
+        '400': { description: Malformed request }
+        '410': { description: Legacy WeChat email challenge retired }
+        '503': { description: Invalid site }
   /api/user/auth/wechat/bind:
     post:
       operationId: bindExistingWechatAccount
       security: [{ wechatBrowser: [] }]
-      description: Verify the dedicated email code and current password, then link the active account and sign in. No registration or invitation reward.
+      description: Link the active account using the existing email, current password, explicit confirmation and a fresh wechat_binding puzzle. No email code, registration or invitation reward.
       requestBody:
         required: true
         content: { application/json: { schema: { $ref: '#/components/schemas/WechatBinding' } } }
@@ -125,7 +120,7 @@ paths:
           description: Signed in with the existing account
           headers: { Cache-Control: { schema: { type: string, const: no-store } } }
           content: { application/json: { schema: { $ref: '#/components/schemas/UserRegisterResponse' } } }
-        '400': { description: Invalid confirmation, credentials or binding code }
+        '400': { description: Invalid confirmation, credentials, puzzle or legacy fields }
         '409': { description: Conflicting identities or unavailable credit account }
         '410': { description: Missing or expired browser authorization }
         '503': { description: Unavailable channel or invalid site }
@@ -206,6 +201,39 @@ paths:
       responses:
         '200': { description: Current private profile, content: { application/json: { schema: { $ref: '#/components/schemas/UserPrivateProfile' } } } }
         '401': { description: Authentication required }
+  /api/user/auth/profile/email/verification-codes:
+    post:
+      operationId: sendProfileEmailLinkCode
+      security: [{ bearerAuth: [] }]
+      description: Owner-only opt-in for accounts without email. Consumes a dedicated email_link puzzle before sending a code scoped to the account and new address.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/UserVerificationCodeRequest' } } }
+      responses:
+        '204': { description: Email accepted for delivery }
+        '400': { description: Invalid address or puzzle, or email already linked }
+        '401': { description: Active session required }
+        '409': { description: Email already in use }
+        '429': { description: Delivery rate limited }
+        '503': { description: Email or puzzle service unavailable }
+  /api/user/auth/profile/email:
+    post:
+      operationId: linkProfileEmail
+      security: [{ bearerAuth: [] }]
+      description: Add optional email credentials to the current account. Consumes only a profile link code, replaces the session and invalidates previous sessions. No account merge or invitation reward.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/ProfileEmailLink' } } }
+      responses:
+        '200':
+          description: Same account with the new email and a replacement session
+          headers: { Cache-Control: { schema: { type: string, const: 'private, no-store' } } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/UserRegisterResponse' } } }
+        '400': { description: Invalid email, code or password, or an already linked account }
+        '401': { description: Active session required }
+        '409': { description: Address already in use or unavailable credits }
+        '429': { description: Too many verification attempts }
+        '503': { description: Verification service unavailable }
   /api/user/auth/profile/identity:
     patch:
       operationId: updateUserDisplayIdentity
@@ -311,6 +339,16 @@ paths:
         - { in: query, name: from, schema: { type: string, format: date-time }, description: Inclusive start instant }
         - { in: query, name: to, schema: { type: string, format: date-time }, description: Exclusive end instant }
       responses: { '200': { description: Private list of the current user's published inspirations, content: { application/json: { schema: { $ref: '#/components/schemas/SavedPage' } } } }, '400': { description: 'Invalid cursor, page size or time range' }, '401': { description: Authentication required } }
+  /api/user/payments/methods:
+    get:
+      operationId: userPaymentMethods
+      security: [{ bearerAuth: [] }]
+      description: Configured methods and eligible plan versions for the current user. When requiresEmailLink is true, new orders for that method return 409 until a verified email is linked. Existing order retries use their original snapshot.
+      responses:
+        '200':
+          description: Available methods, possibly empty
+          content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/UserPaymentMethod' } } } }
+        '401': { description: Active session required }
   /api/user/rewards:
     get:
       operationId: getAccountRewards
@@ -736,7 +774,18 @@ paths:
         - { in: query, name: sort, schema: { type: string, enum: [email, status, available_points, generation_count, approved_image_count, created_at], default: created_at } }
         - { in: query, name: direction, schema: { type: string, enum: [asc, desc], default: desc } }
       responses:
-        '200': { description: Filtered and paginated users }
+        '200':
+          description: Filtered and paginated users
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total, page, pageSize]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/AdminAccount' } }
+                  total: { type: integer }
+                  page: { type: integer }
+                  pageSize: { type: integer }
         '400': { description: Invalid dates or pagination }
         '403': { description: Requires users.read }
   /api/admin/users/summary:
@@ -833,6 +882,34 @@ paths:
         '200': { description: Task lifecycle transitions or explicit unavailable status }
         '400': { description: Invalid query range }
         '403': { description: Requires operations.read }
+  /api/admin/users/{id}:
+    patch:
+      operationId: updateAdminUser
+      security: [{ bearerAuth: [] }]
+      description: Requires users.write. Submit status only for an account without email. Email accounts keep their existing email and optional password update path.
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                status: { type: string, enum: [active, disabled, banned] }
+                email: { type: string, format: email }
+                password: { type: string, writeOnly: true }
+              anyOf:
+                - required: [status]
+                - required: [email]
+      responses:
+        '200':
+          description: Updated account
+          content: { application/json: { schema: { $ref: '#/components/schemas/AdminAccount' } } }
+        '400': { description: Invalid update or attempted credential assignment to an account without email }
+        '401': { description: Authentication required }
+        '403': { description: Requires users.write }
+        '404': { description: Account unavailable }
   /api/admin/users/{id}/tasks:
     get:
       operationId: adminUserTasks
@@ -1462,7 +1539,7 @@ components:
       required: [userId, email, status, createdAt, availablePoints, frozenPoints, avatarAvailable, nickname, biography]
       properties:
         userId: { type: string, format: uuid }
-        email: { type: string }
+        email: { type: [string, 'null'] }
         status: { type: string }
         createdAt: { type: string, format: date-time }
         availablePoints: { type: integer, format: int64 }
@@ -1603,36 +1680,33 @@ components:
         - properties:
             bindingRequired: { const: false }
             bindingExpiresInMs: { const: 0 }
-            session: { $ref: '#/components/schemas/UserRegisterResponse' }
+            session: { $ref: '#/components/schemas/ExternalSignInResponse' }
     WechatRegistration:
-      allOf:
-        - $ref: '#/components/schemas/WechatLoginAttempt'
-        - type: object
-          required: [email, password, verificationCode, agreementAccepted]
-          properties:
-            email: { type: string, format: email, maxLength: 320 }
-            password: { type: string, minLength: 8, maxLength: 72, writeOnly: true, description: At most 72 UTF-8 bytes. }
-            verificationCode: { type: string, pattern: '^[0-9]{6}$', writeOnly: true }
-            agreementAccepted: { type: boolean, const: true }
-            invitationCode: { $ref: '#/components/schemas/UserRegisterRequest/properties/invitationCode' }
-    WechatBindingCodeRequest:
-      allOf:
-        - $ref: '#/components/schemas/WechatLoginAttempt'
-        - $ref: '#/components/schemas/UserVerificationCodeRequest'
-        - type: object
-          required: [password]
-          properties:
-            password: { type: string, minLength: 1, maxLength: 72, writeOnly: true, description: Current password up to 72 UTF-8 bytes. }
+      type: object
+      additionalProperties: false
+      required: [attempt, agreementAccepted]
+      properties:
+        attempt: { $ref: '#/components/schemas/WechatLoginAttempt/properties/attempt' }
+        agreementAccepted: { type: boolean, const: true }
+        invitationCode: { type: [string, 'null'], description: Optional. Omit or clear to skip attribution. Uses the same 12-character invitation as email registration. }
     WechatBinding:
-      allOf:
-        - $ref: '#/components/schemas/WechatLoginAttempt'
-        - type: object
-          required: [email, password, verificationCode, confirmed]
-          properties:
-            email: { type: string, format: email, maxLength: 320 }
-            password: { type: string, minLength: 1, maxLength: 72, writeOnly: true, description: Current password up to 72 UTF-8 bytes. }
-            verificationCode: { type: string, pattern: '^[0-9]{6}$', writeOnly: true }
-            confirmed: { type: boolean, const: true }
+      type: object
+      additionalProperties: false
+      required: [attempt, email, password, confirmed, sliderChallengeId, sliderX]
+      properties:
+        attempt: { $ref: '#/components/schemas/WechatLoginAttempt/properties/attempt' }
+        email: { type: string, format: email, maxLength: 320 }
+        password: { type: string, minLength: 1, maxLength: 72, writeOnly: true, description: Current password up to 72 UTF-8 bytes. }
+        confirmed: { type: boolean, const: true }
+        sliderChallengeId: { type: string, format: uuid }
+        sliderX: { type: integer, minimum: 0, maximum: 268 }
+    ProfileEmailLink:
+      type: object
+      required: [email, password, verificationCode]
+      properties:
+        email: { type: string, format: email, maxLength: 320 }
+        password: { type: string, minLength: 8, maxLength: 72, writeOnly: true, description: New password up to 72 UTF-8 bytes. }
+        verificationCode: { type: string, pattern: '^[0-9]{6}$', writeOnly: true }
     WechatLoginBase:
       type: object
       required: [version, enabled, websiteAppId, serviceAppId]
@@ -1663,7 +1737,7 @@ components:
       type: object
       required: [purpose, binding]
       properties:
-        purpose: { type: string, enum: [login, verification_code, wechat_binding] }
+        purpose: { type: string, enum: [login, verification_code, wechat_binding, email_link] }
         binding: { type: string, minLength: 1, maxLength: 320 }
     UserSliderChallenge:
       type: object
@@ -1686,7 +1760,7 @@ components:
       properties:
         email: { type: string, format: email, maxLength: 320 }
         password: { type: string, minLength: 8, maxLength: 256, writeOnly: true }
-        verificationCode: { type: string, pattern: '^\\d{6}$' }
+        verificationCode: { type: string, pattern: '^[0-9]{6}$', writeOnly: true }
         agreementAccepted: { type: boolean, const: true }
         invitationCode:
           type: [string, 'null']
@@ -1726,12 +1800,35 @@ components:
       properties:
         code: { type: string, pattern: '^[A-Z0-9]{12}$' }
         invitePoints: { $ref: '#/components/schemas/RewardPoints' }
+    AdminAccount:
+      type: object
+      required: [id, email, status]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: [string, 'null'] }
+        nickname: { type: [string, 'null'] }
+        status: { type: string, enum: [active, banned, disabled] }
+    UserPaymentMethod:
+      type: object
+      required: [id, provider, type, planVersionIds, requiresEmailLink]
+      properties:
+        id: { type: string }
+        provider: { type: string }
+        type: { type: string }
+        planVersionIds: { type: array, items: { type: string, format: uuid } }
+        requiresEmailLink: { type: boolean, description: True for Creem, Waffo and Waffo Pancake when the user has no email. }
     UserRegisterResponse:
+      allOf:
+        - $ref: '#/components/schemas/ExternalSignInResponse'
+        - type: object
+          properties:
+            email: { type: string, format: email }
+    ExternalSignInResponse:
       type: object
       required: [userId, email, token, expiresAt, creditsRemaining, creditsTotal]
       properties:
         userId: { type: string, format: uuid }
-        email: { type: string, format: email }
+        email: { type: [string, 'null'], format: email }
         token: { type: string }
         expiresAt: { type: string, format: date-time }
         creditsRemaining: { type: integer, format: int64 }
@@ -2242,7 +2339,7 @@ components:
       required: [user_id, email, success_images, charged_points]
       properties:
         user_id: { type: string, format: uuid }
-        email: { type: string }
+        email: { type: [string, 'null'] }
         success_images: { type: integer, format: int64 }
         charged_points: { type: integer, format: int64 }
     AdminDailyTrendRow:
@@ -2265,7 +2362,7 @@ components:
             properties:
               task_id: { type: string, format: uuid }
               user_id: { type: string, format: uuid }
-              email: { type: string }
+              email: { type: [string, 'null'] }
               charge_at: { type: string, format: date-time }
               task_created_at: { type: string, format: date-time }
               status: { type: string }
