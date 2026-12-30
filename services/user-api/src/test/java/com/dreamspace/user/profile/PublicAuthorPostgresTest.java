@@ -7,6 +7,7 @@ import java.nio.file.Path;
 import java.util.UUID;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -41,7 +42,7 @@ class PublicAuthorPostgresTest {
   }
   UUID published(UUID uid) {return work(uid,false,"published","approved","approved",false,false);}
 
-  @Test void freeTagsFollowThePublicPromptAndOwnerVisibilityWithoutEnteringSearchOrSystemTags() {
+  @Test void freeTagsAreDiscoverableOnlyWithTheUnmodifiedPublicPromptAndNeverBecomeSystemTags() {
     UUID id = published(owner);
     UUID task = jdbc.queryForObject("select a.task_id from generation_assets a join inspiration_items i on i.asset_id=a.id where i.id=?",UUID.class,id);
     jdbc.update("insert into generation_task_tags(task_id,tag_id,position) select ?,id,0 from inspiration_tags where slug='design'",task);
@@ -58,6 +59,8 @@ class PublicAuthorPostgresTest {
     assertTrue(home.creations(other,query).items().isEmpty());
     assertEquals(List.of(),authors.inspirationDetail(id,k->true).get("ai_tags"));
     assertTrue(authors.works(owner,null,24).items().getFirst().aiTags().isEmpty());
+    assertTrue(authors.inspirationFeed("recommended",null,"胶片感",null,24).items().isEmpty());
+    assertTrue(authors.inspirationTagSuggestions("recommended","胶片感",10).isEmpty());
     jdbc.update("update generation_tasks set prompt='PUBLIC PROMPT' where id=?",task);
     var detail = authors.inspirationDetail(id,k->true);
     assertEquals(expected,detail.get("ai_tags"));
@@ -71,11 +74,90 @@ class PublicAuthorPostgresTest {
       assertEquals(expected,saved.items().getFirst().aiTags());
       assertEquals(own.tags(),saved.items().getFirst().tags());
     }
-    assertTrue(authors.inspirationFeed("recommended",null,"胶片感",null,24).items().isEmpty());
-    assertTrue(authors.inspirationTagSuggestions("recommended","胶片感",10).isEmpty());
+    var likedDetail = authors.inspirationDetail(id,k->true);
+    for (String term : List.of("胶片感"," #胶片感","＃ 胶片","片感","夜景","暖色调")) {
+      assertEquals(List.of(likedDetail),authors.inspirationFeed("recommended",null,term,null,24).items(),term);
+      assertEquals(1,authors.inspirationTagSuggestions("photography",term,10).size(),term);
+    }
+    assertEquals(List.of(Map.of("source","ai","name","胶片感")),authors.inspirationTagSuggestions("recommended","胶片感",10));
+    assertTrue(authors.inspirationFeed("recommended","胶片感",null,null,24).items().isEmpty());
+    assertTrue(authors.inspirationFeed("portrait",null,"胶片感",null,24).items().isEmpty());
+    assertTrue(authors.inspirationTagSuggestions("portrait","胶片感",10).isEmpty());
+    assertEquals(0,jdbc.queryForObject("select count(*) from inspiration_tags where name='胶片感'",Integer.class));
+    assertEquals(1,jdbc.queryForObject("select count(*) from generation_task_tags",Integer.class));
     jdbc.update("update generation_tasks set is_private=true where id=?",task);
     assertThrows(ResponseStatusException.class,()->authors.inspirationDetail(id,k->true));
     assertTrue(social.saved(other,"liked",query).items().isEmpty());
+    assertTrue(authors.inspirationFeed(null,null,"胶片感",null,24).items().isEmpty());
+    assertTrue(authors.inspirationTagSuggestions(null,"胶片感",10).isEmpty());
+  }
+
+  @Test void combinedSearchKeepsSystemFiltersExactAndDeduplicatesLabelsAndWorksBeforePaging() {
+    UUID pinned = published(owner), next = published(other);
+    UUID design = jdbc.queryForObject("select id from inspiration_tags where slug='design'", UUID.class);
+    jdbc.update("update generation_tasks set prompt='PUBLIC PROMPT'");
+    jdbc.update("update inspiration_items set title='Film 公开标题',sort_order=8 where id=?",pinned);
+    jdbc.update("""
+        insert into generation_task_tags(task_id,tag_id,position)
+        select a.task_id,?,0 from generation_assets a join inspiration_items i on a.id=i.asset_id where i.id=?
+        """,design,pinned);
+    jdbc.update("""
+        insert into generation_tag_analyses(task_id,settings_version,status,attempts,tags)
+        select a.task_id,2,'succeeded',1,case when i.id=? then array['Film','Film Framing','设计','晴天']
+          else array['film','设计','湖边','50%_\\'] end
+        from generation_assets a join inspiration_items i on a.id=i.asset_id
+        """,pinned);
+    var first = authors.inspirationFeed(null,null,"＃ fiLM",null,1);
+    assertEquals(pinned,first.items().getFirst().get("id"));
+    assertNotNull(first.nextCursor());
+    var second = authors.inspirationFeed(null,null,"film",first.nextCursor(),1);
+    assertEquals(next,second.items().getFirst().get("id"));
+    assertNull(second.nextCursor());
+    assertEquals(2,authors.inspirationFeed(null,null,"#设计",null,24).items().size());
+    assertEquals(List.of(pinned),authors.inspirationFeed(null,design.toString(),"#film",null,24)
+        .items().stream().map(row->row.get("id")).toList());
+    var suggestions = authors.inspirationTagSuggestions(null,"＃Film",12);
+    assertEquals(2,suggestions.size());
+    assertEquals("film",suggestions.getFirst().get("name").toString().toLowerCase(java.util.Locale.ROOT));
+    assertEquals(suggestions.subList(0,1),authors.inspirationTagSuggestions(null,"film",1));
+    var system = authors.inspirationTagSuggestions(null,"#设计",12);
+    assertEquals(1,system.size());
+    assertEquals(design,system.getFirst().get("id"));
+    for (String term : List.of("_","%","\\")) {
+      assertEquals(List.of(next),authors.inspirationFeed(null,null,term,null,24).items().stream().map(row->row.get("id")).toList());
+      assertEquals(List.of(Map.of("source","ai","name","50%_\\")),authors.inspirationTagSuggestions(null,term,8));
+    }
+    for (String term : List.of("设计湖边","设计 湖边","设计,湖边")) {
+      assertTrue(authors.inspirationFeed(null,null,term,null,24).items().isEmpty());
+      assertTrue(authors.inspirationTagSuggestions(null,term,8).isEmpty());
+    }
+    assertEquals(0,jdbc.queryForObject("select count(*) from credit_transactions",Integer.class));
+  }
+
+  @Test void suggestionsAndFeedExcludeEveryInvisibleAnalysisOnTheNextRead() {
+    var id = published(owner);
+    jdbc.update("update generation_tasks set prompt='PUBLIC PROMPT'");
+    jdbc.update("""
+        insert into generation_tag_analyses(task_id,settings_version,status,attempts,tags)
+        select id,2,'succeeded',1,array['雪山湖边倒影','高山云雾','日出光线'] from generation_tasks
+        """);
+    for (String condition : List.of("generation_tasks set is_private=true", "inspiration_items set publish_status='off_shelf'",
+        "inspiration_items set publish_status='draft'", "inspiration_items set review_status='pending'",
+        "generation_assets set review_status='rejected'", "generation_assets set storage_deleted_at=now()",
+        "inspiration_items set public_prompt='edited'", "generation_tag_analyses set status='failed',tags='{}'")) {
+      assertEquals(id,authors.inspirationFeed(null,null,"湖边",null,24).items().getFirst().get("id"));
+      assertEquals(3,authors.inspirationTagSuggestions(null,"",8).size());
+      jdbc.update("update "+condition);
+      assertTrue(authors.inspirationTagSuggestions(null,"",8).isEmpty(),condition);
+      assertTrue(authors.inspirationTagSuggestions(null,"#倒影",8).isEmpty(),condition);
+      assertTrue(authors.inspirationFeed(null,null,"湖边",null,24).items().isEmpty(),condition);
+      jdbc.update("update generation_tasks set is_private=false");
+      jdbc.update("update inspiration_items set publish_status='published',review_status='approved',public_prompt='PUBLIC PROMPT'");
+      jdbc.update("update generation_assets set review_status='approved',storage_deleted_at=null");
+      jdbc.update("update generation_tag_analyses set status='succeeded',tags=array['雪山湖边倒影','高山云雾','日出光线']");
+    }
+    assertThrows(ResponseStatusException.class,()->authors.inspirationTagSuggestions(null,"#"+"x".repeat(120),8));
+    assertThrows(ResponseStatusException.class,()->authors.inspirationFeed(null,null,"＃"+"x".repeat(120),null,24));
   }
 
   @Test void sharedDetailUsesInspirationIdAndFeedProjectionWithoutExposingStorageOrPersonalFields() {

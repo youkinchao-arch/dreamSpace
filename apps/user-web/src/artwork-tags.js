@@ -1,6 +1,6 @@
 import { MAX_GENERATION_TAGS } from './generation-tags.js';
 
-// Only a selected system tag can drive discovery. AI labels never become system IDs.
+// System filters retain their IDs. AI labels are text searches only.
 export function artworkTags(item) {
   const result = [];
   const seen = new Set();
@@ -23,14 +23,14 @@ export function renderArtworkTags(section, item, onSelect) {
   const host = section.querySelector('.detail-tags-list');
   host.replaceChildren();
   for (const { label, tag } of artworkTags(item)) {
-    const interactive = tag && onSelect;
+    const interactive = onSelect && (tag || !item.privateContent);
     const chip = document.createElement(interactive ? 'button' : 'span');
     chip.className = 'detail-tag-chip';
     chip.textContent = '#' + label;
     chip.title = chip.textContent;
     if (interactive) {
       chip.type = 'button';
-      chip.addEventListener('click', () => onSelect(tag));
+      chip.addEventListener('click', () => onSelect(tag || { source: 'ai', name: label }));
     }
     host.append(chip);
   }

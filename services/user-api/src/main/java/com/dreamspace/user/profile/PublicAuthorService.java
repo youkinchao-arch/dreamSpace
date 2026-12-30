@@ -55,8 +55,7 @@ public class PublicAuthorService {
   public InspirationPage inspirationFeed(String category, String tag, String query, String cursor, int limit) {
     if (limit < 1 || limit > 48) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "每页灵感数量须为 1–48");
     String categoryName = normalizeCategory(category);
-    String term = query == null ? "" : query.trim();
-    if (term.length() > 120) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "搜索内容过长");
+    String term = searchTerm(query);
     UUID tagId = resolveTag(tag);
     var args = new ArrayList<Object>();
     StringBuilder where = new StringBuilder(VISIBLE);
@@ -83,9 +82,12 @@ public class PublicAuthorService {
                  left join inspiration_tag_aliases search_alias on search_alias.tag_id=search_tag.id
                  where search_tt.task_id=t.id and (search_tag.name ilike ? escape '\\'
                    or search_tag.slug ilike ? escape '\\' or search_alias.alias ilike ? escape '\\'
-                   or search_alias.normalized_alias ilike ? escape '\\')))
-              """);
-      args.addAll(java.util.Collections.nCopies(7, pattern));
+                   or search_alias.normalized_alias ilike ? escape '\\'))
+               or exists (select 1 from generation_tag_analyses j
+                 cross join lateral unnest(j.tags) as ai(label)
+                 where %s and ai.label ilike ? escape '\\'))
+              """.formatted(ArtworkTags.PUBLIC_ANALYSIS));
+      args.addAll(java.util.Collections.nCopies(8, pattern));
     }
     // Continue an in-flight two-field cursor using its original order, including further pages.
     boolean legacyCursor = false;
@@ -146,24 +148,47 @@ public class PublicAuthorService {
   public List<Map<String,Object>> inspirationTagSuggestions(String category, String query, int requestedLimit) {
     int limit = Math.max(1, Math.min(requestedLimit, 20));
     String categoryName = normalizeCategory(category);
-    String term = query == null ? "" : query.trim();
-    if (term.length() > 120) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "搜索内容过长");
+    String term = searchTerm(query);
     String pattern = "%" + escapeLike(term) + "%";
     var args = new ArrayList<Object>(java.util.Collections.nCopies(4, pattern));
-    String scope = "";
-    if (categoryName != null) {
-      scope = " and i.category=?";
-      args.add(categoryName);
-    }
+    String scope = categoryName == null ? "" : " and i.category=?";
+    if (categoryName != null) args.addAll(List.of(categoryName,categoryName));
+    args.add(pattern);
+    args.add(term);
     args.add(limit);
-    return jdbc.queryForList("""
-        select tag.id,tag.slug,tag.name from inspiration_tags tag
-        where tag.status='active' and (tag.name ilike ? escape '\\' or tag.slug ilike ? escape '\\'
-          or exists (select 1 from inspiration_tag_aliases al where al.tag_id=tag.id
-            and (al.alias ilike ? escape '\\' or al.normalized_alias ilike ? escape '\\')))
-          and exists (select 1
-        """ + FROM + " join generation_task_tags tt on tt.task_id=t.id and tt.tag_id=tag.id "
-        + VISIBLE + scope + ") order by tag.name,tag.id limit ?", args.toArray());
+    // A duplicate display name keeps the real system filter. Limit after de-duplication,
+    // and put an exact match ahead of substring matches even in a long suggestion list.
+    String sql = """
+        with candidates as (
+          select tag.id,tag.slug,tag.name from inspiration_tags tag
+          where tag.status='active' and (tag.name ilike ? escape '\\' or tag.slug ilike ? escape '\\'
+            or exists (select 1 from inspiration_tag_aliases al where al.tag_id=tag.id
+              and (al.alias ilike ? escape '\\' or al.normalized_alias ilike ? escape '\\')))
+            and exists (select 1 %s join generation_task_tags tt on tt.task_id=t.id and tt.tag_id=tag.id %s)
+          union all
+          select null,null,ai.label %s
+          join generation_tag_analyses j on %s
+          cross join lateral unnest(j.tags) as ai(label)
+          %s and ai.label ilike ? escape '\\'
+        ), unique_tags as (
+          select distinct on (lower(name)) id,slug,name from candidates
+          order by lower(name),id nulls last,name
+        )
+        select id,slug,name from unique_tags
+        order by (lower(name)=lower(?)) desc,id is null,name,id limit ?
+        """.formatted(FROM, VISIBLE + scope, FROM, ArtworkTags.PUBLIC_ANALYSIS, VISIBLE + scope);
+    return jdbc.query(sql, (rs,n) -> {
+      UUID id = rs.getObject("id",UUID.class);
+      String name = rs.getString("name");
+      if (id == null) return Map.<String,Object>of("source","ai","name",name);
+      return Map.<String,Object>of("id",id,"slug",rs.getString("slug"),"name",name);
+    }, args.toArray());
+  }
+
+  private String searchTerm(String query) {
+    String term = query == null ? "" : query.strip();
+    if (term.length() > 120) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "搜索内容过长");
+    return term.startsWith("#") || term.startsWith("＃") ? term.substring(1).stripLeading() : term;
   }
 
   private Map<String,Object> publicFeedItem(Map<String,Object> row) {

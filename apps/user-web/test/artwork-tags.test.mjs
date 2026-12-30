@@ -24,7 +24,7 @@ test('both public response formats preserve free labels without converting them 
   }
 });
 
-test('only manual labels are clickable, empty and switching pictures clear old labels',()=>{
+test('labels use the system ID or an explicit AI search, empty and switching pictures clear old labels',()=>{
   const original = globalThis.document;
   const chips = [];
   const host = {replaceChildren(){chips.length=0;},append(chip){chips.push(chip);},get childElementCount(){return chips.length;}};
@@ -34,12 +34,16 @@ test('only manual labels are clickable, empty and switching pictures clear old l
   try {
     renderArtworkTags(section,{tags:[tag],aiTags:['<svg>']},chosen=>{selected=chosen;});
     assert.equal(hidden,false);
-    assert.deepEqual(chips.map(c=>c.tagName),['button','span']);
+    assert.deepEqual(chips.map(c=>c.tagName),['button','button']);
     assert.equal(chips[1].textContent,'#<svg>');
     chips[1].dispatchEvent(new Event('click'));
-    assert.equal(selected,undefined);
+    assert.deepEqual(selected,{source:'ai',name:'<svg>'});
     chips[0].dispatchEvent(new Event('click'));
     assert.equal(selected,tag);
+    renderArtworkTags(section,{aiTags:['私密'],privateContent:true},()=>assert.fail('private label'));
+    assert.deepEqual(chips.map(c=>c.tagName),['span']);
+    renderArtworkTags(section,{aiTags:['深秋']});
+    assert.deepEqual(chips.map(c=>c.tagName),['span']);
     renderArtworkTags(section,{});
     assert.equal(hidden,true);
     assert.equal(chips.length,0);

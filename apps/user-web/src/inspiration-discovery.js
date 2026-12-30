@@ -4,7 +4,8 @@ const pageSize = 24;
 
 export function discoveryUrl({ category, query = '', tag = null }, cursor = null) {
   const params = new URLSearchParams({ category, limit: String(pageSize) });
-  if (tag?.id) params.set('tag', tag.id);
+  if (tag?.source === 'ai') params.set('q', tag.name);
+  else if (tag?.id) params.set('tag', tag.id);
   else if (query.trim()) params.set('q', query.trim());
   if (cursor) params.set('cursor', cursor);
   return '/api/user/inspirations/feed?' + params;
@@ -48,7 +49,10 @@ export function createInspirationDiscovery({ signal, onFeed, onSuggestions, requ
       if (!response.ok || operation.signal.aborted) return;
       const tags = await response.json();
       if (!operation.signal.aborted && Array.isArray(tags)) {
-        onSuggestions(tags.filter(tag => tag?.id && (tag.name || tag.slug)));
+        onSuggestions(tags.filter(tag => {
+          if (tag?.source === 'ai') return !tag.id && typeof tag.name === 'string' && tag.name.trim();
+          return tag?.id && (tag.name || tag.slug);
+        }));
       }
     } catch { /* The empty suggestion list leaves history and text search available. */ }
   }

@@ -92,6 +92,10 @@
 }
 .phone-workspace .search-history-header { gap: 6px; }
 .phone-workspace .search-history-chip { max-width: 100%; }
+.phone-workspace .search-tag-chip, .phone-workspace .detail-tags button.detail-tag-chip {
+  height: auto; min-height: 40px; padding-block: 8px; white-space: normal;
+  overflow-wrap: anywhere; line-height: 18px; text-align: start;
+}
 
 /* Clip only the hint. The real input keeps native selection and scrolling. */
 .phone-workspace input:placeholder-shown:not(:focus) + .search-hint {

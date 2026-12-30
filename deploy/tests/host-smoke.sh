@@ -75,6 +75,11 @@ check_host() {
     python3 -c 'import json,sys; page=json.load(sys.stdin); assert page["items"]==[] and page.get("nextCursor") is None'
   curl -fsS 'http://127.0.0.1/api/user/inspirations/tags?category=design&limit=1' |
     python3 -c 'import json,sys; assert json.load(sys.stdin)==[]'
+  # Exercise both search paths, including encoded ASCII and full-width tag prefixes.
+  curl -fsS 'http://127.0.0.1/api/user/inspirations/feed?category=design&q=%23poster&limit=1' |
+    python3 -c 'import json,sys; assert json.load(sys.stdin)["items"]==[]'
+  curl -fsS 'http://127.0.0.1/api/user/inspirations/tags?category=recommended&q=%EF%BC%83poster&limit=1' |
+    python3 -c 'import json,sys; assert json.load(sys.stdin)==[]'
   curl -fsS http://127.0.0.1:9080/healthz | grep -qx ok
   printf '%s' "$ADMIN_TEST" | python3 -I -B deploy/tests/check_admin.py http://127.0.0.1:9080
 }

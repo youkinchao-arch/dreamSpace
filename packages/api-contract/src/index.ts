@@ -194,6 +194,7 @@ export interface PublicAuthor {
   id: string; nickname: string; biography: string; avatarUrl: string | null; publishedCount: number; followerCount: number; followingCount: number;
 }
 export interface PublicInspirationTag { id: string; slug: string; name: string }
+export type InspirationTagSuggestion = PublicInspirationTag | { source: 'ai'; name: string }
 export interface PublicWorkFields extends WorkImageInfo {
   id: string; title: string; publicPrompt: string;
   aspectRatio: string | null; resolution: string | null; imageCount: number | null;
