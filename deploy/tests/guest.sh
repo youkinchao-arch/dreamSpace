@@ -130,7 +130,8 @@ else
   sudo cat /root/dreamspace.join | guest 'sudo sh -c "umask 077 && cat > /root/test.join"'
   options="--role $role --join /root/test.join"
 fi
-if ! guest "($entry $options) && cd dreamSpace && test \"\$(git rev-parse HEAD)\" = '$GITHUB_SHA' && sudo ./install.sh && sudo ./install.sh status"; then
+if ! guest "($entry $options) && cd dreamSpace && test \"\$(git rev-parse HEAD)\" = '$GITHUB_SHA' &&
+    sudo ./install.sh && sudo ./install.sh update --commit '$GITHUB_SHA' && sudo ./install.sh status"; then
   guest 'sudo find /var/log/dreamspace-installer -name "build-*.log" -exec tail -30 {} \; || true
     for role in admin-api user-api generation-worker gateway; do
       sudo systemctl show "dreamspace-$role" -p ActiveState -p Result -p ExecMainStatus

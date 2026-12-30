@@ -16,13 +16,17 @@ case "${1:-}" in
   sudo ./install.sh apply --admin-bind 本机内网IPv4  修改管理站点监听地址，设为 127.0.0.1 可恢复
   sudo ./install.sh status          核对本机服务、入口、迁移和 Worker 消费
   sudo ./install.sh apply           应用 /etc/dreamspace/settings.env 的修改
-  sudo ./install.sh upgrade         迁移清单不变或升级服务节点时使用
+  sudo ./install.sh update          从官方 main 一键升级，同版本只检查
+  sudo ./install.sh update --commit 40位提交号  固定版本，多节点使用同一提交
+  sudo ./install.sh update --commit 40位提交号 --backup-confirmed  原管理机新增迁移，已验证备份恢复和兼容性
+  sudo ./install.sh upgrade         从当前检出的 Git 提交构建并升级
   sudo ./install.sh upgrade --backup-confirmed  原管理机有新增迁移时使用，须先验证备份恢复和兼容性
   sudo ./install.sh rollback        上一版通过当前数据库账本核验后才可切回，不回退数据库
   sudo ./install.sh export --output /root/dreamspace.join
   sudo ./install.sh --role server --join /root/dreamspace.join
 可选的首装配置文件使用 --config /root/dreamspace.env，模板见 .env.example。
-升级从当前检出的 Git 提交构建。--backup-confirmed 仅表示确认，不会创建备份。
+在原克隆目录执行 update。先升级原管理机，再逐台升级其他节点。分离 HEAD 需指定 --commit。
+新增迁移需原管理机明确确认。--backup-confirmed 不会创建备份或验证恢复。
 管理机可在 /etc/dreamspace/settings.env 设置 ADMIN_BIND、ADMIN_PORT 和 ADMIN_PUBLIC_URL。
 远程访问请先限制安全组来源，生产登录使用 HTTPS。不要将管理端 HTTP 端口直接开放到公网。
 请参阅 docs/operations/deployment.md 了解独立管理机、用户节点和 Worker。
@@ -43,7 +47,12 @@ case "$ID:$VERSION_ID" in
   *) fail '支持 Ubuntu 22.04/24.04、Debian 12/13、Rocky Linux 9 和 AlmaLinux 9。' ;;
 esac
 standalone=false
+if [[ "${1:-}" == update ]]; then
+  [[ -f /etc/dreamspace/identity.env && -f /etc/dreamspace/state.conf ]] ||
+    fail '本机未完成安装，请先核对身份与版本记录。新主机请执行 sudo ./install.sh。'
+fi
 if [[ ! -f "$root/deploy/install.py" || ! -d "$root/.git" ]]; then
+  [[ "${1:-}" != update ]] || fail '请在已安装主机的原 Git 克隆目录执行 sudo ./install.sh update。'
   [[ ! -e "$root/.git" && ! -e "$root/deploy" && ! -e "$root/services" ]] ||
     fail '源码不完整。请用 Git 获取 main，或在空目录单独运行 install.sh。'
   [[ ! -e dreamSpace && ! -L dreamSpace ]] ||
