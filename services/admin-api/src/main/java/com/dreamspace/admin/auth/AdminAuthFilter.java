@@ -42,6 +42,7 @@ public class AdminAuthFilter extends OncePerRequestFilter {
       // result harmless for lightweight servlet tests and alternate adapters.
       if (session != null) {
         req.setAttribute("dreamspace.admin.employeeNo", session.employeeNo());
+        req.setAttribute("dreamspace.admin.permissions", Set.of(session.permissions()));
         req.setAttribute("dreamspace.admin.generationRead", Set.of(session.permissions()).contains("generation.read"));
         req.setAttribute("dreamspace.admin.canReleaseGeneration",
             Set.of(session.permissions()).containsAll(Set.of("generation.write", "entitlements.write")));
@@ -76,7 +77,10 @@ public class AdminAuthFilter extends OncePerRequestFilter {
     if (path.matches("/api/admin/access/roles/[^/]+/permissions")) return method.equals("GET") ? "access.read" : "access.roles.write";
     if (path.startsWith("/api/admin/access")) return method.equals("GET") ? "access.read" : "access.write";
     if (path.startsWith("/api/admin/users")) return method.equals("GET") ? "users.read" : "users.write";
+    if (path.startsWith("/api/admin/models/transfer/")) return "models.transfer";
     if (path.equals("/api/admin/models/credentials/reencrypt")) return "models.credentials.rotate";
+    if (path.equals("/api/admin/models/drafts/preview") && method.equals("POST")) return "models.read";
+    if (path.matches("/api/admin/models/drafts/[^/]+/pricing") && method.equals("PUT")) return "system_settings.write";
     if (path.startsWith("/api/admin/models")) return method.equals("GET") ? "models.read" : "models.write";
     if (path.startsWith("/api/admin/entitlements") || path.startsWith("/api/admin/refunds"))
       return method.equals("GET") ? "entitlements.read" : "entitlements.write";

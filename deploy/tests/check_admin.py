@@ -36,13 +36,31 @@ def check(base, password, certificate=None):
         # Keep the legacy route protected. A missing version stops before any model lookup or call.
         legacy_test = tag_models + "/00000000-0000-0000-0000-000000000000/test"
         request(tag_models, 401)
+        request("/api/admin/models/presets", 401)
+        request("/api/admin/models/drafts?media=image", 401)
+        request("/api/admin/models/drafts/preview", 401, {})
+        for action in ("export", "preview", "import"):
+            request("/api/admin/models/transfer/" + action, 401, {})
         request(legacy_test, 401, {})
         token = json.loads(request("/api/admin/auth/login", 200,
                                    {"employeeNo": "admin", "password": password}))["token"]
-        assert json.loads(request("/api/admin/auth/me", 200, token=token))["employeeNo"] == "admin"
+        session = json.loads(request("/api/admin/auth/me", 200, token=token))
+        assert session["employeeNo"] == "admin" and "models.transfer" in session["permissions"]
         settings = json.loads(request("/api/admin/system-settings/tag-analysis", 200, token=token))
         assert isinstance(settings["enabled"], bool) and settings["version"] >= 1
         models = json.loads(request(tag_models, 200, token=token))
+        presets = json.loads(request("/api/admin/models/presets", 200, token=token))
+        assert len(presets) == 44 and len({p["code"] for p in presets}) == 44
+        videos = [p for p in presets if p["media"] == "video"]
+        assert len(videos) == 12 and sum(len(p["definition"]["modes"]) for p in videos) == 25
+        templates = json.loads(request("/api/admin/models/presets/templates", 200, token=token))
+        codes = {p["code"] for p in templates}
+        assert {"I35", "I36", "I37", "I38", "I39", "V13", "V14"} <= codes
+        for path in ("publications", "video/publications"):
+            catalog = json.loads(request("/api/admin/models/" + path, 200, token=token))
+            assert catalog["items"] == [] and catalog.get("defaultId") is None
+        for media in ("image", "video"):
+            assert json.loads(request("/api/admin/models/drafts?size=100&media=" + media, 200, token=token))["total"] == 0
         assert isinstance(models, list)
         for model in models:
             assert isinstance(model["keyConfigured"], bool)

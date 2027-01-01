@@ -47,7 +47,7 @@ public class UserAdminController {
       select u.id,u.email,u.nickname,u.status,u.banned_until,u.created_at,u.updated_at,
              coalesce(ca.available_points,0) available_points,coalesce(ca.frozen_points,0) frozen_points,
              (select count(*) from generation_tasks gt where gt.user_id=u.id and coalesce(gt.deleted_at, null) is null) generation_count,
-             (select count(*) from generation_assets ga join generation_tasks gt2 on gt2.id=ga.task_id where gt2.user_id=u.id and ga.review_status='approved') approved_image_count,
+             (select count(*) from generation_assets ga join generation_tasks gt2 on gt2.id=ga.task_id where gt2.user_id=u.id and ga.review_status='approved' and ga.media_type='image') approved_image_count,(select count(*) from generation_assets ga join generation_tasks gt2 on gt2.id=ga.task_id where gt2.user_id=u.id and ga.review_status='approved' and ga.media_type='video') approved_clip_count,(select coalesce(sum(round(ga.duration_ms/1000.0)),0) from generation_assets ga join generation_tasks gt2 on gt2.id=ga.task_id where gt2.user_id=u.id and ga.review_status='approved' and ga.media_type='video') video_seconds,
              (select max(gt3.created_at) from generation_tasks gt3 where gt3.user_id=u.id) last_generation_at
       from users u left join credit_accounts ca on ca.user_id=u.id
       where """ + filter + " order by " + orderColumn + " " + orderDirection + ", u.id " + orderDirection + " limit ? offset ?";
@@ -67,8 +67,12 @@ public class UserAdminController {
       + "count(*) filter (where u.status='banned') banned_users, count(*) filter (where u.status='disabled') disabled_users, "
       + "coalesce(sum(ca.available_points),0) available_points, coalesce(sum(ca.frozen_points),0) frozen_points, "
       + "(select count(*) from generation_tasks gt join users ux on ux.id=gt.user_id where " + generationFilter + ") generation_count, "
-      + "(select count(*) from generation_assets ga join generation_tasks gt2 on gt2.id=ga.task_id join users ux2 on ux2.id=gt2.user_id where ga.review_status='approved' and " + imageFilter + ") approved_image_count "
-      + "from users u left join credit_accounts ca on ca.user_id=u.id where " + filter;
+      + "coalesce(max(assets.approved_image_count),0) approved_image_count,coalesce(max(assets.approved_clip_count),0) approved_clip_count,coalesce(max(assets.video_seconds),0) video_seconds "
+      + "from (select count(*) filter(where ga.media_type='image') approved_image_count,"
+      + "count(*) filter(where ga.media_type='video') approved_clip_count,"
+      + "coalesce(sum(round(ga.duration_ms/1000.0)) filter(where ga.media_type='video'),0) video_seconds "
+      + "from generation_assets ga join generation_tasks gt2 on gt2.id=ga.task_id join users ux2 on ux2.id=gt2.user_id "
+      + "where ga.review_status='approved' and " + imageFilter + ") assets cross join users u left join credit_accounts ca on ca.user_id=u.id where " + filter;
     return jdbc.queryForMap(sql,
       term,"%"+term+"%","%"+term+"%","%"+term+"%",st,st,from==null?"":from,from==null?"":from,to==null?"":to,to==null?"":to,
       term,"%"+term+"%","%"+term+"%","%"+term+"%",st,st,from==null?"":from,from==null?"":from,to==null?"":to,to==null?"":to,
@@ -89,16 +93,17 @@ public class UserAdminController {
       select u.id,u.email,u.status,u.created_at,coalesce(ca.available_points,0) available_points,
              coalesce(ca.frozen_points,0) frozen_points,
              (select count(*) from generation_tasks gt where gt.user_id=u.id and coalesce(gt.deleted_at,null) is null) generation_count,
-             (select count(*) from generation_assets ga join generation_tasks gt2 on gt2.id=ga.task_id where gt2.user_id=u.id and ga.review_status='approved') approved_image_count
+             (select count(*) from generation_assets ga join generation_tasks gt2 on gt2.id=ga.task_id where gt2.user_id=u.id and ga.review_status='approved' and ga.media_type='image') approved_image_count,(select count(*) from generation_assets ga join generation_tasks gt2 on gt2.id=ga.task_id where gt2.user_id=u.id and ga.review_status='approved' and ga.media_type='video') approved_clip_count,(select coalesce(sum(round(ga.duration_ms/1000.0)),0) from generation_assets ga join generation_tasks gt2 on gt2.id=ga.task_id where gt2.user_id=u.id and ga.review_status='approved' and ga.media_type='video') video_seconds
       from users u left join credit_accounts ca on ca.user_id=u.id
       where """ + filter + " order by u.created_at desc,u.id desc limit ? offset ?",
       term,"%"+term+"%","%"+term+"%","%"+term+"%",st,st,from==null?"":from,from==null?"":from,to==null?"":to,to==null?"":to,pageSize,offset);
-    StringBuilder csv=new StringBuilder("\ufeff用户ID,邮箱,状态,可用点数,冻结点数,任务数,审核通过图片,注册时间\n");
+    StringBuilder csv=new StringBuilder("\ufeff用户ID,邮箱,状态,可用点数,冻结点数,任务数,审核通过图片,审核通过视频,视频秒数,注册时间\n");
     for (Map<String,Object> row : rows) {
       csv.append(csvValue(row.get("id"))).append(',').append(csvValue(row.get("email"))).append(',')
           .append(csvValue(row.get("status"))).append(',').append(csvValue(row.get("available_points"))).append(',')
           .append(csvValue(row.get("frozen_points"))).append(',').append(csvValue(row.get("generation_count"))).append(',')
-          .append(csvValue(row.get("approved_image_count"))).append(',').append(csvValue(row.get("created_at"))).append('\n');
+          .append(csvValue(row.get("approved_image_count"))).append(',').append(csvValue(row.get("approved_clip_count"))).append(',')
+          .append(csvValue(row.get("video_seconds"))).append(',').append(csvValue(row.get("created_at"))).append('\n');
     }
     return ResponseEntity.ok().header(HttpHeaders.CONTENT_DISPOSITION,"attachment; filename*=UTF-8''dream-space-users.csv")
         .contentType(new MediaType("text","csv",java.nio.charset.StandardCharsets.UTF_8)).body(csv.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
@@ -131,7 +136,7 @@ public class UserAdminController {
     long offset=(long)(page-1)*pageSize;
     List<Map<String,Object>> items=jdbc.queryForList("""
       select %sgt.id,gt.status,gt.image_count,gt.charged_points,gt.reserved_points,gt.created_at,gt.updated_at,
-             (select count(*) from generation_assets ga where ga.task_id=gt.id and ga.review_status='approved') approved_image_count
+             (select count(*) from generation_assets ga where ga.task_id=gt.id and ga.review_status='approved' and ga.media_type='image') approved_image_count,(select count(*) from generation_assets ga where ga.task_id=gt.id and ga.review_status='approved' and ga.media_type='video') approved_clip_count,(select coalesce(sum(round(ga.duration_ms/1000.0)),0) from generation_assets ga where ga.task_id=gt.id and ga.review_status='approved' and ga.media_type='video') video_seconds
       from generation_tasks gt where gt.user_id=? order by gt.created_at desc,gt.id desc limit ? offset ?
       """.formatted(TaskSpecProjection.columns(generationRead)),id,pageSize,offset);
     long total=jdbc.queryForObject("select count(*) from generation_tasks where user_id=?",Long.class,id);
@@ -175,7 +180,7 @@ public class UserAdminController {
     return detail(id);
   }
   @GetMapping("/{id}/credit-history") public List<Map<String,Object>> creditHistory(@PathVariable UUID id){ensure(id);return jdbc.queryForList("select id,type,points,note,created_by,created_at,task_id from credit_transactions where user_id=? order by created_at desc limit 200",id);}
-  private Map<String,Object> detail(UUID id){return jdbc.queryForMap("select u.id,u.email,u.nickname,u.status,u.banned_until,u.created_at,coalesce(ca.available_points,0) available_points,coalesce(ca.frozen_points,0) frozen_points,(select count(*) from generation_tasks gt where gt.user_id=u.id and gt.deleted_at is null) generation_count,(select count(*) from generation_assets ga join generation_tasks gt2 on gt2.id=ga.task_id where gt2.user_id=u.id and ga.review_status='approved') approved_image_count,(select max(gt3.created_at) from generation_tasks gt3 where gt3.user_id=u.id) last_generation_at from users u left join credit_accounts ca on ca.user_id=u.id where u.id=?",id);}
+  private Map<String,Object> detail(UUID id){return jdbc.queryForMap("select u.id,u.email,u.nickname,u.status,u.banned_until,u.created_at,coalesce(ca.available_points,0) available_points,coalesce(ca.frozen_points,0) frozen_points,(select count(*) from generation_tasks gt where gt.user_id=u.id and gt.deleted_at is null) generation_count,(select count(*) from generation_assets ga join generation_tasks gt2 on gt2.id=ga.task_id where gt2.user_id=u.id and ga.review_status='approved' and ga.media_type='image') approved_image_count,(select count(*) from generation_assets ga join generation_tasks gt2 on gt2.id=ga.task_id where gt2.user_id=u.id and ga.review_status='approved' and ga.media_type='video') approved_clip_count,(select coalesce(sum(round(ga.duration_ms/1000.0)),0) from generation_assets ga join generation_tasks gt2 on gt2.id=ga.task_id where gt2.user_id=u.id and ga.review_status='approved' and ga.media_type='video') video_seconds,(select max(gt3.created_at) from generation_tasks gt3 where gt3.user_id=u.id) last_generation_at from users u left join credit_accounts ca on ca.user_id=u.id where u.id=?",id);}
   private long count(String sql,Object... args){Long value=jdbc.queryForObject(sql,Long.class,args);return value==null?0:value;}
   private void ensure(UUID id){if(jdbc.queryForObject("select count(*) from users where id=?",Integer.class,id)==0)throw notFound();}
   private static void validateDateRange(String from,String to){

@@ -20,19 +20,23 @@ import org.springframework.web.bind.annotation.RestController;
 public class GenerationTaskController {
   private final UserAuthService auth;
   private final GenerationTaskService tasks;
+  private final ImageRequestReader reader;
 
-  public GenerationTaskController(UserAuthService auth, GenerationTaskService tasks) {
+  public GenerationTaskController(UserAuthService auth, GenerationTaskService tasks, ImageRequestReader reader) {
     this.auth = auth;
     this.tasks = tasks;
+    this.reader = reader;
   }
 
-  @PostMapping
+  @PostMapping(consumes={"application/json","application/*+json"})
   @ResponseStatus(HttpStatus.CREATED)
   public GenerationTaskService.TaskView create(
       HttpServletRequest servletRequest,
       @RequestHeader("Idempotency-Key") String idempotencyKey,
-      @RequestBody GenerationTaskService.CreateTask request) {
-    return tasks.create(session(servletRequest).userId(), idempotencyKey, request);
+      @RequestBody byte[] request) {
+    var user=session(servletRequest).userId();
+    if (reader.video(request)) return tasks.createVideo(user,idempotencyKey,reader.read(request,VideoQuoteService.Create.class));
+    return tasks.create(user, idempotencyKey, reader.task(request));
   }
 
   @GetMapping("/{taskId}")

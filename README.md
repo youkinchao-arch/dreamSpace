@@ -1,6 +1,6 @@
 # 造梦空间 · Dream Space
 
-造梦空间是一个图片创作与运营系统。用户可以浏览灵感、上传参考图、发起生成、查看作品和点数流水，还可以[签到或邀请好友](docs/guide/user.md#签到与邀请好友)获得创作点数。运营人员在独立管理端处理用户、套餐、审核、模型主备和运行监控。
+造梦空间是一个图片、视频创作与运营系统。用户可以浏览灵感、选模型、上传参考图、生成图片或制作视频、查看作品和点数流水，还可以[签到或邀请好友](docs/guide/user.md#签到与邀请好友)获得创作点数。运营人员在独立管理端处理用户、套餐、审核、图片与视频模型发布、参数定价、同款主备和运行监控。
 
 ## Linux 一键安装
 
@@ -35,7 +35,7 @@ sudo ./install.sh update
 
 脚本获取官方 `main`，显示运行版本、目标提交和迁移数，自动构建、切换并检查服务。已运行目标提交时只核验，不重启。多节点用 `sudo ./install.sh update --commit 已批准的40位提交号` 固定同一版本，先原管理机，再逐台更新其他节点。原有 `upgrade` 仍可部署已检出的源码。
 
-本版共 55 项迁移，最高 [V58](docs/operations/deployment.md#v58-作品标题)。V57 及更早版本由原管理机在停写、备份、隔离恢复验证和兼容性评审后[明确确认新增迁移](docs/operations/deployment.md#选择升级命令)。安装器不会代做备份。升级后按[发布验证清单](docs/operations/deployment.md#发布验证清单)核对再恢复流量。[AI 标签自动分析](docs/guide/admin.md#配置标签分析)可选 Chat Completions 或 Responses API，在一次分析中为新作品生成短标题和标签。新装默认关闭，升级保留原配置。安装检查不会主动调用模型。
+本版共 66 项迁移，最高 [V69](docs/operations/deployment.md#v69-创作与模型迁移)。从 V58 升级将追加 11 项，按顺序一次执行。V68 及更早版本由原管理机在停写、备份、隔离恢复验证和兼容性评审后[明确确认新增迁移](docs/operations/deployment.md#选择升级命令)。安装器不会代做备份。升级后按[发布验证清单](docs/operations/deployment.md#发布验证清单)核对再恢复流量。[AI 标签自动分析](docs/guide/admin.md#配置标签分析)可选 Chat Completions 或 Responses API，在一次分析中为新作品生成短标题和标签。新装默认关闭，升级保留原配置。安装检查不会主动调用模型。
 
 公开仓库保留权利，使用与再分发须遵守[许可声明](LICENSE)。
 
@@ -54,7 +54,7 @@ sudo ./install.sh update
 
 1. 用户确认提示词、画面参数和预计点数。系统校验权限与余额，预占点数，并持久化任务和待发送事件。
 2. 事件进入 Redis Streams，Worker 从数据库领取任务，调用后台配置的主节点或符合条件的备用节点，把结果写入私有对象存储。
-3. 系统按审核结果逐张结算。只有成功且审核通过的图片实扣点数，确定失败或未通过的部分释放。上游结果不明时保留预占，等待核对。
+3. 图片按张、视频按段或时长报价。两者共用审核开关，只有成功且通过审核的作品实扣点数，确定失败或未通过的部分释放。上游结果不明时保留预占，等待核对。
 4. 用户在历史记录中查看或下载结果。设为隐私后，关联灵感从公开列表移除。解除隐私不会自动重新发布。
 
 ## 部署角色
@@ -64,7 +64,7 @@ sudo ./install.sh update
 | [user-web](apps/user-web/README.md) 与 [user-api](services/user-api/README.md) | 用户入口可横向扩展 | 浏览器通过同源 `/api/user/` 访问 API |
 | [generation-worker](services/generation-worker/README.md) | 独立扩展多个处理节点 | 消费同一队列，不向浏览器开放 |
 | [admin-web](apps/admin-web/README.md) 与 [admin-api](services/admin-api/README.md) | 一套管理入口和一个管理 API | 限制在受控网络，独立工号与角色权限 |
-| PostgreSQL、Redis、S3 兼容对象存储 | 所有节点共享同一个业务环境 | 分别保存业务事实、会话与消息、图片对象 |
+| PostgreSQL、Redis、S3 兼容对象存储 | 所有节点共享同一个业务环境 | 分别保存业务事实、会话与消息、图片和视频对象 |
 
 目标主机是运行 systemd 的 Ubuntu 22.04 / 24.04、Debian 12 / 13、Rocky Linux 9 或 AlmaLinux 9，架构为 x86_64。安装器使用主机原生服务。应用节点数量和模型上游的主备节点是两个独立配置。
 
@@ -85,4 +85,4 @@ mvn -B verify
 
 构建生成两个 `apps/*/dist/` 静态目录和三个可运行的 `services/*/target/*.jar`。本地历史入口 `scripts/start.sh` 依赖原工作站的运行目录，新克隆不具备该环境。
 
-**开通业务前**需在后台单独配置实际使用的模型服务、邮件及支付渠道。初始迁移只建立配置槽位，无厂商密钥。链动小铺的真实接口仍暂停接入。
+**开通业务前**需在后台单独配置实际使用的模型服务、邮件及支付渠道。初装有 32 个图片和 12 个视频预设，无厂商密钥或默认可售模型。实际可用范围见[图片](docs/guide/admin.md#发布图片模型)和[视频](docs/guide/admin.md#发布视频模型)上架说明。视频 Worker 需另备 [FFmpeg、ffprobe](docs/operations/deployment.md#v64-私密视频)，H3 另需 libx264。Git 只提供程序和预设；要复用另一站的模型、主备凭据和价格，请用超级管理员[加密导出、预览和导入](docs/guide/admin.md#模型删除和整站迁移)。链动小铺的真实接口仍暂停接入。

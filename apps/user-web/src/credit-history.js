@@ -1,5 +1,5 @@
 import { dateRangeForPreset } from '../../../packages/ui/date-range-picker.js';
-import { t, bindText, getLocale, onLocaleChange, attrMessage, dateHtml, displayValue, h, numberHtml } from './i18n.js';
+import { t, bindText, getLocale, onLocaleChange, attrMessage, dateHtml, displayValue, escape, h, numberHtml } from './i18n.js';
 
 export function creditHistoryDateRange(period, fromValue = '', toValue = '', now = new Date()) {
   if (period === 'all') return { from: null, to: null };
@@ -22,7 +22,7 @@ export function creditHistoryDateRange(period, fromValue = '', toValue = '', now
 
 // A ledger row belongs to a request, not to a single returned file.
 export function creditHistorySize(item) {
-  if (!Number.isSafeInteger(item.image_count) || item.image_count < 1 || !['2K', '4K'].includes(item.resolution)) return '—';
+  if (!Number.isSafeInteger(item.image_count) || item.image_count < 1 || !['1K', '2K', '4K'].includes(item.resolution)) return '—';
   const ratio = item.aspect_ratio;
   return typeof ratio === 'string' && (ratio === '智能' || /^[1-9]\d{0,2}:[1-9]\d{0,2}$/.test(ratio))
     ? displayValue(ratio) + ' · ' + item.resolution : item.resolution;
@@ -48,16 +48,29 @@ export function creditHistoryRows(items, emptyKey = 'billing.noMatchingRecords')
     const sign = ['charge', 'reserve', 'refund_hold'].includes(item.type) ? '−'
       : ['recharge', 'release', 'refund_release', 'daily_checkin', 'invite_reward'].includes(item.type) ? '+' : '';
     const points = item.points;
+    const video = item.media_type==='video' && Number.isSafeInteger(item.duration_seconds) && item.duration_seconds>0;
     const count = item.image_count;
+    const seconds=item.duration_seconds;
+    const clipSettings=video ? [item.aspect_ratio,item.resolution].filter(Boolean).map(escape).join(' · '):'';
+    const videoRate=video && ['clip','second'].includes(item.video_unit) && Number.isSafeInteger(item.video_unit_points)
+      ? h('video.'+item.video_unit,{p0:item.video_unit_points,p1:seconds}):'';
+    const clipSpec=video? `<span class="credit-history-spec">${h('video.type')} · ${clipSettings}
+      <span class="credit-history-model">${escape(item.video_model_name || '')} · ${h('video.mode.'+item.video_mode)}</span>
+      <span class="credit-history-rate">${videoRate}</span></span>` : '';
+
     const hasImages = Number.isSafeInteger(count) && count > 0;
-    const size = item.aspect_ratio === '智能' && hasImages && ['2K', '4K'].includes(item.resolution)
+    const size = item.aspect_ratio === '智能' && hasImages && ['1K', '2K', '4K'].includes(item.resolution)
       ? `${h('generation.auto')} · ${item.resolution}` : creditHistorySize(item);
-    return `<tr class="credit-history-row${hasImages ? ' has-images' : ''}" role="row">
+    return `<tr class="credit-history-row${hasImages || video ? ' has-images' : ''}" role="row">
       <td role="cell">${dateHtml(item.created_at)}</td>
-      <td role="cell">${h(type)}</td>
+      <td role="cell">${h(video && item.type==='charge'?'video.charged':type)}</td>
       <td role="cell"${sign === '+' ? ' class="positive"' : ''}>${Number.isSafeInteger(points) && points > 0 ? sign + numberHtml(points) : '—'}<span class="credit-unit" aria-hidden="true">${h('billing.creditUnit')}</span></td>
-      <td role="cell">${hasImages ? h('generation.imagesCount', { p0: count }) : '—'}</td>
-      <td role="cell">${size}</td>
+      <td role="cell">${video ? h('video.quantity',{p0:seconds}) : hasImages ? h('generation.imagesCount', { p0: count }) : '—'}</td>
+      <td role="cell">${video ? clipSpec : hasImages ? `<span class="credit-history-spec">${size}
+        <span class="credit-history-model">${typeof item.image_model_name === 'string' && item.image_model_name.trim()
+          ? escape(item.image_model_name) : h('generation.historicModel')}</span>
+        ${Number.isSafeInteger(item.image_unit_points) && item.image_unit_points > 0
+          ? `<span class="credit-history-rate">${h('billing.lockedUnitPrice', {p0: item.image_unit_points})}</span>` : ''}</span>` : size}</td>
     </tr>`;
   }).join('');
 }

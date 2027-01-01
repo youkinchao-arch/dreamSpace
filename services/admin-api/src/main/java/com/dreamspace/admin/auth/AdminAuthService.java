@@ -89,7 +89,7 @@ public class AdminAuthService {
     return new Session(no.toString(), expires, permissions);
   }
   public void logout(String token) { if(token!=null && !token.isBlank()) redis.delete("dreamspace:admin:session:" + token); }
-  private static String[] allPermissions() { return new String[]{"dashboard.read","users.read","users.write","entitlements.read","entitlements.write","generation.read","generation.write","models.read","models.write","models.credentials.rotate","access.read","access.write","access.roles.write","operations.read","operations.write","announcements.read","announcements.write","system_settings.read","system_settings.write","admin.auth"}; }
+  private static String[] allPermissions() { return new String[]{"dashboard.read","users.read","users.write","entitlements.read","entitlements.write","generation.read","generation.write","models.read","models.write","models.credentials.rotate","models.transfer","access.read","access.write","access.roles.write","operations.read","operations.write","announcements.read","announcements.write","system_settings.read","system_settings.write","admin.auth"}; }
   public record Session(String employeeNo, Instant expiresAt, String[] permissions) {}
   public record LoginResult(String token, String employeeNo, String[] permissions) {}
   public static class UnauthorizedException extends RuntimeException {}

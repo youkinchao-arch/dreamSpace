@@ -19,6 +19,7 @@ class ModelAdminControllerTest {
   private final ModelAdminController controller = new ModelAdminController(jdbc, key);
 
   @BeforeEach void setup() {
+    when(jdbc.queryForObject(contains("from model_archives"), eq(Boolean.class), eq(model))).thenReturn(false);
     when(jdbc.queryForObject(startsWith("select id from models"), eq(UUID.class), eq("DEFAULT"))).thenReturn(model);
     when(jdbc.queryForObject(startsWith("select provider_id from models"), eq(UUID.class), eq(model))).thenReturn(provider);
     when(jdbc.queryForObject(startsWith("insert into model_endpoints"), eq(UUID.class), any(Object[].class))).thenReturn(endpoint);
@@ -47,6 +48,13 @@ class ModelAdminControllerTest {
     verify(jdbc).queryForObject(sql.capture(), eq(UUID.class), eq(newProvider), eq("NEW_MODEL"), eq("New model"), eq("image-model"));
     assertTrue(sql.getValue().contains("status"));
     assertTrue(sql.getValue().contains("'disabled'"));
+  }
+
+  @Test void archivedModelCannotReceiveNewEndpointOrCredentials() {
+    when(jdbc.queryForObject(contains("from model_archives"), eq(Boolean.class), eq(model))).thenReturn(true);
+    assertEquals(400, assertThrows(ResponseStatusException.class,
+        () -> controller.endpoint(request("https://example.invalid","test-private-key"))).getStatusCode().value());
+    verify(jdbc,never()).queryForObject(startsWith("insert into"),eq(UUID.class),any(Object[].class));
   }
 
   @Test void blankKeyRetainsExistingCredentialAndDoesNotReenableDisabledNode() {

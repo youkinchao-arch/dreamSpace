@@ -60,8 +60,22 @@ fi
 check_host() {
   test "$(psql -XAtc 'select count(*) from dreamspace_schema_history')" -eq "$(find database/migrations -type f -name 'V*__*.sql' | wc -l)"
   test "$(psql -XAtc 'select count(*) from generation_tasks')" = 0
+  test "$(psql -XAtc 'select count(*) from generation_image_receipts')" = 0
+  test "$(psql -XAtc 'select count(*) from generation_task_references')" = 0
+  test "$(psql -XAtc 'select count(*) from generation_reference_bindings')" = 0
+  test "$(psql -XAtc 'select max(version) from dreamspace_schema_history')" = 69
+  test "$(psql -XAtc 'select count(*) from catalog_upgrade_v69 where completed_at is null')" = 0
+  test "$(psql -XAtc 'select count(*) from video_publications')" = 0
+  # The native runner installs FFmpeg. Probe the actual systemd worker, not the runner's PATH.
+  test "$(psql -XAtc "SELECT count(*) FROM video_worker_capabilities
+    WHERE ready AND checked_at > now() - interval '90 seconds'")" = 1
   test "$(psql -XAtc 'select count(*) from credit_transactions')" = 0
   test "$(psql -XAtc 'select count(*) from generation_tag_analyses')" = 0
+  test "$(psql -XAtc 'select count(*) from model_presets where version=1')" = 44
+  test "$(psql -XAtc 'select count(*) from model_drafts')" = 0
+  test "$(psql -XAtc 'select count(*) from model_archives')" = 0
+  test "$(psql -XAtc 'select count(*) from image_publications')" = 0
+  test "$(psql -XAtc 'select count(*) from image_catalog where singleton and default_id is null and legacy_id is null')" = 1
   test "$(psql -XAtc "SELECT character_maximum_length,is_nullable FROM information_schema.columns
     WHERE table_schema='public' AND table_name='generation_tag_analyses' AND column_name='title'")" = "15|YES"
   test "$(psql -XAtc "SELECT count(*) FROM pg_constraint WHERE conname IN ('ai_tag_model_config_protocol_check',

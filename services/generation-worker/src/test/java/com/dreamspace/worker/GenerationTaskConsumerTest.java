@@ -62,7 +62,7 @@ class GenerationTaskConsumerTest {
   }
 
   @Test void staleClaimWithAllStoredImagesIsRepairedWithoutFailureSettlement() {
-    when(jdbc.queryForList(startsWith("select id,image_count from generation_tasks")))
+    when(jdbc.queryForList(startsWith("select id,image_count,per_image from generation_tasks")))
         .thenReturn(List.of(Map.of("id", taskId, "image_count", 2)));
     when(storage.exists("generation/" + taskId + "/0.png")).thenReturn(true);
     when(storage.exists("generation/" + taskId + "/1.png")).thenReturn(true);
@@ -76,7 +76,7 @@ class GenerationTaskConsumerTest {
   }
 
   @Test void staleClaimWithoutCompleteStoredImagesReleasesReservation() {
-    when(jdbc.queryForList(startsWith("select id,image_count from generation_tasks")))
+    when(jdbc.queryForList(startsWith("select id,image_count,per_image from generation_tasks")))
         .thenReturn(List.of(Map.of("id", taskId, "image_count", 2)));
     when(storage.exists("generation/" + taskId + "/0.png")).thenReturn(true);
     when(storage.exists("generation/" + taskId + "/1.png")).thenReturn(false);
@@ -86,7 +86,7 @@ class GenerationTaskConsumerTest {
   }
 
   @Test void staleClaimWithoutAttemptReleasesReservationOnce() {
-    when(jdbc.queryForList(startsWith("select id,image_count from generation_tasks")))
+    when(jdbc.queryForList(startsWith("select id,image_count,per_image from generation_tasks")))
         .thenReturn(List.of(Map.of("id", taskId, "image_count", 2)));
     when(jdbc.queryForList(startsWith("select lifecycle_state"), eq(taskId)))
         .thenReturn(List.of());
@@ -98,7 +98,7 @@ class GenerationTaskConsumerTest {
   }
 
   @Test void staleClaimWithFailedAttemptReleasesReservationOnce() {
-    when(jdbc.queryForList(startsWith("select id,image_count from generation_tasks")))
+    when(jdbc.queryForList(startsWith("select id,image_count,per_image from generation_tasks")))
         .thenReturn(List.of(Map.of("id", taskId, "image_count", 2)));
     when(jdbc.queryForList(startsWith("select lifecycle_state"), eq(taskId)))
         .thenReturn(List.of(Map.of("lifecycle_state", "failed")));
@@ -130,7 +130,8 @@ class GenerationTaskConsumerTest {
     verify(storage, times(2)).put(anyString(), any(), eq((long)TEST_PNG.length), eq("image/png"));
     verifyNoInteractions(settlement);
     assertEquals(1, attempts().size());
-    assertEquals(15, attempts().getFirst().size(), "task_attempts insert must bind SQL plus all columns");
+    assertEquals(18, attempts().getFirst().size(), "task_attempts insert must bind SQL plus all columns");
+    assertNull(attempts().getFirst().getLast(), "Batch attempts cannot belong to a single image");
     assertEquals(2, writes.stream().filter(w -> w.getFirst().toString().startsWith("insert into generation_assets")).count());
     assertTrue(writes.stream().anyMatch(w -> w.getFirst().toString().contains("status='reviewing'")));
     assertTrue(attempts().getFirst().get(6).toString().contains("aspectRatio"));
@@ -361,7 +362,7 @@ class GenerationTaskConsumerTest {
   }
 
   @Test void staleAttemptLookupFailureCannotBeTreatedAsNoUpstreamRequest() {
-    when(jdbc.queryForList(startsWith("select id,image_count from generation_tasks")))
+    when(jdbc.queryForList(startsWith("select id,image_count,per_image from generation_tasks")))
         .thenReturn(List.of(Map.of("id", taskId, "image_count", 2)));
     when(jdbc.queryForList(startsWith("select lifecycle_state"), eq(taskId)))
         .thenThrow(new DataAccessResourceFailureException("database unavailable"));
@@ -373,7 +374,7 @@ class GenerationTaskConsumerTest {
   @ParameterizedTest
   @ValueSource(strings = {"started", "unknown", "response_received", "assets_persisting"})
   void staleUncertainAttemptRetainsReservationWithoutAnotherRequest(String lifecycle) {
-    when(jdbc.queryForList(startsWith("select id,image_count from generation_tasks")))
+    when(jdbc.queryForList(startsWith("select id,image_count,per_image from generation_tasks")))
         .thenReturn(List.of(Map.of("id", taskId, "image_count", 2)));
     when(jdbc.queryForList(startsWith("select lifecycle_state"), eq(taskId)))
         .thenReturn(List.of(Map.of("lifecycle_state", lifecycle)));
@@ -466,9 +467,10 @@ class GenerationTaskConsumerTest {
   @Test void tooManyImagesNeverCreatesReviewRows() throws Exception {
     when(provider.generate(any(), any())).thenReturn(result(3));
     consumer.process(record);
-    verify(settlement).fail(taskId);
-    verifyNoInteractions(storage);
+    verifyNoInteractions(settlement, storage);
     verify(provider, times(1)).generate(any(), any());
+    assertTrue(writes.stream().anyMatch(w -> w.getFirst().toString().contains("status='reconciliation_required'")));
+    assertFalse(writes.stream().anyMatch(w -> w.getFirst().toString().contains("insert into generation_assets")));
   }
 
   @Test void pollReturnsWhileProviderIsRunningAndReadsNewMessagesWhenPendingIsInFlight() throws Exception {

@@ -23,7 +23,7 @@ import org.springframework.stereotype.Component;
 public final class TagAnalysisJob {
   private static final Logger log = LoggerFactory.getLogger(TagAnalysisJob.class);
   private static final String ELIGIBLE = """
-      not t.is_private and t.deleted_at is null and t.created_at >= s.updated_at
+      t.media_type='image' and not t.is_private and t.deleted_at is null and t.created_at >= s.updated_at
       and not exists (select 1 from generation_privacy_audits p where p.task_id=t.id)
       and t.status in ('succeeded','partially_succeeded')
       and exists (select 1 from generation_assets a where a.task_id=t.id

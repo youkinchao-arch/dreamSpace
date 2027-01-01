@@ -17,30 +17,51 @@ public class GenerationReferenceImageService {
   private final JdbcTemplate jdbc;
   private final ObjectStorage storage;
   private final GenerationOptionsService options;
+  private final ImageQuoteService quotes;
 
-  public GenerationReferenceImageService(JdbcTemplate jdbc, ObjectStorage storage, GenerationOptionsService options) {
-    this.jdbc = jdbc; this.storage = storage; this.options = options;
+  private final VideoQuoteService video;
+
+  public GenerationReferenceImageService(JdbcTemplate jdbc,ObjectStorage storage,GenerationOptionsService options,ImageQuoteService quotes) {
+    this(jdbc,storage,options,quotes,null);
+  }
+  @org.springframework.beans.factory.annotation.Autowired
+  public GenerationReferenceImageService(JdbcTemplate jdbc, ObjectStorage storage, GenerationOptionsService options, ImageQuoteService quotes,VideoQuoteService video) {
+    this.video=video;
+    this.jdbc = jdbc; this.storage = storage; this.options = options; this.quotes=quotes;
   }
 
   @Transactional
-  public UploadView upload(UUID userId, byte[] bytes) {
-    options.requireRoute(true);
+  public UploadView upload(UUID userId, byte[] bytes,UUID modelId,String modelVersion,String mode) {
+    boolean clip="first".equals(mode) || "single".equals(mode);
+    var ref=clip?video.upload(modelId,modelVersion,mode):null;
+    var offer=!clip && (modelId!=null || modelVersion!=null || mode!=null) ? quotes.requireUpload(modelId,modelVersion,mode) : null;
+    if (!clip && offer==null) options.requireRoute(true);
+    if (offer!=null && bytes.length>offer.maxBytes() || ref!=null && bytes.length>ref.maxBytes())
+      throw new ImageQuoteService.ReferenceSelectionException(false);
     var metadata = ImagePayloadValidator.validate(bytes);
+    boolean swapped=com.dreamspace.shared.video.VideoReference.swapped(bytes);
+    int w=clip && swapped?metadata.height():metadata.width(), h=clip && swapped?metadata.width():metadata.height();
+    if (offer!=null && !offer.allowsFile(metadata.contentType(),w,h,metadata.byteSize()))
+      throw new ImageQuoteService.ReferenceSelectionException(false);
+    if (ref!=null) {
+      try { ref.ratio(metadata.contentType(),w,h,metadata.byteSize()); }
+      catch (IllegalArgumentException ex) { throw new GenerationTaskService.InvalidTaskException(ex.getMessage()); }
+    }
     UUID id = UUID.randomUUID();
     String referenceKey = "reference/" + id;
     String storageKey = "generation-reference/" + userId + "/" + id + extension(metadata.contentType());
     storage.put(storageKey, new ByteArrayInputStream(bytes), bytes.length, metadata.contentType());
     try {
       jdbc.update("""
-          insert into generation_reference_uploads(id,reference_key,user_id,object_key,content_type,pixel_width,pixel_height,byte_size,sha256)
-          values (?,?,?,?,?,?,?,?,?)
+          insert into generation_reference_uploads(id,reference_key,user_id,object_key,content_type,pixel_width,pixel_height,byte_size,sha256,display_swap)
+          values (?,?,?,?,?,?,?,?,?,?)
           """, id, referenceKey, userId, storageKey, metadata.contentType(), metadata.width(), metadata.height(),
-          metadata.byteSize(), sha256(bytes));
+          metadata.byteSize(), sha256(bytes),swapped);
     } catch (RuntimeException failure) {
       try { storage.delete(storageKey); } catch (RuntimeException cleanup) { failure.addSuppressed(cleanup); }
       throw failure;
     }
-    return new UploadView(referenceKey, metadata.contentType(), metadata.width(), metadata.height(), metadata.byteSize());
+    return new UploadView(referenceKey, metadata.contentType(), w, h, metadata.byteSize());
   }
 
   public DownloadView get(UUID userId, UUID id) {
@@ -57,12 +78,26 @@ public class GenerationReferenceImageService {
         ((Number)row.get("pixel_width")).intValue(), ((Number)row.get("pixel_height")).intValue());
   }
 
+  public ReferenceMetadata metadata(UUID userId, UUID id, boolean videoInput) {
+    var rows=jdbc.queryForList("""
+        select content_type,pixel_width,pixel_height,byte_size,display_swap,object_key from generation_reference_uploads
+        where id=? and user_id=? and deleted_at is null and (expires_at is null or expires_at>now())
+        """,id,userId);
+    if (rows.isEmpty()) throw new ImageQuoteService.ReferenceSelectionException(true);
+    var row=rows.getFirst();
+    int w=(int)row.get("pixel_width"),h=(int)row.get("pixel_height");
+    long size=((Number)row.get("byte_size")).longValue();
+    boolean swap=videoInput && VideoQuoteService.displaySwap(storage,row,size);
+    return new ReferenceMetadata((String)row.get("content_type"),swap?h:w,swap?w:h,size);
+  }
+
+  public record ReferenceMetadata(String contentType,int width,int height,long byteSize) {}
+
   @Transactional
   public void discard(UUID userId, UUID id) {
     var values = jdbc.queryForList("select reference_key from generation_reference_uploads where id=? and user_id=? and deleted_at is null for update", id, userId);
     if (values.isEmpty()) throw new ReferenceImageNotFoundException();
-    String referenceKey = String.valueOf(values.getFirst().get("reference_key"));
-    Integer attached = jdbc.queryForObject("select count(*) from generation_tasks where reference_object_key=? and deleted_at is null", Integer.class, referenceKey);
+    Integer attached = jdbc.queryForObject("select count(*) from generation_reference_bindings where upload_id=? and not releasable", Integer.class,id);
     if (attached != null && attached > 0) throw new ReferenceImageInUseException();
     jdbc.update("update generation_reference_uploads set expires_at=now() where id=? and user_id=?", id, userId);
   }

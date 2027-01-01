@@ -126,20 +126,22 @@ onUnmounted(() => { dispose?.(); });
     </main>
 
     <AccountCenter><RewardActions ref="rewards" /></AccountCenter>
-    <div class="legal-backdrop hidden" id="creationDetailBackdrop" role="dialog" aria-modal="true" aria-labelledby="creationDetailTitle"><section class="legal-dialog creation-detail-dialog"><header class="legal-header"><h2 id="creationDetailTitle">{{ t('profile.workDetails') }}</h2><button class="icon-btn" id="creationDetailClose" type="button" :aria-label="t('profile.closeWork')"><i data-lucide="x" aria-hidden="true"></i></button></header><div class="creation-detail-layout"><div class="creation-detail-stage"><img id="creationDetailImage" :alt="t('profile.workPreview')"></div><section class="creation-detail-info"><div class="home-work-status" id="creationDetailStatus"></div><h3 class="creation-artwork-title" id="creationArtworkTitle" v-once></h3><h3>{{ t('generation.imagePrompt') }}</h3><p class="creation-detail-prompt" id="creationDetailPrompt" v-once></p>
+    <div class="legal-backdrop hidden" id="creationDetailBackdrop" role="dialog" aria-modal="true" aria-labelledby="creationDetailTitle"><section class="legal-dialog creation-detail-dialog"><header class="legal-header"><h2 id="creationDetailTitle">{{ t('profile.workDetails') }}</h2><button class="icon-btn" id="creationDetailClose" type="button" :aria-label="t('profile.closeWork')"><i data-lucide="x" aria-hidden="true"></i></button></header><div class="creation-detail-layout"><div class="creation-detail-stage"><img id="creationDetailImage" :alt="t('profile.workPreview')"><button type="button" class="clip-overlay clip-only" id="creationDetailPlay"><i data-lucide="play" aria-hidden="true"></i>{{ t('video.play') }}</button></div><section class="creation-detail-info"><div class="home-work-status" id="creationDetailStatus"></div><h3 class="creation-artwork-title" id="creationArtworkTitle" v-once></h3><h3><span class="still-only">{{ t('generation.imagePrompt') }}</span><span class="clip-only">{{ t('generation.prompt') }}</span></h3><p class="creation-detail-prompt" id="creationDetailPrompt" v-once></p>
         <section class="detail-tags hidden" id="creationDetailTags" :aria-label="t('explore.tags')">
           <h3>{{ t('explore.tags') }}</h3>
           <div class="detail-tags-list" v-once></div>
         </section>
         <dl class="creation-detail-parameters">
+        <div><dt><span class="still-only">{{ t('generation.imageModel') }}</span><span class="clip-only">{{ t('video.model') }}</span></dt><dd id="creationDetailModel" v-once>—</dd></div>
+        <div class="hidden" id="creationDetailBilling"><dt>{{ t('generation.taskCharge') }}</dt><dd id="creationDetailCharge" v-once>—</dd></div>
         <div><dt>{{ t('generation.aspectRatio') }}</dt><dd id="creationDetailRatio" v-once>—</dd></div>
         <div><dt>{{ t('generation.resolution') }}</dt><dd id="creationDetailResolution" v-once>—</dd></div>
-        <div><dt>{{ t('generation.taskImageCount') }}</dt><dd id="creationDetailCount" v-once>—</dd></div>
-        <div><dt>{{ t('generation.quality') }}</dt><dd id="creationDetailQuality" v-once>—</dd></div>
+        <div><dt><span class="still-only">{{ t('generation.taskImageCount') }}</span><span class="clip-only">{{ t('video.duration') }}</span></dt><dd id="creationDetailCount" v-once>—</dd></div>
+        <div><dt><span class="still-only">{{ t('generation.quality') }}</span><span class="clip-only">{{ t('video.modeLabel') }}</span></dt><dd id="creationDetailQuality" v-once>—</dd></div>
         <div><dt>{{ t('generation.outputFormat') }}</dt><dd id="creationDetailFormat" v-once>—</dd></div>
         <div><dt>{{ t('generation.actualSize') }}</dt><dd id="creationDetailPixels" v-once>—</dd></div>
         <div><dt>{{ t('generation.createdAt') }}</dt><dd id="creationDetailCreatedAt" v-once>—</dd></div>
-      </dl><p class="home-detail-error hidden" id="creationDetailError" role="status" v-once></p><div class="creation-detail-actions"><button class="action-btn" id="creationDetailCopy" type="button"><i data-lucide="copy" aria-hidden="true"></i>{{ t('generation.copyPrompt') }}</button><button class="action-btn" id="creationDetailDownload" type="button"><i data-lucide="download" aria-hidden="true"></i>{{ t('generation.download') }}</button><button class="action-btn primary" id="creationDetailTask" type="button"><i data-lucide="messages-square" aria-hidden="true"></i>{{ t('generation.viewTask') }}</button></div></section></div></section></div>
+      </dl><p class="home-detail-error hidden" id="creationDetailError" role="status" v-once></p><div class="creation-detail-actions"><button class="action-btn" id="creationDetailCopy" type="button"><i data-lucide="copy" aria-hidden="true"></i>{{ t('generation.copyPrompt') }}</button><button class="action-btn" id="creationDetailDownload" type="button"><i data-lucide="download" aria-hidden="true"></i><span class="still-only">{{ t('generation.download') }}</span><span class="clip-only">{{ t('video.download') }}</span></button><button class="action-btn primary" id="creationDetailTask" type="button"><i data-lucide="messages-square" aria-hidden="true"></i>{{ t('generation.viewTask') }}</button></div></section></div></section></div>
 
     <main class="page personal-home hidden" id="authorPage" :aria-label="t('profile.publicProfile')">
       <div class="home-layout author-layout">
@@ -228,7 +230,6 @@ onUnmounted(() => { dispose?.(); });
             </div>
             <div class="generation-refine">
               <div id="generationTimeFilter" class="generation-time-filter" :aria-label="t('common.time')"></div>
-              <!-- 模型由后台自动路由，用户端不提供模型筛选。 -->
               <button class="field-btn generation-filter" type="button" aria-haspopup="menu" aria-expanded="false" data-filter-name="操作类型"><span class="filter-label">{{ t('generation.status') }}</span><i data-lucide="chevron-down" aria-hidden="true"></i></button>
             </div>
           </div>
@@ -249,16 +250,17 @@ onUnmounted(() => { dispose?.(); });
             </button>
           </div>
           <p id="draftPrivacyHint" class="draft-privacy-hint hidden" role="status"></p>
-          <input id="referenceFileInput" hidden type="file" accept="image/png,image/jpeg,image/webp,image/heic,image/heif,.png,.jpg,.jpeg,.webp,.heic,.heif">
+          <button type="button" class="video-reuse hidden" id="videoReuse">{{t('video.reuse')}}</button>
+          <input id="referenceFileInput" multiple hidden type="file" accept="image/png,image/jpeg,image/webp,image/heic,image/heif,.png,.jpg,.jpeg,.webp,.heic,.heif">
           <div class="prompt-row">
             <button class="upload-btn" id="referenceUploadButton" type="button" aria-disabled="true" v-once>
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
             </button>
             <div class="ref-strip hidden" id="generateRefStrip"></div>
-            <textarea id="generatePrompt" :aria-label="t('generation.prompt')" rows="1" maxlength="8000" :placeholder="t('generation.promptPlaceholder')"></textarea>
+            <textarea id="generatePrompt" :aria-label="t('generation.prompt')" aria-describedby="promptLengthHint" rows="1" maxlength="8000" :placeholder="t('generation.promptPlaceholder')"></textarea>
           </div>
           <div class="prompt-meta">
-            <span class="reference-ready hidden" id="referenceReady" role="status"><i data-lucide="check" aria-hidden="true"></i>{{ t('generation.refUploadSuccess') }}</span>
+            <span class="reference-ready hidden" id="referenceReady" role="status" v-once></span>
             <span class="prompt-length-hint" id="promptLengthHint" aria-live="polite"></span>
           </div>
           <div class="generation-tag-picker" id="generationTagPicker">
@@ -277,10 +279,15 @@ onUnmounted(() => { dispose?.(); });
             <button id="importRetry" class="action-btn" type="button">{{ t('common.retry') }}</button>
             <button id="importCancel" class="action-btn" type="button">{{ t('common.cancel') }}</button>
           </div>
+          <p id="generationSelectionNotice" class="generation-selection-notice hidden" role="status"></p>
           <div class="composer-footer">
             <div class="parameter-bar" id="parameterBar" role="group" :aria-label="t('generation.parameters')"></div>
             <div class="composer-actions">
               <span class="cost-label" id="costLabel" aria-live="polite" v-once>{{ t('generation.pricingLoading') }}</span>
+              <details id="generationQuoteDetails" class="generation-quote-details hidden">
+                <summary :aria-label="t('generation.quoteDetails')" :title="t('generation.quoteDetails')"><i data-lucide="info" aria-hidden="true"></i></summary>
+                <p></p>
+              </details>
               <button id="pricingRetry" class="hidden" type="button">{{ t('common.retry') }}</button>
               <button class="submit-btn" id="generateSubmit" type="button" v-once :aria-label="t('generation.submit')" disabled>
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>

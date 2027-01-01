@@ -225,7 +225,10 @@ class PublicAuthorPostgresTest {
     assertEquals("/api/user/inspirations/"+asset+"/image",item.get("image_url"));
     assertFalse(item.toString().contains("SECRET"));
     assertFalse(item.toString().contains("internal/"));
-    for (var field : List.of("object_key","email","user_id","task_id","sort_order","created_at","image_parameters"))
+    assertNull(item.get("model_id"));
+    assertNull(item.get("model_name"));
+    for (var field : List.of("object_key","email","user_id","task_id","sort_order","created_at","image_parameters",
+        "reference_object_key","image_pricing_snapshot","charged_points","taskChargedPoints","reserved_points","image_quote_id"))
       assertFalse(item.containsKey(field),field);
     assertEquals(404,assertThrows(ResponseStatusException.class, () -> authors.inspirationDetail(visible,key -> false)).getStatusCode().value());
     assertThrows(ResponseStatusException.class, () -> authors.inspirationDetail(asset,key -> true));

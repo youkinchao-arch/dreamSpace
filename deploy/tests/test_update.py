@@ -300,6 +300,7 @@ class HostUpdate(unittest.TestCase):
         with patch.object(install.time, "strftime", return_value="next"):
             install.run(install.arguments(["update", "--commit", self.new, "--backup-confirmed"]))
         self.assertEqual(self.host_check.call_args.args[-1], "upgrade")
+        self.assertTrue(self.activate.call_args.kwargs["migrated"])
         self.assertEqual(self.activate.call_count, 2)
 
     def test_service_only_checks_target_and_never_applies_sql(self):
@@ -313,6 +314,7 @@ class HostUpdate(unittest.TestCase):
             (self.candidate / ".runtime/migration-manifest.json").write_text('{"migrations":[1,2]}')
             with patch.object(install.time, "strftime", return_value=role):
                 install.run(install.arguments(["update", "--commit", self.new]))
+            self.assertTrue(self.activate.call_args.kwargs["migrated"])
             self.assertEqual([(c.args[0], c.args[-1]) for c in self.host_check.call_args_list],
                              [(self.candidate, "probe"), (self.candidate, "verify")])
             self.host_check.reset_mock()

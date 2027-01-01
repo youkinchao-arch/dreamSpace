@@ -75,7 +75,7 @@ public class GenerationAssetLifecycle {
           """, task);
       if (parents.isEmpty()) return;
       var assets = jdbc.queryForList("""
-          select a.id,a.object_key from generation_assets a join generation_tasks t on t.id=a.task_id
+          select a.id,a.object_key,a.cover_key from generation_assets a join generation_tasks t on t.id=a.task_id
           where a.task_id=? and a.storage_deleted_at is null
             and (t.storage_cleanup_requested_at is not null or a.cleanup_requested_at is not null)
             and (a.cleanup_next_attempt_at is null or a.cleanup_next_attempt_at<=now())
@@ -84,6 +84,7 @@ public class GenerationAssetLifecycle {
           """, task);
       for (var asset : assets) {
         try {
+          if (asset.get("cover_key") instanceof String cover) storage.delete(cover);
           storage.delete((String)asset.get("object_key"));
           jdbc.update("""
               update generation_assets set storage_deleted_at=now(),cleanup_attempts=cleanup_attempts+1,
@@ -101,31 +102,23 @@ public class GenerationAssetLifecycle {
     });
   }
 
+  private static final String RELEASABLE="""
+      r.deleted_at is null and (r.cleanup_next_attempt_at is null or r.cleanup_next_attempt_at<=now())
+      and not exists (select 1 from generation_reference_bindings b where b.upload_id=r.id and not b.releasable)
+      and (r.expires_at<=now() or exists (
+        select 1 from generation_reference_bindings b where b.upload_id=r.id and b.releasable))
+      """;
+
   private void retryReferenceUploads() {
-    List<UUID> references = jdbc.query("""
-        select r.id from generation_reference_uploads r
-        where r.deleted_at is null
-          and (r.cleanup_next_attempt_at is null or r.cleanup_next_attempt_at<=now())
-          and not exists(select 1 from generation_tasks active where active.reference_object_key=r.reference_key and active.deleted_at is null)
-          and (r.expires_at is not null and r.expires_at<=now()
-            or exists(select 1 from generation_tasks removed where removed.reference_object_key=r.reference_key
-              and removed.deleted_at is not null and removed.storage_cleanup_requested_at is not null
-              and removed.status in ('succeeded','partially_succeeded','failed','rejected','cancelled')))
-        order by r.created_at limit 50
-        """,(rs,row)->rs.getObject(1,UUID.class));
-    for(UUID id:references) cleanReference(id);
+    List<UUID> references=jdbc.query("select r.id from generation_reference_uploads r where "+RELEASABLE+
+        " order by r.created_at limit 50",(rs,row)->rs.getObject(1,UUID.class));
+    references.forEach(this::cleanReference);
   }
 
   private void cleanReferencesForTask(UUID task) {
-    List<UUID> references=jdbc.query("""
-        select r.id from generation_reference_uploads r
-        join generation_tasks t on t.reference_object_key=r.reference_key
-        where t.id=? and t.deleted_at is not null and t.storage_cleanup_requested_at is not null
-          and t.status in ('succeeded','partially_succeeded','failed','rejected','cancelled')
-          and not exists(select 1 from generation_tasks active where active.reference_object_key=r.reference_key and active.deleted_at is null)
-          and r.deleted_at is null
-        """,(rs,row)->rs.getObject(1,UUID.class),task);
-    references.forEach(this::cleanReference);
+    var ids=jdbc.query("select upload_id from generation_reference_bindings where task_id=? and releasable",
+        (rs,row)->rs.getObject(1,UUID.class),task);
+    ids.forEach(this::cleanReference);
   }
 
   private void cleanReference(UUID id) {
@@ -133,6 +126,9 @@ public class GenerationAssetLifecycle {
       transaction.executeWithoutResult(ignored -> {
         var rows=jdbc.queryForList("select id,object_key from generation_reference_uploads where id=? and deleted_at is null and (cleanup_next_attempt_at is null or cleanup_next_attempt_at<=now()) for update",id);
         if(rows.isEmpty())return;
+        // Re-read the bindings *after* the upload lock: admission may have committed while we waited.
+        if (!Boolean.TRUE.equals(jdbc.queryForObject(
+            "select exists(select 1 from generation_reference_uploads r where r.id=? and "+RELEASABLE+")",Boolean.class,id))) return;
         var row=rows.getFirst();
         try {
           storage.delete((String)row.get("object_key"));

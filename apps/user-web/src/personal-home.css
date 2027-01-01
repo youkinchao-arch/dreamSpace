@@ -121,6 +121,9 @@ body.profile-dialog-open { overflow: hidden; }
 .credit-history-table :is(th, td):nth-child(n+3) { text-align: right; }
 .credit-history-row td:is(:first-child, :nth-child(3)) { font-variant-numeric: tabular-nums; }
 .credit-history-row .credit-unit { display: none; }
+.credit-history-spec { display:grid; gap:2px; }
+.credit-history-model { color:var(--text); font-weight:600; overflow-wrap:anywhere; }
+.credit-history-rate { color:var(--muted); font-size:11px; }
 .credit-history-empty { text-align: center !important; padding: 24px 8px !important; }
 /* The page and dialog can be very different widths on the same screen. */
 @container ledger (max-width: 650px) {

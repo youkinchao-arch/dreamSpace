@@ -59,13 +59,29 @@ erDiagram
 
 ## 生成与发布
 
+V61 起，一张私有参考图可被同一用户的多个任务复用。关系保留图号；旧单键通过 `generation_reference_bindings` 兼容。详见[清理条件](data-dictionary.md#v61-有序参考图与报价)。
+
 ```mermaid
 erDiagram
     USERS ||--o{ GENERATION_SESSIONS : starts
     USERS ||--o{ GENERATION_REFERENCE_UPLOADS : uploads
     GENERATION_SESSIONS o|--o{ GENERATION_TASKS : contains
     USERS ||--o{ GENERATION_TASKS : submits
+    GENERATION_TASKS ||--o{ GENERATION_TASK_REFERENCES : orders
+    GENERATION_REFERENCE_UPLOADS ||--o{ GENERATION_TASK_REFERENCES : supplies
     GENERATION_TASKS ||--o{ TASK_ATTEMPTS : attempts
+    GENERATION_TASKS ||--o{ GENERATION_IMAGE_UNITS : orders
+    TASK_ATTEMPTS ||--o| GENERATION_IMAGE_RECEIPTS : retrieves
+    GENERATION_TASKS ||--o| VIDEO_JOBS : tracks
+    VIDEO_JOBS ||--o{ VIDEO_JOB_EVENTS : records
+    MODEL_PRESETS ||--o{ MODEL_DRAFTS : supplies
+    MODEL_DRAFTS ||--o{ MODEL_DRAFT_VERSIONS : versions
+    MODEL_DRAFT_VERSIONS ||--o{ MODEL_DRAFT_PRICES : prices
+    MODEL_DRAFT_VERSIONS o|--o{ IMAGE_PUBLICATION_VERSIONS : publishes
+    MODEL_DRAFT_VERSIONS ||--o{ VIDEO_PUBLICATION_VERSIONS : publishes
+    VIDEO_PUBLICATION_VERSIONS ||--o{ VIDEO_PUBLICATION_NODES : routes
+    VIDEO_PUBLICATION_VERSIONS o|--o{ GENERATION_TASKS : fixes
+    IMAGE_PUBLICATION_VERSIONS o|--o{ GENERATION_TASKS : fixes
     GENERATION_TASKS ||--o| GENERATION_RECONCILIATIONS : reconciles
     GENERATION_TASKS ||--o{ GENERATION_ASSETS : produces
     GENERATION_TASKS ||--o{ GENERATION_PRIVACY_AUDITS : changes
@@ -80,4 +96,4 @@ erDiagram
     MODEL_ENDPOINTS ||--o{ TASK_ATTEMPTS : serves
 ```
 
-事件发布和消费通过业务对象标识、事件 ID 及逻辑消费者关联。Outbox 到 Redis 再到 Inbox 是消息链路，跨存储没有外键。图片二进制位于私有对象存储，数据库保存对象键、尺寸、审核与清理信息。
+事件发布和消费通过业务对象标识、事件 ID 及逻辑消费者关联。Outbox 到 Redis 再到 Inbox 是消息链路，跨存储没有外键。图片、视频及封面位于私有对象存储，数据库保存对象键、尺寸、时长、审核与清理信息。

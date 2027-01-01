@@ -83,7 +83,7 @@ public class InspirationController {
           select a.object_key,coalesce(a.content_type,'image/png') content_type from inspiration_items i
           join generation_assets a on a.id=i.asset_id
         join generation_tasks t on t.id=a.task_id
-          where not t.is_private and a.storage_deleted_at is null and i.asset_id=? and i.publish_status='published'
+          where not t.is_private and a.media_type='image' and a.storage_deleted_at is null and i.asset_id=? and i.publish_status='published'
             and i.review_status='approved' and a.review_status='approved'
           """, assetId);
     } catch (org.springframework.dao.EmptyResultDataAccessException missing) {
@@ -98,6 +98,21 @@ public class InspirationController {
         .header("X-Content-Type-Options", "nosniff")
         .body(new InputStreamResource(image));
   }
+  @GetMapping("/{inspirationId}/{part:cover|video}")
+  public ResponseEntity<InputStreamResource> video(@PathVariable UUID inspirationId, @PathVariable String part,
+      @org.springframework.web.bind.annotation.RequestHeader(value=HttpHeaders.RANGE,required=false) String range) {
+    var rows = jdbc.queryForList("""
+        select a.object_key,a.cover_key,a.byte_size,a.cover_size
+        from inspiration_items i join generation_assets a on a.id=i.asset_id
+        join generation_tasks t on t.id=a.task_id
+        where i.id=? and i.publish_status='published' and i.review_status='approved'
+          and a.review_status='approved' and not t.is_private and a.storage_deleted_at is null
+          and a.media_type='video' and t.media_type='video'
+        """,inspirationId);
+    if(rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+    return com.dreamspace.shared.video.PrivateVideo.stream(storage,rows.getFirst(),inspirationId,range,"cover".equals(part),false);
+  }
+
   // Keep expected image unavailability from being remapped to 500 by the legacy global advice.
   @org.springframework.web.bind.annotation.ExceptionHandler(ResponseStatusException.class)
   public ResponseEntity<Void> unavailable(ResponseStatusException error) {

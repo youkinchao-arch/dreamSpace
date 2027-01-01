@@ -1,6 +1,18 @@
-import type { AiTagProtocol, WechatLoginSettings, WechatLoginInput, RewardSettings, RewardSettingsInput, AdminInspirationRow, AdminModelRow, ModelConfigurationRequest, ModelSavedResponse, AdminGenerationTaskRow, AdminGenerationAttemptRow, AdminGenerationAssetRow, AdminReviewAssetResponse, AdminModelConfigurationAuditRow } from '../../../packages/api-contract/src/index';
+import { privateClip } from '../../../packages/ui/private-video';
+import type { VideoEvent, VideoReconciliationInput, AcceptedImageSpec, AiTagProtocol, WechatLoginSettings, WechatLoginInput, RewardSettings, RewardSettingsInput, AdminInspirationRow, AdminModelRow, ModelConfigurationRequest, ModelSavedResponse, AdminGenerationTaskRow, AdminGenerationAttemptRow, AdminGenerationAssetRow, AdminReviewAssetResponse, AdminModelConfigurationAuditRow } from '../../../packages/api-contract/src/index';
 
+import type { Assessment, Change, Draft, Media, Page, Preset, PresetOperation, PresetReceipt, Preview, PublicationAudit, PublicationChange, PublicationDirectory, PublicationReceipt, Readiness, Save, Saved, Summary } from './model-drafts';
 export type { WechatLoginSettings, WechatLoginInput, RewardSettings, RewardSettingsInput } from '../../../packages/api-contract/src/index';
+export interface TransferCounts {
+  images:number; videos:number; tags:number; presets:number; enabled:number; defaults:number;
+  pending:number; added:number; skipped:number; conflicts:number;
+}
+export interface TransferPreview {
+  previewId?:string; counts:TransferCounts;
+  lines:{category:string;row:number;name:string;result:string;detail:string}[];
+}
+interface TransferFile { requestId:string; password:string; file:string }
+const xlsx='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 export interface MailSettings { host:string; port:number; username:string; passwordConfigured:boolean; fromEmail:string; fromName:string; tlsMode:'none'|'starttls'|'ssl'; updatedAt:string }
 export interface MailSettingsInput { host:string; port:number; username:string; password:string; fromEmail:string; fromName:string; tlsMode:'none'|'starttls'|'ssl' }
 export interface MailTemplateInput { subject:string; htmlBody:string }
@@ -17,14 +29,14 @@ export interface AdminLoginResult { token: string; employeeNo: string; permissio
 export interface AdminPlanRow { code:string; name:string; version_id:string; version:number; price_cents:number; grant_points:number; status:string; expires_at:string }
 export interface AdminCodeBatchRow { batch_id:string; batch_no:string; quantity:number; created_at:string; plan_code:string; plan_name:string; version:number; grant_points:number; available_count:number; allocated_count:number; redeemed_count:number; void_count:number }
 export interface AdminCodeDetail { id:string; status:string; external_order_no?:string; allocated_at?:string; redeemed_at?:string; redeemed_email?:string|null; redeemed_user_id?:string|null; code_mask:string }
-export interface AdminUserRow { id:string; email:string|null; nickname?:string|null; status:string; banned_until?:string; created_at:string; available_points:number; frozen_points:number; generation_count:number; approved_image_count?:number; last_generation_at?:string }
+export interface AdminUserRow { id:string; email:string|null; nickname?:string|null; status:string; banned_until?:string; created_at:string; available_points:number; frozen_points:number; generation_count:number; approved_clip_count?:number; video_seconds?:number; approved_image_count?:number; last_generation_at?:string }
 export interface AdminUserPage { items:AdminUserRow[]; total:number; page:number; pageSize:number; sort:string; direction:'asc'|'desc'; query:string; status:string }
-export interface AdminUserSummary { total_users:number; active_users:number; banned_users:number; disabled_users:number; available_points:number; frozen_points:number; generation_count:number; approved_image_count:number }
+export interface AdminUserSummary { total_users:number; active_users:number; banned_users:number; disabled_users:number; available_points:number; frozen_points:number; generation_count:number; approved_clip_count?:number; video_seconds?:number; approved_image_count:number }
 export type { PricingType, PricingSettingsInput as PricingInput, PricingSettings as AdminPricing } from '../../../packages/api-contract/src/index';
 import type { PricingType, PricingSettingsInput as PricingInput, PricingSettings as AdminPricing } from '../../../packages/api-contract/src/index';
 // Additional settings are omitted when generation.read is absent.
-type TaskSummary = Record<string, unknown> & {
-  aspect_ratio?: string; resolution?: string; image_count: number;
+type TaskSummary = Record<string, unknown> & AcceptedImageSpec & {
+  aspect_ratio?: string; resolution?: string; image_count: number|null;
   quality?: AdminGenerationTaskRow['quality']; output_format?: AdminGenerationTaskRow['output_format'];
 };
 export interface AdminReconciliationDetails {
@@ -128,14 +140,15 @@ export function createAdminApi(options: {
 }) {
   const base = (options.baseUrl || '/api/admin').replace(/\/+$/, '');
   const send = options.fetch || globalThis.fetch;
-  async function request<T>(path: string, method = 'GET', body?: unknown, authenticated = true, signal?: AbortSignal, timeoutMs = 15000): Promise<T> {
+  const publicationPath=(media:Media)=>media==='video'?'/models/video':'/models';
+  async function request<T>(path: string, method = 'GET', body?: unknown, authenticated = true, signal?: AbortSignal, timeoutMs = 15000, workbook = false): Promise<T> {
     const controller = new AbortController();
     const abort = () => controller.abort();
     if (signal?.aborted) controller.abort();
     else signal?.addEventListener('abort', abort, { once: true });
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const headers: Record<string, string> = { Accept: 'application/json' };
+      const headers: Record<string, string> = { Accept: workbook ? xlsx+', application/json' : 'application/json' };
       if (body !== undefined) headers['Content-Type'] = 'application/json';
       if (authenticated) headers.Authorization = `Bearer ${options.token()}`;
       const response = await send(`${base}${path}`, {
@@ -159,6 +172,10 @@ export function createAdminApi(options: {
           : response.status !== 403 ? '服务请求失败，请稍后重试。'
           : failure?.code === 'FORBIDDEN' ? '当前工号没有此操作权限。' : '请求被拒绝，请检查站点访问限制。');
       }
+      if (workbook) {
+        if (response.headers.get('content-type')?.split(';')[0]!==xlsx) throw new AdminApiError(0,'没有收到加密工作簿，请重试。');
+        return await response.blob() as T;
+      }
       if (response.status === 204) return undefined as T;
       // Successful mutation endpoints may return HTTP 200 with no body.
       const content = await response.text();
@@ -176,6 +193,32 @@ export function createAdminApi(options: {
     me: () => request<AdminSession>('/auth/me'),
     logout: () => request<void>('/auth/logout', 'POST'),
     audits: (limit = 50) => request<AdminAuditRow[]>(`/access/audits?limit=${limit}`),
+    exportModels: (requestId:string,password:string) =>
+      request<Blob>('/models/transfer/export','POST',{requestId,password},true,undefined,90000,true),
+    previewModels: (body:TransferFile) =>
+      request<TransferPreview>('/models/transfer/preview','POST',body,true,undefined,90000),
+    importModels: (body:TransferFile & { previewId:string }) =>
+      request<TransferCounts>('/models/transfer/import','POST',body,true,undefined,90000),
+    modelPresets: () => request<Preset[]>('/models/presets'),
+    presetTemplates: () => request<Preset[]>('/models/presets/templates'),
+    archivedPresets: () => request<Preset[]>('/models/presets/archived'),
+    managePreset: (body:PresetOperation) => request<PresetReceipt>('/models/presets','POST',body),
+    modelPublications: (media:Media='image') => request<PublicationDirectory>(publicationPath(media)+'/publications'),
+    publicationHistory: (media:Media='image') => request<PublicationAudit[]>(publicationPath(media)+'/publications/history'),
+    draftReadiness: (id:string,media:Media='image') => request<Readiness>(`${publicationPath(media)}/drafts/${encodeURIComponent(id)}/readiness`),
+    publishDraft: (id:string, body:PublicationChange,media:Media='image') =>
+      request<PublicationReceipt>(`${publicationPath(media)}/drafts/${encodeURIComponent(id)}/publish`,'POST',body),
+    changePublication: (id:string, body:PublicationChange,media:Media='image') =>
+      request<PublicationReceipt>(`${publicationPath(media)}/publications/${encodeURIComponent(id)}`,'PATCH',body),
+    drafts: (media:Media, q:string, status:string, page:number, size=10) =>
+      request<Page<Summary>>('/models/drafts?' + new URLSearchParams({media,q,status,page:String(page),size:String(size)})),
+    draft: (id:string) => request<Draft>('/models/drafts/' + encodeURIComponent(id)),
+    draftHistory: (page:number, size=10) => request<Page<Change>>(`/models/drafts/history?page=${page}&size=${size}`),
+    saveDraft: (id:string|null, body:Save, priceOnly=false) => id
+      ? request<Saved>(`/models/drafts/${encodeURIComponent(id)}${priceOnly ? '/pricing' : ''}`, 'PUT', body)
+      : request<Saved>('/models/drafts', 'POST', body),
+    previewDraft: (body:Preview, signal?:AbortSignal) =>
+      request<Assessment>('/models/drafts/preview', 'POST', body, true, signal),
     mailSettings: () => request<MailSettings>('/system-settings/mail'),
     paymentSettings: () => request<PaymentSettings>('/system-settings/payment'),
     savePaymentSettings: (body:PaymentSettingsInput) => request<PaymentSettings>('/system-settings/payment', 'PUT', body),
@@ -216,14 +259,18 @@ export function createAdminApi(options: {
     deleteModel: (id: string) => request<void>(`/models/${encodeURIComponent(id)}`, 'DELETE'),
     toggleModel: (id: string, enabled: boolean) =>
       request<void>(`/models/${encodeURIComponent(id)}`, 'PATCH', { enabled }),
-    reviewTasks: (status = 'reviewing', params: {from?: string; to?: string; operator?: string} = {}) => {
+    reviewTasks: (status = 'reviewing', params: {from?: string; to?: string; operator?: string; mediaType?:string} = {}) => {
       const query = new URLSearchParams({ status });
       if (params.from) query.set('from', params.from);
       if (params.to) query.set('to', params.to);
       if (params.operator) query.set('operator', params.operator);
+      if (params.mediaType && params.mediaType!=='all') query.set('mediaType',params.mediaType);
       return request<AdminGenerationTaskRow[]>(`/generation/tasks?${query.toString()}`);
     },
     reviewTask: (taskId: string) => request<AdminGenerationTaskRow>(`/generation/tasks/${encodeURIComponent(taskId)}`),
+    retryImageDownload: (taskId: string, revision: number) =>
+      request<{ taskId: string; status: 'queued'; revision: number }>(
+        `/generation/tasks/${encodeURIComponent(taskId)}/retry-download`, 'POST', { revision }),
     releaseGeneration: (taskId: string, decision: { userId: string; points: number; reason: string }) =>
       request<{ taskId: string; releasedPoints: number; status: 'failed' }>(
         `/generation/tasks/${encodeURIComponent(taskId)}/release`, 'POST', decision),
@@ -233,13 +280,22 @@ export function createAdminApi(options: {
     reviewAssets: (taskId: string) => request<AdminGenerationAssetRow[]>(`/generation/tasks/${encodeURIComponent(taskId)}/assets`),
     reviewAttempts: (taskId: string) => request<AdminGenerationAttemptRow[]>(`/generation/tasks/${encodeURIComponent(taskId)}/attempts`),
     reviewAssetDownloadUrl: (assetId: string) => `${base}/generation/assets/${encodeURIComponent(assetId)}/download`,
-    reviewAssetImage: async (assetId: string) => {
-      const response = await send(`${base}/generation/assets/${encodeURIComponent(assetId)}/preview`, { headers: { Authorization: `Bearer ${options.token()}` }, cache: 'no-store', redirect: 'error' });
+    reviewAssetImage: async (assetId: string, cover = false) => {
+      const response = await send(`${base}/generation/assets/${encodeURIComponent(assetId)}/${cover?'cover':'preview'}`, { headers: { Authorization: `Bearer ${options.token()}` }, cache: 'no-store', redirect: 'error' });
       if (response.status === 401) { options.unauthorized(); throw new AdminApiError(401, '登录状态已失效，请重新登录。'); }
       if (!response.ok) throw new AdminApiError(response.status, '图片暂不可预览。');
       return URL.createObjectURL(await response.blob());
     },
-    reviewAsset: (assetId: string, approved: boolean) => request<AdminReviewAssetResponse>(`/generation/assets/${encodeURIComponent(assetId)}/review`, 'POST', { approved }),
+    videoEvents:(taskId:string)=>request<VideoEvent[]>('/generation/tasks/'+encodeURIComponent(taskId)+'/video/events'),
+    resolveVideo:(taskId:string,body:VideoReconciliationInput)=>request<{taskId:string;status:string;releasedPoints:number}>(
+      '/generation/tasks/'+encodeURIComponent(taskId)+'/video/resolve','POST',body),
+    previewVideo:(asset:AdminGenerationAssetRow,signal:AbortSignal)=>privateClip(async (range,stop)=>{
+      const response=await send(base+'/generation/assets/'+encodeURIComponent(asset.id)+'/preview',{
+        signal:stop,headers:{Authorization:'Bearer '+options.token(),Range:range},cache:'no-store',redirect:'error'});
+      if(response.status===401)options.unauthorized();
+      return response;
+    },signal,asset.byte_size),
+    reviewAsset: (assetId: string, approved: boolean, reason?:string) => request<AdminReviewAssetResponse>(`/generation/assets/${encodeURIComponent(assetId)}/review`, 'POST', { approved, reason }),
     inspirations: (status = '') => request<AdminInspirationRow[]>(`/generation/inspirations?status=${encodeURIComponent(status)}`),
     publishInspiration: (taskId: string, assetIndex: number) => request<any>(`/generation/tasks/${encodeURIComponent(taskId)}/inspirations`, 'POST', { assetIndex }),
     publishInspirations: (assetIds: string[]) => request<{requestedCount:number;publishedCount:number;skippedCount:number;results:Array<{assetId:string;result:'published'|'already_published'|'skipped';reason?:string}>}>('/generation/inspirations/batch-publish', 'POST', { assetIds }),

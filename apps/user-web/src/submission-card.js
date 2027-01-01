@@ -5,6 +5,7 @@ import { apiError, bindText, errorHtml, h, UiError } from './i18n.js';
 export function rejection(status, body) {
   if (body?.id) return null;
   const code = body?.code;
+  if (status === 400 && code === 'REFERENCE_INCOMPATIBLE') return new UiError('errors.modelReferenceLimits');
   if (status === 400 && code === 'INVALID_REQUEST') {
     return new UiError(body.messageKey === 'errors.conversationUnavailable'
       ? 'errors.conversationUnavailable' : 'errors.invalidRequest');
@@ -14,11 +15,17 @@ export function rejection(status, body) {
   }
   if (status === 401 && code === 'UNAUTHORIZED') return new UiError('errors.sessionExpired');
   if (status === 403 && code === 'FORBIDDEN') return new UiError('errors.accessDenied');
+  if (status === 404 && code === 'REFERENCE_NOT_FOUND') return new UiError('errors.modelReferenceExpired');
   if (status === 404 && code === 'NOT_FOUND') {
     return new UiError(body.messageKey === 'errors.taskNotFound' ? 'errors.taskNotFound' : 'errors.notFound');
   }
   if (status === 409) {
     if (code === 'PRICING_CHANGED') return new UiError('errors.pricingChanged');
+    const selections = {
+      MODEL_CHANGED: 'imageModelChanged', MODEL_UNAVAILABLE: 'imageModelUnavailable',
+      QUOTE_EXPIRED: 'quoteExpired', QUOTE_MISMATCH: 'quoteMismatch', QUOTE_USED: 'quoteUsed',
+    };
+    if (Object.hasOwn(selections, code)) return new UiError('errors.' + selections[code]);
     if (code === 'REFERENCE_IMAGE_UNAVAILABLE') return new UiError('errors.referenceUnavailable');
     if (code === 'CONFLICT' && ['errors.insufficientCredits', 'errors.creditAccountUnavailable'].includes(body.messageKey)) {
       return new UiError(body.messageKey);
@@ -32,21 +39,33 @@ export function rejection(status, body) {
 // without retaining another copy of the prompt or the reference object key.
 export function bindSettings(article, describe) {
   const params = article.querySelector('.task-params');
-  const { ratio, resolution, count, quality, outputFormat } = params.dataset;
-  bindText(params, () => describe({ ratio, resolution, imageCount: Number(count), quality, outputFormat }));
+  const { ratio, resolution, count, quality, outputFormat, modelName, quotedPoints, mediaType, mode, duration } = params.dataset;
+  bindText(params, () => describe({ aspectRatio: ratio, resolution, mediaType, videoParameters:{mode,durationSeconds:Number(duration)}, imageCount: Number(count), quality, outputFormat, modelName,
+    ...(quotedPoints ? {reservedPoints: Number(quotedPoints), status: 'submitting'} : {}) }));
 }
 
 export function showIssue(article, draft, reason, describe) {
-  const { ratio, resolution, count, quality, outputFormat } = draft;
-  Object.assign(article.querySelector('.task-params').dataset, { ratio, resolution, count, quality, outputFormat });
+  const { ratio, resolution, count, quality, outputFormat, modelName } = draft;
+  delete article.querySelector('.task-params').dataset.quotedPoints;
+  const fields = { ratio, resolution, count, quality, outputFormat, modelName, mediaType:draft.mediaType, mode:draft.mode, duration:draft.duration };
+  Object.assign(article.querySelector('.task-params').dataset, Object.fromEntries(Object.entries(fields).filter(([, value]) => value != null)));
   bindSettings(article, describe);
   article.dataset.submission = reason ? 'declined' : 'uncertain';
   article.dataset.operation = reason ? '失败' : '待核对';
   article.querySelector('.progress-bar')?.remove();
+  article.querySelector('.task-actions')?.remove();
   const line = article.querySelector('.status-line');
   line.className = reason ? 'status-line error' : 'status-line uncertain';
   line.setAttribute('role', 'status');
   if (!reason) {
+    const actions = article.ownerDocument.createElement('div');
+    actions.className = 'task-actions';
+    const check = article.ownerDocument.createElement('button');
+    check.type = 'button';
+    check.dataset.submissionAction = 'check';
+    check.innerHTML = h('generation.checkSubmission');
+    actions.append(check);
+    article.append(actions);
     line.innerHTML = `<i data-lucide="info" aria-hidden="true"></i>${h('errors.submissionUncertain')}`;
     return;
   }

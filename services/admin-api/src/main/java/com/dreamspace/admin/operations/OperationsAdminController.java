@@ -165,9 +165,12 @@ public class OperationsAdminController {
         group by a.node_role order by a.node_role
         """,recentSince);
       List<Map<String,Object>> endpoints=jdbc.queryForList("""
-        select m.code as model_code,m.display_name,e.role,e.node_name,e.health_status,
+        select m.code as model_code,coalesce(v.display_name,m.display_name) display_name,e.role,e.node_name,e.health_status,
                e.enabled,e.last_checked_at,e.last_failure_reason
         from model_endpoints e join models m on m.id=e.model_id
+        left join image_publications a on a.model_id=m.id
+        left join image_publication_versions v on v.publication_id=a.id and v.version=a.current_version
+        where not exists(select from model_archives x where x.model_id=m.id)
         order by m.code,e.role
         """);
       Map<String,Object> storage=storageDiagnostics.snapshot(false);
@@ -318,7 +321,7 @@ public class OperationsAdminController {
         select count(*) from generation_tasks t
         where t.updated_at>=? and t.status in ('succeeded','partially_succeeded')
           and (
-            (t.status='succeeded' and (select count(*) from generation_assets a where a.task_id=t.id) <> t.image_count)
+            (t.status='succeeded' and (select count(*) from generation_assets a where a.task_id=t.id) <> coalesce(t.image_count,t.clip_count))
             or (t.status='partially_succeeded' and (select count(*) from generation_assets a where a.task_id=t.id) < 1)
           )
         """,recentSince));
@@ -326,7 +329,7 @@ public class OperationsAdminController {
         select count(*) from generation_tasks t
         where t.updated_at>=? and t.status in ('succeeded','partially_succeeded')
           and t.charged_points <> (
-            select count(*) * t.image_cost_points from generation_assets a
+            select count(*) * case when t.media_type='video' then t.reserved_points else t.image_cost_points end from generation_assets a
             where a.task_id=t.id and a.review_status='approved'
           )
         """,recentSince));
@@ -670,6 +673,7 @@ public class OperationsAdminController {
     taskFilter.addUuid("gt.id", task);
     List<Map<String,Object>> tasks=jdbc.queryForList("""
       select %sgt.id task_id,gt.user_id,u.email,u.nickname,gt.status,gt.image_count,gt.reserved_points,gt.charged_points,
+        (select coalesce(sum(c.points),0) from credit_transactions c where c.task_id=gt.id and c.type='release') released_points,
         (select count(*) from generation_assets ga where ga.task_id=gt.id) actual_asset_count,gt.created_at
       from generation_tasks gt join users u on u.id=gt.user_id
       where """.formatted(TaskSpecProjection.columns(generationRead)) + " " + taskFilter.sql() + " order by gt.created_at desc,gt.id", taskFilter.args().toArray());

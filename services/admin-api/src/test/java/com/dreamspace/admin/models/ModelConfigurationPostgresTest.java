@@ -176,13 +176,14 @@ class ModelConfigurationPostgresTest {
     assertEquals(40000, count("select e.timeout_ms from model_endpoints e join models m on m.id=e.model_id where m.code=? and e.role='primary'", code));
   }
 
-  @Test void changingProviderViaLegacyApiDisablesOldCredentialEndpoints() {
+  @Test void publishedModelCannotBeMutatedViaSingleResourceEndpoints() {
     String code = nextCode();
     controller.configuration(code, configuration("Old provider", true, node("primary", "key-a"), node("backup", "key-b")));
     String newProvider = nextCode();
     controller.provider(new ModelAdminController.ProviderRequest(newProvider, "New", "xai_images"));
-    controller.model(new ModelAdminController.ModelRequest(newProvider, code, "New provider", "test-image"));
-    assertEquals(0, count("select count(*) from model_endpoints e join models m on m.id=e.model_id where m.code=? and e.enabled", code));
+    assertThrows(ResponseStatusException.class, () -> controller.model(
+        new ModelAdminController.ModelRequest(newProvider, code, "New provider", "test-image")));
+    assertEquals(2, count("select count(*) from model_endpoints e join models m on m.id=e.model_id where m.code=? and e.enabled", code));
     assertThrows(ResponseStatusException.class, () -> controller.endpoint(new ModelAdminController.EndpointRequest(
         code, "primary", "primary", "openai_images", "https://primary.invalid/v1", "", 30000, 1)));
   }
@@ -239,11 +240,10 @@ class ModelConfigurationPostgresTest {
 
   @Test void deleteDisabledConfigurationOnlyAndPreserveUnrelatedCredentials() {
     String code = nextCode();
-    controller.configuration(code, configuration("Delete", true, node("primary", "a"), node("backup", "b")));
+    controller.configuration(code, configuration("Delete", false, node("primary", "a"), node("backup", "b")));
     UUID id = jdbc.queryForObject("select id from models where code=?", UUID.class, code);
     UUID credential = primaryCredential(code);
-    assertThrows(ResponseStatusException.class, () -> controller.deleteModel(id));
-    controller.toggleModel(id, new ModelAdminController.ToggleRequest(false));
+    assertEquals(0,count("select count(*) from image_publications where model_id=?",id));
     UUID orphan = jdbc.queryForObject("insert into provider_credentials(provider_id,encrypted_secret,fingerprint) select provider_id,?,? from models where id=? returning id", UUID.class,
         new CredentialCipher(DEPLOYMENT_KEY, PREVIOUS_KEY).encrypt("unrelated"), "unrelated", id);
     controller.deleteModel(id);
@@ -256,7 +256,7 @@ class ModelConfigurationPostgresTest {
   private ModelAdminController.ConfigurationRequest configuration(String display, boolean enabled,
       ModelAdminController.NodeRequest primary, ModelAdminController.NodeRequest backup) {
     return new ModelAdminController.ConfigurationRequest(new ModelAdminController.ProviderRequest("test_provider", "Test", "openai_images"),
-        display, "test-image", false, enabled, primary, backup);
+        display, "gpt-image-2", false, enabled, primary, backup);
   }
   private ModelAdminController.NodeRequest node(String role, String key) {
     return new ModelAdminController.NodeRequest(role, "openai_images", "https://" + role + ".invalid/v1", key, 30000, 1);

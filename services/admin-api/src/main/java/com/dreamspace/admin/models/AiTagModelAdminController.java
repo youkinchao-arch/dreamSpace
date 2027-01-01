@@ -275,7 +275,7 @@ public class AiTagModelAdminController {
   public record ProbeRequest(Long expectedVersion) {}
   public record ProbeResult(String sample, List<String> tags, long durationMs) {}
 
-  private void validateConfigRequest(AiTagModelConfigRequest request, boolean creating) {
+  void validateConfigRequest(AiTagModelConfigRequest request, boolean creating) {
     if (request == null) throw bad("缺少 AI 标签分析模型配置");
     text(request.displayName(), 128, "模型显示名称");
     identifier(request.modelCode(), "内部模型编码");
@@ -287,6 +287,22 @@ public class AiTagModelAdminController {
     retries(request.maxRetries());
     if (request.enabled() == null) throw bad("必须填写启用状态");
     if (creating && safeKey(request.apiKey()) == null) throw bad("新增模型必须填写 API Key");
+  }
+
+  void importConfiguration(AiTagModelConfigRequest request,String actor) {
+    // Fresh installations have an unconfigured placeholder. Treat it as an empty slot only.
+    var ids=jdbc.queryForList("""
+        select id from ai_tag_model_configs where model_code=? and status='disabled'
+          and coalesce(encrypted_api_key,'')='' for update
+        """,UUID.class,request.modelCode());
+    if(ids.isEmpty())createConfig(request,actor);
+    else {
+      var id=ids.getFirst();
+      var old=configRow(id);
+      updateConfig(id,new AiTagModelConfigRequest(request.displayName(),request.modelCode(),request.providerCode(),
+          request.providerName(),request.providerModelId(),request.protocol(),request.baseUrl(),request.apiKey(),
+          request.timeoutMs(),request.maxRetries(),request.enabled(),((Number)old.get("version")).longValue()),actor);
+    }
   }
 
   private Map<String,Object> configRow(UUID id) {
@@ -472,7 +488,9 @@ public class AiTagModelAdminController {
       int maxRetries, long version, String updatedBy, String updatedAt) {}
   public record AiTagModelConfigRequest(String displayName, String modelCode, String providerCode,
       String providerName, String providerModelId, String protocol, String baseUrl, String apiKey,
-      Integer timeoutMs, Integer maxRetries, Boolean enabled, Long expectedVersion) {}
+      Integer timeoutMs, Integer maxRetries, Boolean enabled, Long expectedVersion) {
+    @Override public String toString() {return "AI tag model [protected]";}
+  }
   public record ToggleConfigRequest(Boolean enabled, Long expectedVersion) {}
   public record AiTagModelConfigView(UUID id, String displayName, String modelCode, String providerCode,
       String providerName, String providerModelId, String protocol, String baseUrl, boolean keyConfigured,

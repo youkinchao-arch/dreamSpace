@@ -29,11 +29,13 @@ public class GenerationReferenceImageController {
 
   @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
   @ResponseStatus(HttpStatus.CREATED)
-  public GenerationReferenceImageService.UploadView upload(HttpServletRequest request, @RequestParam("file") MultipartFile file) throws java.io.IOException {
+  public GenerationReferenceImageService.UploadView upload(HttpServletRequest request, @RequestParam("file") MultipartFile file,
+      @RequestParam(required=false) UUID modelId,@RequestParam(required=false) String modelVersion,
+      @RequestParam(required=false) String mode) throws java.io.IOException {
     UUID userId = session(request).userId();
     if (file == null || file.isEmpty() || file.getSize() > com.dreamspace.shared.images.GptImage2Parameters.MAX_REFERENCE_BYTES)
       throw new org.springframework.web.server.ResponseStatusException(HttpStatus.BAD_REQUEST,"参考图为空或文件大小超过 49 MB");
-    return references.upload(userId, file.getBytes());
+    return references.upload(userId, file.getBytes(),modelId,modelVersion,mode);
   }
 
   @GetMapping("/{id}")
@@ -49,6 +51,14 @@ public class GenerationReferenceImageController {
   @DeleteMapping("/{id}")
   @ResponseStatus(HttpStatus.NO_CONTENT)
   public void delete(HttpServletRequest request, @PathVariable UUID id) { references.discard(session(request).userId(), id); }
+
+  @GetMapping("/{id}/metadata")
+  public ResponseEntity<GenerationReferenceImageService.ReferenceMetadata> metadata(HttpServletRequest request, @PathVariable UUID id,
+      @RequestParam(defaultValue="image") String mediaType) {
+    if (!"image".equals(mediaType) && !"video".equals(mediaType)) throw new GenerationTaskService.InvalidTaskException();
+    return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL,"private, no-store")
+        .body(references.metadata(session(request).userId(),id,"video".equals(mediaType)));
+  }
 
   private UserAuthService.Session session(HttpServletRequest request) {
     String header=request.getHeader("Authorization");

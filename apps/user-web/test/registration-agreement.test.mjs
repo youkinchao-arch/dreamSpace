@@ -73,8 +73,8 @@ function form(allow = true, rejectCode = '', pending = '', rejected = '') {
         return {token:'test',userId:'user'};
       },
       completeBinding(){state.linked=true;},exitBinding(reason){state.failure=reason;}},
-    clearGenerationHistory() {}, syncAccountState() {},
-    route(page) { state.page = page; }
+    clearGenerationHistory() {}, syncAccountState() {}, showToast() {},
+    route(page,options) { state.page = page; state.editing = options?.editDraft; }
   });
   return {
     state, row, requests, challenges, element, agreement: element('agreement'), error: element('loginError'),
@@ -97,6 +97,17 @@ test('initial login hides the agreement and submits credentials and a slider pro
   }]);
   assert.deepEqual(ui.challenges, [{ purpose: 'login', binding: 'user@example.com' }]);
   assert.equal(ui.state.page, 'generate');
+});
+
+test('after sign-in a guest text draft returns to the editor without placing an order',async()=>{
+  const ui=form();
+  ui.state.pendingIntent={type:'transfer',withReference:false};
+  ui.state.draft={prompt:'一片海',modelId:'public-id',resolution:'1K'};
+  await ui.submit();
+  assert.equal(ui.state.page,'generate');
+  assert.equal(ui.state.editing,true);
+  assert.deepEqual(ui.state.draft,{prompt:'一片海',modelId:'public-id',resolution:'1K'});
+  assert.deepEqual(ui.requests.map(r=>r.path),['/api/user/auth/login']);
 });
 
 test('first WeChat signup requires consent and never sends credentials even when autofilled',async()=>{

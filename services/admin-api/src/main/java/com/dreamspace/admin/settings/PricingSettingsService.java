@@ -63,7 +63,7 @@ public class PricingSettingsService {
     return after;
   }
 
-  private void validate(String type, Input r) {
+  public void validate(String type, Input r) {
     if(r==null||r.version()==null||r.version()<0) throw bad("缺少资费版本，请重新加载配置");
     boolean image=type.equals("image");
     if(image) {

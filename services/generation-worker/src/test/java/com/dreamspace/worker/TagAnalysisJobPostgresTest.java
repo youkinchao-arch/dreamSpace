@@ -47,7 +47,7 @@ class TagAnalysisJobPostgresTest {
     root.execute("create schema "+schema);
     jdbc = new JdbcTemplate(new DriverManagerDataSource(url+(url.contains("?")?"&":"?")+"currentSchema="+schema,user,password));
     jdbc.execute("""
-        create table generation_tasks(id uuid primary key, prompt text, status text, is_private boolean default false,
+        create table generation_tasks(id uuid primary key, prompt text, status text, is_private boolean default false, media_type text default 'image',
            deleted_at timestamptz, created_at timestamptz default now(), charged_points bigint default 12);
         create table generation_assets(task_id uuid, review_status text, storage_deleted_at timestamptz);
         create table generation_privacy_audits(task_id uuid, is_private boolean);
@@ -124,6 +124,9 @@ class TagAnalysisJobPostgresTest {
     task("rejected",false,"rejected");
     task("succeeded",false,"pending");
     task("failed",false,"approved");
+    // Even a non-private clip fixture must never be sent to an image tag model.
+    UUID clip = task("succeeded",false,"approved");
+    jdbc.update("update generation_tasks set media_type='video' where id=?",clip);
     UUID deleted = task("succeeded",false,"approved");
     jdbc.update("update generation_tasks set deleted_at=now() where id=?",deleted);
     UUID cleared = task("succeeded",false,"approved");

@@ -74,11 +74,57 @@ public final class S3ObjectStorage implements ObjectStorage {
 
   private HttpResponse<byte[]> send(String method, String key, byte[] payload, String contentType,
       boolean readBody, boolean allowNotFound) {
+    var request=signed(method,key,sha256(payload),contentType);
+    HttpRequest.BodyPublisher body = method.equals("GET") || method.equals("HEAD")
+        ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofByteArray(payload);
+    request.method(method, body);
+    try {
+      HttpResponse<byte[]> response = client.send(request.build(), HttpResponse.BodyHandlers.ofByteArray());
+      if ((response.statusCode() < 200 || response.statusCode() >= 300)
+          && !(allowNotFound && response.statusCode() == 404)) {
+        throw new IllegalStateException("S3 " + method + " failed with HTTP " + response.statusCode()
+            + (readBody && response.body().length > 0 ? ": " + new String(response.body(), StandardCharsets.UTF_8) : ""));
+      }
+      return response;
+    } catch (IOException | InterruptedException e) {
+      if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+      throw new IllegalStateException("S3 " + method + " request failed", e);
+    }
+  }
+
+  @Override public void putFile(String key,java.nio.file.Path file,String contentType,String sha256) throws IOException {
+    var request=signed("PUT",key,sha256,contentType).PUT(HttpRequest.BodyPublishers.ofFile(file)).build();
+    try {
+      var response=client.send(request,HttpResponse.BodyHandlers.discarding());
+      if (response.statusCode()/100!=2) throw new IOException("Private storage PUT failed");
+    } catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IOException("Upload interrupted"); }
+  }
+
+  @Override public InputStream open(String key,long start,long length,long total) throws IOException {
+    boolean range=start!=0 || length!=total;
+    var builder=signed("GET",key,sha256(new byte[0]),null).GET();
+    String span=start+"-"+(start+length-1);
+    if (range) builder.header("Range","bytes="+span);
+    try {
+      var response=client.send(builder.build(),HttpResponse.BodyHandlers.ofInputStream());
+      var stream=response.body();
+      if (response.statusCode()!=(range?206:200)
+          || response.headers().firstValueAsLong("Content-Length").orElse(-1)!=length
+          || range && !("bytes "+span+"/"+total).equals(response.headers().firstValue("Content-Range").orElse(""))) {
+        stream.close();
+        throw new IOException("Private storage returned unexpected range");
+      }
+      java.util.concurrent.CompletableFuture.delayedExecutor(properties.readTimeoutSeconds(),java.util.concurrent.TimeUnit.SECONDS)
+          .execute(()-> { try {stream.close();} catch(IOException ignored) {} });
+      return stream;
+    } catch (InterruptedException e) {Thread.currentThread().interrupt(); throw new IOException("Read interrupted");}
+  }
+
+  private HttpRequest.Builder signed(String method,String key,String payloadHash,String contentType) {
     String normalizedKey = validateKey(key);
     Instant now = Instant.now();
     String amzDate = AMZ_DATE.format(now);
     String date = SHORT_DATE.format(now);
-    String payloadHash = sha256(payload);
     URI uri = objectUri(normalizedKey);
     String host = uri.getRawAuthority();
     String canonicalUri = uri.getRawPath();
@@ -101,21 +147,7 @@ public final class S3ObjectStorage implements ObjectStorage {
         .header("x-amz-content-sha256", payloadHash)
         .header("Authorization", authorization);
     if (contentType != null) request.header("Content-Type", contentType);
-    HttpRequest.BodyPublisher body = method.equals("GET") || method.equals("HEAD")
-        ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofByteArray(payload);
-    request.method(method, body);
-    try {
-      HttpResponse<byte[]> response = client.send(request.build(), HttpResponse.BodyHandlers.ofByteArray());
-      if ((response.statusCode() < 200 || response.statusCode() >= 300)
-          && !(allowNotFound && response.statusCode() == 404)) {
-        throw new IllegalStateException("S3 " + method + " failed with HTTP " + response.statusCode()
-            + (readBody && response.body().length > 0 ? ": " + new String(response.body(), StandardCharsets.UTF_8) : ""));
-      }
-      return response;
-    } catch (IOException | InterruptedException e) {
-      if (e instanceof InterruptedException) Thread.currentThread().interrupt();
-      throw new IllegalStateException("S3 " + method + " request failed", e);
-    }
+    return request;
   }
 
   private URI objectUri(String key) {

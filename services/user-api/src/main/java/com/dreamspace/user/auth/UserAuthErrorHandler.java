@@ -6,6 +6,7 @@ import com.dreamspace.user.generation.GenerationTaskService;
 import com.dreamspace.user.generation.GenerationTagService;
 import com.dreamspace.user.generation.GenerationOptionsService;
 import com.dreamspace.user.generation.GenerationReferenceImageService;
+import com.dreamspace.user.generation.ImageQuoteService;
 import com.dreamspace.shared.images.ImagePayloadValidator;
 import com.dreamspace.user.entitlement.RedemptionService;
 import jakarta.servlet.http.HttpServletRequest;
@@ -68,6 +69,19 @@ public class UserAuthErrorHandler {
     return response(400, ErrorCode.INVALID_REQUEST, error.getMessage(), request);
   }
 
+  @ExceptionHandler({org.springframework.http.converter.HttpMessageNotReadableException.class,
+      org.springframework.web.method.annotation.MethodArgumentTypeMismatchException.class,
+      org.springframework.web.bind.MissingRequestHeaderException.class,
+      org.springframework.web.bind.MissingServletRequestParameterException.class})
+  ResponseEntity<ApiError> malformedInput(HttpServletRequest request) {
+    return response(400, ErrorCode.INVALID_REQUEST, "请求参数无效", request);
+  }
+
+  @ExceptionHandler(org.springframework.web.HttpMediaTypeNotSupportedException.class)
+  ResponseEntity<ApiError> unsupportedMediaType(HttpServletRequest request) {
+    return response(415, ErrorCode.INVALID_REQUEST, "请求内容类型不支持", request);
+  }
+
   @ExceptionHandler(GenerationTagService.InvalidTagSelectionException.class)
   ResponseEntity<ApiError> invalidTagSelection(HttpServletRequest request, GenerationTagService.InvalidTagSelectionException error) {
     return response(400, ErrorCode.INVALID_REQUEST, error.getMessage(), request);
@@ -78,7 +92,7 @@ public class UserAuthErrorHandler {
     Object requestId = request.getAttribute("requestId");
     return ResponseEntity.badRequest().body(new ApiError("PROMPT_TOO_LONG", error.getMessage(),
         requestId == null ? "" : requestId.toString(), "errors.promptTooLong",
-        java.util.Map.of("p0", GenerationTaskService.MAX_PROMPT_LENGTH)));
+        java.util.Map.of("p0", error.limit())));
   }
 
   @ExceptionHandler(GenerationTaskService.InsufficientCreditsException.class)
@@ -89,6 +103,23 @@ public class UserAuthErrorHandler {
   @ExceptionHandler(GenerationTaskService.PricingChangedException.class)
   ResponseEntity<ApiError> pricingChanged(HttpServletRequest request) {
     return ResponseEntity.status(409).body(new ApiError("PRICING_CHANGED", "资费已更新，请确认新的预计点数后重新提交", request.getAttribute("requestId")==null?"":request.getAttribute("requestId").toString(),"errors.pricingChanged",java.util.Map.of()));
+  }
+
+  @ExceptionHandler(com.dreamspace.user.generation.ImageQuoteService.SelectionChangedException.class)
+  ResponseEntity<ApiError> selectionChanged(HttpServletRequest request,com.dreamspace.user.generation.ImageQuoteService.SelectionChangedException error) {
+    Object id=request.getAttribute("requestId");
+    return ResponseEntity.status(409).body(new ApiError(error.code(),error.getMessage(),id==null?"":id.toString(),"errors."+switch(error.code()) {
+      case "MODEL_UNAVAILABLE" -> "imageModelUnavailable";
+      case "MODEL_CHANGED" -> "imageModelChanged";
+      case "QUOTE_USED" -> "quoteUsed";
+      case "QUOTE_MISMATCH" -> "quoteMismatch";
+      default -> "quoteExpired";
+    },java.util.Map.of()));
+  }
+
+  @ExceptionHandler(com.dreamspace.user.generation.ImageQuoteService.QuoteUnavailableException.class)
+  ResponseEntity<ApiError> quoteUnavailable(HttpServletRequest request) {
+    return response(503, ErrorCode.UPSTREAM_UNAVAILABLE,"报价服务暂不可用，请稍后重试",request);
   }
 
   @ExceptionHandler(GenerationOptionsService.ModelUnavailableException.class)
@@ -104,6 +135,14 @@ public class UserAuthErrorHandler {
   @ExceptionHandler(GenerationTaskService.ReferenceImageOwnershipException.class)
   ResponseEntity<ApiError> referenceOwnership(HttpServletRequest request) {
     return response(404, ErrorCode.NOT_FOUND, "参考图不存在、已过期或无权访问", request);
+  }
+
+  @ExceptionHandler(ImageQuoteService.ReferenceSelectionException.class)
+  ResponseEntity<ApiError> referenceSelection(HttpServletRequest request,ImageQuoteService.ReferenceSelectionException error) {
+    Object id=request.getAttribute("requestId");
+    return ResponseEntity.status(error.missing()?404:400).body(new ApiError(
+        error.missing()?"REFERENCE_NOT_FOUND":"REFERENCE_INCOMPATIBLE",error.getMessage(),id==null?"":id.toString(),
+        error.missing()?"errors.modelReferenceExpired":"errors.modelReferenceLimits",java.util.Map.of()));
   }
 
   @ExceptionHandler(GenerationTaskService.IdempotencyConflictException.class)

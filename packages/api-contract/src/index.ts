@@ -43,6 +43,7 @@ export interface ModelConfigurationRequest {
   enabled: boolean;
   primary: ModelNodeRequest;
   backup: ModelNodeRequest;
+  mutation?: { requestId: string; expectedRevision: number; expectedVersion: number };
 }
 export interface ModelSavedResponse { id: string; code: string }
 export interface ModelConfigurationError {
@@ -78,28 +79,51 @@ export interface ImageSettingsRow {
 export interface ImageFileInfo {
   pixel_width?: number | null; pixel_height?: number | null; content_type?: string | null;
 }
-export interface AdminInspirationRow extends ImageSettingsRow, ImageFileInfo {
+export interface AdminInspirationRow extends ImageSettingsRow, ImageFileInfo, AcceptedVideoSpec {
   id: string; asset_id: string; author: string; title: string; public_prompt: string;
   aspect_ratio: string | null; resolution: string | null; image_count: number | null;
   byte_size?: number | null; published_at: string | null; image_url?: string;
   publish_status: 'draft' | 'published' | 'off_shelf';
 }
-export interface AdminGenerationTaskRow extends ImageSettingsRow {
+/** Immutable acceptance fields; null for tasks with no trustworthy model snapshot. */
+export type VideoMode = 'text' | 'single' | 'first';
+export type VideoUnit = 'second' | 'clip';
+export type VideoStage = 'queued' | 'submitting' | 'polling' | 'saving' | 'manual' | 'reviewing' | 'approved' | 'rejected' | 'failed';
+export interface AcceptedVideoSpec {
+  media_type?: 'image'|'video'; video_model_name?: string|null; video_publication_id?:string|null;
+  video_publication_version?:number|null; video_mode?:VideoMode|null; video_unit?:VideoUnit|null;
+  video_unit_points?:number|null;video_promotion?:boolean|null;clip_count?:number|null;duration_seconds?:number|null;
+}
+export interface AcceptedImageSpec extends AcceptedVideoSpec {
+  reference_count?: number;
+  image_model_name?: string | null; image_publication_id?: string | null; image_publication_version?: number | null;
+  requested_size?: string | null; image_mode?: 'text' | 'reference' | null; image_price_source?: 'system' | 'independent' | null;
+  image_price_revision?: string | null; image_price_spec?: string | null; image_unit_points?: number | null; image_promotion?: boolean | null;
+}
+export interface AdminGenerationTaskRow extends ImageSettingsRow, AcceptedImageSpec {
+  video_stage?:VideoStage|null;video_issue?:string|null;video_updated_at?:string|null;
+  submitted_at?:string|null;last_polled_at?:string|null;result_expires_at?:string|null;channel_ref?:string|null;
+  poll_count?:number;storage_attempts?:number;video_attempt?:number;can_poll?:boolean;can_save?:boolean;actual_clip_count?:number;
   reconciliation_deadline?: string | null; reconciliation_due?: boolean;
-  reconciliation_issue?: 'storage' | 'assets' | 'ledger' | null;
+  download_state?: 'received' | 'waiting' | 'queued' | 'fetching' | 'downloaded' | 'expired' | null;
+  download_auto_tries?: number | null; download_manual_tries?: number | null;
+  download_revision?: number | null; download_next_at?: string | null; can_retry_download?: boolean;
+  per_image?:boolean; unit_states?:string|null;
+  reconciliation_issue?: 'storage' | 'assets' | 'ledger' | 'unit' | null;
   reconciliation_resolution?: 'invalid_html' | 'timeout' | 'manual' | 'recovered' | null;
   reconciliation_operator?: string | null; reconciliation_reason?: string | null;
   reconciliation_resolved_at?: string | null; released_points?: number | null;
   has_reference_image?: boolean;
   is_private?: boolean; deleted_at?: string | null;
   id: string; user_id: string; prompt?: string; aspect_ratio: string; resolution: string;
-  image_count: number; status: GenerationReviewStatus; created_at: string; updated_at: string; failure_reason?: string | null;
+  image_count: number|null; status: GenerationReviewStatus; created_at: string; updated_at: string; failure_reason?: string | null;
   operator_email?: string | null; user_nickname?: string | null; duration_ms?: number; reserved_points?: number; charged_points?: number;
-  actual_image_count?: number; publishable_image_count?: number; actual_model_id?: string | null; actual_provider_code?: string | null;
+  actual_image_count?: number; publishable_image_count?: number; publishable_asset_count?: number; actual_model_id?: string | null; actual_provider_code?: string | null;
   actual_node_role?: 'primary' | 'backup' | null; attempt_count?: number;
 }
 export interface AdminGenerationAttemptRow {
-  attempt_no: number; node_role: 'primary' | 'backup'; provider_code: string; provider_model_id: string;
+  image_publication_version?: number | null;
+  attempt_no: number; unit_index?:number|null; node_role: 'primary' | 'backup'; provider_code: string; provider_model_id: string;
   response_status: number | null; error_type: string | null; error_message: string | null;
   duration_ms: number | null; created_at: string; requested_image_count: string | null; failover_reason: string | null; upstream_request_id?: string | null; upstream_image_count?: number | null; lifecycle_state?: 'started' | 'unknown' | 'response_received' | 'assets_persisting' | 'assets_persisted' | 'failed'; persistence_error?: string | null;
 }
@@ -107,9 +131,17 @@ export interface AdminModelConfigurationAuditRow {
   id: string; model_code: string; changed_by: string | null; before_state: string | Record<string, unknown> | null;
   after_state: string | Record<string, unknown>; created_at: string;
 }
+export interface VideoEvent {
+  stage:VideoStage;action:string;role:'primary'|'backup';version:number;created_at:string;
+  actor:string;reason?:string|null;evidence?:string|null;
+}
+export interface VideoReconciliationInput {
+  action:'poll'|'save'|'confirm_failed'; userId:string; points:number; expectedUpdate:string; reason:string;evidence?:string;
+}
 export interface AdminGenerationAssetRow extends ImageFileInfo {
+  media_type?:'image'|'video'; duration_ms?:number|null;
   byte_size?: number | null;
-  id: string; task_id: string; asset_index: number; object_key: string; storage_deleted_at?: string | null;
+  id: string; task_id: string; asset_index: number; object_key: string|null; storage_deleted_at?: string | null;
   review_status: 'pending' | 'approved' | 'rejected'; reviewed_at: string | null; expires_at: string | null;
   inspiration_publish_status?: 'draft' | 'published' | 'off_shelf' | null;
 }
@@ -117,15 +149,15 @@ export interface AdminReviewAssetResponse {
   id: string; task_id: string; asset_index: number; review_status: 'pending' | 'approved' | 'rejected'; reviewed_at: string | null;
 }
 export interface AdminDashboardSummary {
-  revenue_cents: number; charged_points: number; success_images: number; queued_tasks: number; redemptions: number;
+  revenue_cents: number; charged_points: number; success_images: number; success_clips?:number; video_seconds?:number; queued_tasks: number; redemptions: number;
   running_tasks?: number; reviewing_tasks?: number; reconciliation_tasks?: number;
 }
 export interface AdminDashboardResult {
   from: string; to: string; actualFrom?: string; actualTo?: string; computedAt?: string;
   comparisonFrom?: string; comparisonTo?: string; previousSummary?: AdminDashboardSummary;
   eventBasis?: string; timezone?: string; summary: AdminDashboardSummary;
-  userRanking: Array<{ user_id: string; email: string | null; nickname?: string | null; success_images: number; charged_points: number }>;
-  dailyTrend: Array<{ trend_day: string; success_images: number; charged_points?: number; revenue_cents?: number }>;
+  userRanking: Array<{ user_id: string; email: string | null; nickname?: string | null; success_images: number; success_clips?:number; video_seconds?:number; charged_points: number }>;
+  dailyTrend: Array<{ trend_day: string; success_images: number; success_clips?:number; video_seconds?:number; charged_points?: number; revenue_cents?: number }>;
 }
 export interface AdminMonitorInstances {
   status: 'available' | 'unavailable'; observedAt: string; freshnessSeconds: number;
@@ -145,6 +177,8 @@ export interface WorkImageInfo {
 }
 export interface ArtworkTags { tags: PublicInspirationTag[]; aiTags: string[] }
 export interface OwnCreation extends WorkImageInfo, ArtworkTags {
+  mediaType?: 'image'|'video'; durationSeconds?: number|null; videoMode?: VideoMode|null; byteSize?: number|null;
+  modelId?: string | null; modelName?: string | null; taskChargedPoints?: number | null;
   assetId: string; taskId: string; sessionId: string | null; assetIndex: number;
   title: string; prompt: string; aspectRatio: string; resolution: string; imageCount: number;
   createdAt: string; privateContent: boolean; published: boolean; imageUrl: string;
@@ -196,6 +230,7 @@ export interface PublicAuthor {
 export interface PublicInspirationTag { id: string; slug: string; name: string }
 export type InspirationTagSuggestion = PublicInspirationTag | { source: 'ai'; name: string }
 export interface PublicWorkFields extends WorkImageInfo {
+  modelId?: string | null; modelName?: string | null;
   id: string; title: string; publicPrompt: string;
   aspectRatio: string | null; resolution: string | null; imageCount: number | null;
   publishedAt: string; imageUrl: string;
@@ -204,6 +239,7 @@ export interface PublicAuthorWork extends PublicWorkFields, ArtworkTags { catego
 export interface PublicAuthorWorksPage { items: PublicAuthorWork[]; nextCursor: string | null; total: number }
 /** Existing feed keeps snake_case; author_id is the original task owner, never the publisher. */
 export interface UserInspiration extends ImageSettingsRow, ImageFileInfo {
+  model_id?: string | null; model_name?: string | null;
   id: string; title: string; public_prompt: string; image_url: string;
   aspect_ratio: string | null; resolution: string | null; image_count: number | null; published_at: string | null;
   author_id: string; author_nickname: string; author_avatar_url: string | null; like_count: number; favorite_count: number;
@@ -225,12 +261,83 @@ export interface GenerationReferenceImage {
   width: number; height: number; byteSize: number;
 }
 export interface GenerationImageParameters {
-  size: string; quality: GptImage2Quality; outputFormat: GptImage2OutputFormat;
-  outputCompression: number | null; background: GptImage2Background;
+  selectedAspectRatio?: string; ratioSource?: 'selection'|'prompt'|'first_reference'|'default';
+  size: string; quality: GptImage2Quality | null; outputFormat: GptImage2OutputFormat | null;
+  outputCompression: number | null; background: GptImage2Background | null;
 }
-export interface GenerationTaskRequest {
-  prompt: string; aspectRatio: string; resolution: '2K' | '4K'; imageCount: number;
-  referenceObjectKey?: string | null; sessionId?: string | null; pricingVersion?: string | null;
-  privateContent?: boolean; sourceTaskId?: string | null; quality?: GptImage2Quality;
+export interface ImageReferenceLimits {
+  min: 1; max: number; maxBytes: number; maxTotalBytes: number; formats: string[];
+  maxPixels: number; maxSide: number | null; maxAspectRatio: number | null;
+}
+export interface ImageGenerationMode {
+  execution:'batch'|'sequential'; id: 'text'|'reference'; aspectRatios: string[]; resolutions: ('1K'|'2K'|'4K')[]; imageCounts: number[];
+  qualities: GptImage2Quality[]; outputFormats: GptImage2OutputFormat[]; backgrounds: GptImage2Background[];
+  compressionFormats: ('jpeg'|'webp')[]; reference: ImageReferenceLimits|null;
+}
+export interface ImagePresetCapability {
+  adapter: 'gpt_image_26'|'gpt_image_26_quality'|'gpt_image_25'|'gpt_image_25_quality'|'gpt_image_2_standard'|'gpt_image_2_quality'|'qwen_image_3'|'gemini_banana'|'gemini_banana_pro'|'gemini_banana_lite';
+  model: string; protocol: 'openai_images'|'bailian_images'|'gemini_images'; maxReferences: 1|3|10|14; maxTotalMb: 10|14|30|40;
+  timeoutMs: 300000|600000; paths: string[]; options: Record<string,string[]>; fixedFormat: 'PNG'|null;
+  sizes: Record<string,Record<string,string>>;
+}
+export type ReferenceSelection =
+  | {referenceObjectKey?: string | null; referenceObjectKeys?: never}
+  | {referenceObjectKey?: never; referenceObjectKeys: string[]};
+interface ImageSettings {
+  prompt: string; aspectRatio: string; imageCount: number;
+  quality?: GptImage2Quality;
   outputFormat?: GptImage2OutputFormat; outputCompression?: number | null; background?: GptImage2Background;
 }
+export type ImageQuoteInput = ImageSettings & ReferenceSelection & {
+  modelId: string; modelVersion: string; mode: 'text' | 'reference'; resolution: '1K' | '2K' | '4K';
+};
+export type ImageTaskRequest = {
+  sessionId?: string | null; privateContent?: boolean; sourceTaskId?: string | null; tagIds?: string[];
+} & ((ImageQuoteInput & {quoteId: string; pricingVersion?: never}) | (ImageSettings & {
+  modelId?: never; modelVersion?: never; mode?: never; quoteId?: never;
+  resolution: '2K' | '4K'; referenceObjectKey?: string | null; referenceObjectKeys?: never; pricingVersion?: string | null;
+}));
+export interface ImageQuote {
+  quoteId: string | null; modelVersion: string; expiresAt: string;
+  selectedAspectRatio: string; aspectRatio: string; ratioSource: 'selection'|'prompt'|'first_reference'|'default';
+  ratioFromPrompt: boolean; ratioNotice: string | null; referenceCount: number;
+  resolution: string; imageParameters: GenerationImageParameters; missing: string[];
+  price: {mode: 'text'|'reference'; source: 'system'|'independent'; revision: string; spec: string;
+    points: number; count: number; total: number; promotion: boolean};
+}
+
+export type VideoRatio = '16:9' | '9:16';
+export type VideoResolution = '720p' | '1080p';
+export type VideoDuration = 5 | 10;
+export interface VideoModel {
+  id: string; version: string; name: string; englishName: string|null;
+  description: string|null; englishDescription: string|null; modes: VideoMode[];
+  maxReferences: 0|1; startingPoints: number; defaultModel: boolean;
+}
+export interface VideoModelPage {
+  revision: number; defaultId: string|null; ready: boolean; items: VideoModel[]; total: number;
+}
+export interface VideoGenerationMode {
+  id: VideoMode; aspectRatios: VideoRatio[]; resolutions: VideoResolution[]; durations: VideoDuration[];
+  reference: null | {role:'image'|'first'; formats:('JPEG'|'PNG')[]; maxBytes:number; maxPixels:number; ratios:VideoRatio[]};
+}
+export interface VideoModelOptions { model: VideoModel; modes: VideoGenerationMode[] }
+export interface VideoParameters {
+  mode: VideoMode; role: 'first'|'image'|null; durationSeconds: VideoDuration;
+  unit: VideoUnit; points: number; total: number; spec: string; promotion: boolean;
+}
+interface VideoSelection {
+  mediaType: 'video'; modelId: string; modelVersion: string;
+  aspectRatio: VideoRatio; resolution: VideoResolution; durationSeconds: VideoDuration;
+}
+export type VideoQuoteInput = VideoSelection & { prompt?: string|null } & (
+  {mode:'text'; referenceObjectKey?: null} | {mode:'single'|'first'; referenceObjectKey?:string|null}
+);
+export type VideoTaskRequest = VideoSelection & { prompt:string; quoteId:string; sessionId?:string|null } & (
+  {mode:'text'; referenceObjectKey?:null} | {mode:'single'|'first'; referenceObjectKey:string}
+);
+export interface VideoQuote {
+  quoteId: string|null; expiresAt: string; modelVersion: string; aspectRatio: VideoRatio;
+  resolution: VideoResolution; videoParameters: VideoParameters; missing: string[];
+}
+export type GenerationTaskRequest = ImageTaskRequest | VideoTaskRequest;

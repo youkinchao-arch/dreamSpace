@@ -23,7 +23,7 @@ class PersonalHomeHttpTest {
     when(auth.require("test")).thenReturn(new UserAuthService.Session(owner, "private@example.test", Instant.now().plusSeconds(600), 100, 100));
     var work = new PersonalHomeService.Creation(UUID.randomUUID(), UUID.randomUUID(), null, 0,
         "碧海微光", "原始提示词", "9:16", "2K", 1, Instant.now(), false, false, "/asset",
-        null, null, null, null, null, List.of(), List.of("碧海","暖光","水彩"));
+        null, null, null, null, null, List.of(), List.of("碧海","暖光","水彩"), UUID.randomUUID(),"图片 A",12L,"image",null,null,null);
     when(home.creations(owner, new GalleryQuery(null, 24, null, null)))
         .thenReturn(new PersonalHomeService.CreationsPage(List.of(work), null, 1, false));
     var mvc = MockMvcBuilders.standaloneSetup(new PersonalHomeController(auth, home)).setControllerAdvice(new UserAuthErrorHandler()).build();
@@ -31,6 +31,9 @@ class PersonalHomeHttpTest {
         .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "private, no-store"))
         .andExpect(jsonPath("$.items").isArray()).andExpect(jsonPath("$.timeFiltered").value(false))
         .andExpect(jsonPath("$.items[0].title").value("碧海微光"))
+        .andExpect(jsonPath("$.items[0].mediaType").value("image"))
+        .andExpect(jsonPath("$.items[0].modelName").value("图片 A"))
+        .andExpect(jsonPath("$.items[0].taskChargedPoints").value(12))
         .andExpect(jsonPath("$.items[0].prompt").value("原始提示词"))
         .andExpect(jsonPath("$.items[0].aiTags[0]").value("碧海"))
         .andExpect(jsonPath("$.email").doesNotExist());

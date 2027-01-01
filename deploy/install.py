@@ -173,7 +173,7 @@ def run(args):
         role = keys["DS_ROLE"]
         if SWITCHING.exists():
             require(args.action in ("install", "rollback"), "有中断的切换，请先执行 sudo ./install.sh 自动恢复")
-            recover(keys)
+            recover(keys, resume=args.action == "install")
             if args.action == "rollback":
                 return
         current, previous = state()
@@ -274,7 +274,10 @@ def run(args):
                     mode = "upgrade"
         needs_login = host_check(release, config, keys, mode)
         print("正在由 systemd 启动并核对各角色…", flush=True)
-        if mode != "verify" and needs_login:
+        if current and args.action in ("update", "upgrade") and migrations(old) != migrations(release):
+            # The database already committed the new ledger; restoring old binaries would be unsafe.
+            activate(version, keys, migrated=True, bootstrap_admin=needs_login)
+        elif mode != "verify" and needs_login:
             activate(version, keys, bootstrap_admin=True)
         else:
             activate(version, keys)

@@ -35,7 +35,10 @@ export async function publicWork(request, id, signal) {
   if (result.status === 404 || result.status === 400) return null;
   if (!result.ok) throw new Error('Unavailable');
   const value = await result.json();
-  if (value?.id !== id || !publicImage.test(value.image_url)) throw new Error('Invalid public work');
+  const valid = value?.media_type === 'video'
+    ? value.image_url === '/api/user/inspirations/'+id+'/cover' && value.video_url === '/api/user/inspirations/'+id+'/video'
+    : publicImage.test(value?.image_url);
+  if (value?.id !== id || !valid) throw new Error('Invalid public work');
   return publicInspiration(value);
 }
 

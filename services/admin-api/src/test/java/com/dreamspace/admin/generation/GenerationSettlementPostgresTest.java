@@ -1,6 +1,7 @@
 package com.dreamspace.admin.generation;
 
 import com.dreamspace.shared.credits.GenerationSettlementService;
+import com.dreamspace.shared.credits.GenerationReviewPolicy;
 import com.dreamspace.shared.credits.GenerationReconciliationService;
 import com.dreamspace.shared.credits.GenerationReconciliationService.Outcome;
 import com.dreamspace.shared.credits.GenerationReconciliationService.Blocked;
@@ -20,7 +21,9 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -598,6 +601,90 @@ class GenerationSettlementPostgresTest {
     assertEquals(0,number("select count(*) from credit_transactions where task_id=? and type='release'",f.task()));
   }
 
+  @Test void storedVideoUsesSharedSwitchAndDoesNotRevisitAlreadyPendingClips() {
+    var tx = new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()));
+    var policy = new GenerationReviewPolicy(jdbc, settlement);
+    tx.executeWithoutResult(status -> {
+      status.setRollbackOnly(); // The switch and both orders are local to this test.
+      jdbc.update("update generation_review_policy set review_required=true where id=1");
+      Fixture manual = storedVideo();
+      policy.applyStoredVideo(manual.task());
+      jdbc.update("update generation_review_policy set review_required=false where id=1");
+      Fixture automatic = storedVideo();
+      policy.applyStoredVideo(automatic.task());
+      settlement.settleReviewed(automatic.task());
+      balance(manual, 7, 3, 0, "reviewing");
+      videoState(manual, "reviewing", "pending", 0);
+      balance(automatic, 7, 0, 3, "succeeded");
+      videoState(automatic, "approved", "approved", 1);
+      grants(automatic, 1, 2);
+    });
+  }
+
+  @Test void failedVideoChargeRollsBackApprovalAuditAndFifoTogether() {
+    var tx = new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()));
+    Fixture f = tx.execute(status -> storedVideo());
+    var policy = new GenerationReviewPolicy(jdbc, settlement);
+    assertThrows(IllegalStateException.class, () -> policy.applyStoredVideo(f.task()));
+    assertThrows(IllegalStateException.class, () -> tx.executeWithoutResult(status -> {
+      jdbc.update("update generation_review_policy set review_required=false where id=1");
+      jdbc.update("update credit_grants set consumed_points=granted_points where id=?", f.grants().getLast());
+      policy.applyStoredVideo(f.task());
+    }));
+    balance(f, 7, 3, 0, "reviewing");
+    videoState(f, "reviewing", "pending", 0);
+    grants(f, 0, 0);
+  }
+
+  private void videoState(Fixture f, String stage, String reviewStatus, int charges) {
+    assertEquals(stage, jdbc.queryForObject("select stage from video_jobs where task_id=?", String.class, f.task()));
+    assertEquals(reviewStatus, jdbc.queryForObject("select review_status from generation_assets where task_id=?", String.class, f.task()));
+    assertEquals(charges, number("select count(*) from video_job_events where task_id=? and action='auto_approve'", f.task()));
+    assertEquals(charges, number("select count(*) from credit_transactions where task_id=? and type='charge'", f.task()));
+    assertEquals(0, number("select count(*) from credit_transactions where task_id=? and type='release'", f.task()));
+  }
+
+  /** One private clip backed by the same three-point FIFO reservation as the image tests. */
+  private Fixture storedVideo() {
+    Fixture f = fixture(3, 0);
+    UUID draft = UUID.randomUUID(), pub = UUID.randomUUID(), node = UUID.randomUUID();
+    jdbc.update("insert into model_drafts(id,preset_code,preset_version,version) values(?,'V12',1,1)", draft);
+    jdbc.update("""
+        insert into model_draft_versions(draft_id,version,configuration,dimensions,price_count,missing_count,
+            missing_config,changed_by,changes,request_id,request_digest)
+        values(?,1,'{}','{}',1,0,'{}','test','{}',gen_random_uuid(),repeat('a',64))
+        """, draft);
+    jdbc.update("insert into video_publications(id,draft_id,current_version,enabled) values(?,?,1,true)", pub, draft);
+    jdbc.update("""
+        insert into video_publication_versions(publication_id,version,draft_id,draft_version,protocol,published_by)
+        values(?,1,?,1,'bailian_video','test')
+        """, pub, draft);
+    jdbc.update("""
+        insert into video_publication_nodes(id,publication_id,version,role,base_url,timeout_ms,encrypted_secret)
+        values(?,?,1,'primary','https://video.invalid',5000,'test-only')
+        """, node, pub);
+    jdbc.update("""
+        update generation_tasks set status='reviewing',claim_token=null,media_type='video',is_private=true,
+          image_count=null,image_cost_points=null,aspect_ratio='16:9',resolution='720p',clip_count=1,duration_seconds=5,
+          reference_count=0,request_fingerprint=repeat('f',64),video_publication_id=?,video_publication_version=1,
+          video_quote_id=gen_random_uuid(),video_model_name='test',
+          video_parameters='{"mode":"text","unit":"clip","points":3,"total":3,"spec":"720p","promotion":false,"durationSeconds":5}'
+        where id=?
+        """, pub, f.task());
+    String video = "test/" + f.task() + ".mp4", cover = "test/" + f.task() + ".jpg";
+    jdbc.update("""
+        insert into video_jobs(task_id,publication_id,version,node_id,stage,attempt,next_run_at,
+            channel_digest,upstream_id,accepted_at,receipt)
+        values(?,?,1,?,'reviewing',1,null,repeat('a',64),?,now(),jsonb_build_object('videoKey',?::text,'coverKey',?::text))
+        """, f.task(), pub, node, f.task().toString(), video, cover);
+    jdbc.update("""
+        insert into generation_assets(task_id,asset_index,media_type,object_key,cover_key,byte_size,cover_size,
+            content_type,pixel_width,pixel_height,duration_ms,video_codec)
+        values(?,0,'video',?,?,1024,128,'video/mp4',1280,720,5000,'h264')
+        """, f.task(), video, cover);
+    return f;
+  }
+
   private Fixture fixture(int requested, int actual) {
     UUID user = UUID.randomUUID(), task = UUID.randomUUID(), reserve = UUID.randomUUID();
     jdbc.update("insert into users(id,email,password_hash) values(?,?,?)", user, user + "@test.invalid", "test-only");
@@ -647,4 +734,64 @@ class GenerationSettlementPostgresTest {
     }
   }
   private record Fixture(UUID user, UUID task, List<UUID> assets, List<UUID> grants) {}
+
+  @Test void manualRetryIsRevisionFencedRedactedAndDoesNotTouchTheLedger() throws Exception {
+    Fixture f=pending(2,true);
+    var task=f.task();
+    var writer=java.util.Set.of("generation.write");
+    var json=new com.fasterxml.jackson.databind.ObjectMapper();
+    var body=json.createObjectNode().put("revision",0);
+    assertEquals(false,((Map<?,?>)review.task(task)).get("can_retry_download"));
+    assertEquals(409,assertThrows(ResponseStatusException.class,
+        ()->review.retryDownload(task,body,writer,"E1")).getStatusCode().value());
+    jdbc.update("""
+        insert into task_attempts(task_id,attempt_no,node_role,provider_code,provider_model_id,request_snapshot,
+          response_status,upstream_image_count,lifecycle_state) values(?,1,'primary','test','test','{}',200,2,'response_received')
+        """,task);
+    jdbc.update("""
+        insert into generation_image_receipts(task_id,attempt_no,encrypted_result,state,failure_code)
+        values(?,1,'v1:private-encrypted-receipt-never-projected','waiting','timeout')
+        """,task);
+    var detail=(Map<?,?>)review.task(task);
+    assertEquals(true,detail.get("can_retry_download"));
+    assertEquals("waiting",detail.get("download_state"));
+    assertFalse(detail.toString().contains("private-encrypted"));
+    assertFalse(review.tasks("reconciliation_required","","","").toString().contains("private-encrypted"));
+    assertEquals(403,assertThrows(ResponseStatusException.class,
+        ()->review.retryDownload(task,body,java.util.Set.of("generation.read"),"E1")).getStatusCode().value());
+    assertEquals(400,assertThrows(ResponseStatusException.class,
+        ()->review.retryDownload(task,body.deepCopy().put("url","https://example.invalid"),writer,"E1")).getStatusCode().value());
+    var start=new CountDownLatch(1);
+    Callable<Integer> retry=()->{
+      start.await(5,TimeUnit.SECONDS);
+      try {
+        assertEquals(Map.of("taskId",task,"revision",1,"status","queued"),review.retryDownload(task,body,writer,"E1"));
+        return 200;
+      } catch (ResponseStatusException e) {return e.getStatusCode().value();}
+    };
+    try (var pool=Executors.newVirtualThreadPerTaskExecutor()) {
+      var a=pool.submit(retry);
+      var b=pool.submit(retry);
+      start.countDown();
+      assertEquals(java.util.Set.of(200,409),java.util.Set.of(a.get(8,TimeUnit.SECONDS),b.get(8,TimeUnit.SECONDS)));
+    }
+    assertEquals(false,((Map<?,?>)review.task(task)).get("can_retry_download"));
+    assertEquals(1,number("""
+        select count(*) from generation_image_receipts where task_id=? and requested_by='E1'
+          and manual_tries=1 and state='queued' and revision=1 and auto_tries=0
+        """,task));
+    jdbc.update("update generation_image_receipts set state='waiting',revision=2 where task_id=?",task);
+    assertEquals(409,assertThrows(ResponseStatusException.class,
+        ()->review.retryDownload(task,body,writer,"E1")).getStatusCode().value());
+    review.retryDownload(task,body.put("revision",2),writer,"E1");
+    jdbc.update("update generation_image_receipts set state='waiting',revision=4 where task_id=?",task);
+    assertEquals(409,assertThrows(ResponseStatusException.class,
+        ()->review.retryDownload(task,body.put("revision",4),writer,"E1")).getStatusCode().value());
+    jdbc.update("update generation_image_receipts set manual_tries=1 where task_id=?",task);
+    due(f);
+    assertEquals(409,assertThrows(ResponseStatusException.class,
+        ()->review.retryDownload(task,body,writer,"E1")).getStatusCode().value());
+    assertEquals(1,number("select count(*) from task_attempts where task_id=?",task));
+    balance(f,8,2,0,"reconciliation_required");
+  }
 }

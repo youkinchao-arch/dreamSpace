@@ -150,25 +150,24 @@ final class ProductionConfigPreflight {
 
   private Map<String, Object> modelCheck(JdbcTemplate jdbc) {
     try {
-      Number enabled = jdbc.queryForObject("select count(*) from model_endpoints where enabled", Number.class);
-      Number missingCredential = jdbc.queryForObject("""
-          select count(*) from model_endpoints e
-          left join provider_credentials c on c.id=e.credential_id
-          where e.enabled and e.protocol in ('openai_images','xai_images')
-            and (e.credential_id is null or c.id is null or c.status <> 'active')
-          """, Number.class);
-      Number unsupportedProtocol = jdbc.queryForObject("select count(*) from model_endpoints where enabled and protocol not in ('openai_images','xai_images')", Number.class);
+      // A disabled GPT configuration may have edits pending when its old version is restored.
+      // Check the immutable nodes actually used by the worker, including independent tariffs.
+      String liveNodes = """
+          from image_publications a
+          join image_publication_nodes n on n.publication_id=a.id and n.version=a.current_version
+          left join provider_credentials c on c.id=n.credential_id and c.status='active'
+          where a.enabled
+          """;
+      Number enabled = jdbc.queryForObject("select count(*) "+liveNodes,Number.class);
+      Number missingCredential = jdbc.queryForObject("select count(*) "+liveNodes+" and c.id is null",Number.class);
+      Number unsupportedProtocol = jdbc.queryForObject("select count(*) "+liveNodes+
+          " and n.protocol not in ('openai_images','bailian_images')",Number.class);
       long count = numberValue(enabled);
       long missing = numberValue(missingCredential);
       long unsupported = numberValue(unsupportedProtocol);
       long undecryptable = 0L;
       CredentialCipher cipher = new CredentialCipher(credentialEncryptionKey, previousCredentialKeys);
-      for (Map<String, Object> row : jdbc.queryForList("""
-          select c.encrypted_secret
-          from model_endpoints e
-          left join provider_credentials c on c.id=e.credential_id and c.status='active'
-          where e.enabled and e.protocol in ('openai_images','xai_images')
-          """)) {
+      for (Map<String, Object> row : jdbc.queryForList("select c.encrypted_secret "+liveNodes+" and c.id is not null")) {
         Object encryptedSecret = row.get("encrypted_secret");
         if (!(encryptedSecret instanceof String secret) || secret.isBlank()) {
           undecryptable++;
@@ -184,7 +183,7 @@ final class ProductionConfigPreflight {
           : undecryptable > 0 ? "存在启用节点的凭据无法用当前密钥环解密，任务会在调用前失败。"
           : "启用模型节点均具备已实现协议、active 凭据和可解密密文。";
       String remediation = unsupported > 0
-          ? "停用或改用 OpenAI Images API / xAI Imagine API；自定义适配器完成真实契约验收后再单独接入。"
+          ? "请停用异常模型，核对 GPT Image 2 或百炼图片协议及版本后再发布。"
           : missing > 0 || undecryptable > 0
               ? "重新配置受影响节点凭据，或在保留旧密钥期间正确配置 ADMIN_CREDENTIAL_ENCRYPTION_KEY_PREVIOUS 后再重试。"
               : "在模型配置中补齐主备节点和凭据，并单独完成真实上游验收。";

@@ -45,12 +45,12 @@ class PricingBillingPostgresTest {
       boolean enabled;
       @Override public RouteStatus routeStatus() { return new RouteStatus(true, enabled); }
     };
-    var references = new GenerationReferenceImageService(jdbc, storage, options);
+    var references = new GenerationReferenceImageService(jdbc, storage, options, null);
     var service = new GenerationTaskService(jdbc, new ObjectMapper(), pricing, null, null, options);
     byte[] png = Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/pXcAAAAASUVORK5CYII=");
-    assertThrows(GenerationOptionsService.ReferenceImageUnavailableException.class, () -> references.upload(user, png));
+    assertThrows(GenerationOptionsService.ReferenceImageUnavailableException.class, () -> references.upload(user, png, null, null, null));
     options.enabled = true;
-    var key = references.upload(user, png).referenceObjectKey();
+    var key = references.upload(user, png, null, null, null).referenceObjectKey();
     UUID id = UUID.fromString(key.substring("reference/".length()));
     try (var stream = references.get(user, id).stream()) { assertArrayEquals(png, stream.readAllBytes()); }
     UUID other = UUID.randomUUID();
@@ -72,7 +72,7 @@ class PricingBillingPostgresTest {
     assertEquals(10L, jdbc.queryForObject("select frozen_points from credit_accounts where user_id=?",Long.class,user));
     assertTrue(jdbc.queryForObject("select expires_at is null from generation_reference_uploads where id=?",Boolean.class,id));
     assertThrows(GenerationReferenceImageService.ReferenceImageInUseException.class, () -> references.discard(user, id));
-    var unbound = references.upload(user, png).referenceObjectKey();
+    var unbound = references.upload(user, png, null, null, null).referenceObjectKey();
     UUID unusedId = UUID.fromString(unbound.substring("reference/".length()));
     references.discard(user, unusedId);
     assertThrows(GenerationReferenceImageService.ReferenceImageNotFoundException.class, () -> references.get(user, unusedId));

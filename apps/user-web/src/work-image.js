@@ -1,5 +1,5 @@
 import { displayValue, t } from './i18n.js';
-import { DEFAULT_PARAMETERS, IMAGE_FORMATS, IMAGE_QUALITIES, newGenerationDraft, normalizedSettings } from './generation-parameters.js';
+import { DEFAULT_PARAMETERS, IMAGE_FORMATS, IMAGE_QUALITIES, newGenerationDraft, normalizedSettings, offeredRatio } from './generation-parameters.js';
 
 // Use the server's visibility-checked title only. Older responses may omit it.
 export function artworkTitle(item) {
@@ -10,10 +10,17 @@ export function artworkTitle(item) {
 export function draftFromWork(item, choices) {
   const draft = newGenerationDraft();
   draft.prompt = item.prompt || '';
+  if (item.modelId) Object.assign(draft, {modelId:item.modelId, modelName:item.modelName});
+  else draft.requiresModelSelection = true;
   const selected = { ratio: item.ratio, resolution: item.resolution, count: item.imageCount,
     quality: item.quality, outputFormat: item.outputFormat };
   const missing = [];
   for (const [key, value] of Object.entries(selected)) {
+    // The public work can come from a non-GPT model. Keep its tier until the
+    // current model options have been fetched, and don't invent GPT fields.
+    if (item.modelId && key === 'ratio' && offeredRatio(value)) continue;
+    if (key === 'resolution' && (value === '1K' || item.modelId && ['1.5K','默认'].includes(value))) continue;
+    if (item.modelId && !value && (key === 'quality' || key === 'outputFormat')) continue;
     if (choices[key].includes(value)) draft[key] = value;
     else {
       if (key !== 'ratio') missing.push(key);
@@ -21,6 +28,13 @@ export function draftFromWork(item, choices) {
     }
   }
   Object.assign(draft, normalizedSettings(draft));
+  if (item.resolution === '1K' || item.modelId && ['1.5K','默认'].includes(item.resolution)) draft.resolution = item.resolution;
+  if (item.modelId) {
+    if (offeredRatio(item.ratio)) draft.ratio = item.ratio;
+    if (!item.quality) draft.quality = null;
+    if (!item.outputFormat) draft.outputFormat = null;
+    draft.outputCompression = draft.background = null;
+  }
   return { draft, missing };
 }
 
@@ -29,7 +43,7 @@ export function workSettings(item) {
   const ratio = item.aspectRatio ?? item.ratio;
   return {
     ratio: ratio && ratio !== '—' ? displayValue(ratio) : unknown,
-    resolution: item.resolution && item.resolution !== '—' ? item.resolution : unknown,
+    resolution: item.resolution && item.resolution !== '—' ? displayValue(item.resolution) : unknown,
     count: item.imageCount ? t('generation.imagesCount', { p0: item.imageCount }) : unknown,
     quality: IMAGE_QUALITIES.includes(item.quality) ? t('generation.qualityOption.' + item.quality) : unknown,
     outputFormat: IMAGE_FORMATS.includes(item.outputFormat) ? item.outputFormat.toUpperCase() : unknown
@@ -38,7 +52,7 @@ export function workSettings(item) {
 
 export function fileDescription(width, height, mime) {
   const pixels = width > 0 && height > 0 ? width + ' × ' + height + ' px' : '';
-  const format = { 'image/jpeg': 'JPEG', 'image/webp': 'WebP', 'image/png': 'PNG' }[mime];
+  const format = { 'image/jpeg': 'JPEG', 'image/webp': 'WebP', 'image/png': 'PNG', 'video/mp4':'MP4' }[mime];
   return [pixels, format].filter(Boolean).join(' · ') || t('generation.notRecorded');
 }
 

@@ -32,8 +32,9 @@ public class PublicAuthorService {
   private static final String AVATAR = "case when u.avatar_object_key is not null then '/api/user/authors/' || u.id || '/avatar' end";
   // The share endpoint and discovery feed expose the same public fields and publication rules.
   private static final String PUBLIC_COLUMNS = "i.id," + ArtworkMetadata.TITLE_COLUMN + "i.public_prompt,i.category,i.aspect_ratio,i.resolution,i.image_count,i.published_at,"
+        + "coalesce(t.video_publication_id,t.image_publication_id) as model_id,coalesce(t.video_model_name,t.image_model_name) as model_name,"
         + "t.image_parameters->>'quality' as quality,t.image_parameters->>'outputFormat' as output_format,a.pixel_width,a.pixel_height,a.content_type,"
-        + "'/api/user/inspirations/' || i.asset_id || '/image' as image_url,u.id as author_id," + NAME + " as author_nickname," + AVATAR + " as author_avatar_url,"
+        + PublicMedia.COLUMNS + "u.id as author_id," + NAME + " as author_nickname," + AVATAR + " as author_avatar_url,"
         + "(select count(*) from inspiration_likes x where x.inspiration_id=i.id) as like_count,(select count(*) from inspiration_favorites x where x.inspiration_id=i.id) as favorite_count,"
         + ArtworkTags.COLUMNS;
   private static final Map<String,String> CATEGORY_NAMES = Map.of(
@@ -46,7 +47,7 @@ public class PublicAuthorService {
     // Preserve the established snake_case feed contract and ordering; only add public author fields.
     return jdbc.queryForList("select i.id," + ArtworkMetadata.TITLE_COLUMN + "i.public_prompt,i.aspect_ratio,i.resolution,i.image_count,i.published_at,"
         + "t.image_parameters->>'quality' as quality,t.image_parameters->>'outputFormat' as output_format,a.pixel_width,a.pixel_height,a.content_type,"
-        + "'/api/user/inspirations/' || i.asset_id || '/image' as image_url,u.id as author_id," + NAME + " as author_nickname," + AVATAR + " as author_avatar_url,"
+        + PublicMedia.COLUMNS + "u.id as author_id," + NAME + " as author_nickname," + AVATAR + " as author_avatar_url,"
         + "(select count(*) from inspiration_likes x where x.inspiration_id=i.id) as like_count,(select count(*) from inspiration_favorites x where x.inspiration_id=i.id) as favorite_count"
         + FROM + VISIBLE + " order by i.sort_order desc,i.published_at desc nulls last,i.created_at desc limit 100");
   }
@@ -137,11 +138,12 @@ public class PublicAuthorService {
   }
 
   public Map<String,Object> inspirationDetail(UUID id, java.util.function.Predicate<String> exists) {
-    var rows = jdbc.queryForList("select " + PUBLIC_COLUMNS + ",a.object_key " + FROM + VISIBLE + " and i.id=?", id);
+    var rows = jdbc.queryForList("select " + PUBLIC_COLUMNS + ",a.object_key,a.cover_key " + FROM + VISIBLE + " and i.id=?", id);
     if (rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
     var row = rows.getFirst();
     var key = (String) row.remove("object_key");
-    if (key == null || !exists.test(key)) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+    var cover = (String) row.remove("cover_key");
+    if (key == null || !exists.test(key) || "video".equals(row.get("media_type")) && (cover==null || !exists.test(cover))) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
     return publicFeedItem(row);
   }
 
@@ -250,15 +252,18 @@ public class PublicAuthorService {
     args.add(limit+1);
     var rows=jdbc.query("""
         select i.id,i.public_prompt,i.aspect_ratio,i.resolution,i.image_count,
+               coalesce(t.video_publication_id,t.image_publication_id) as image_publication_id,coalesce(t.video_model_name,t.image_model_name) as image_model_name,
                t.image_parameters->>'quality' as quality,t.image_parameters->>'outputFormat' as output_format,a.pixel_width,a.pixel_height,a.content_type,
                i.category,
                coalesce(i.published_at,i.created_at) as published_at,
-               '/api/user/inspirations/' || i.asset_id || '/image' as image_url,
+        """ + com.dreamspace.user.profile.PublicMedia.COLUMNS + """
         """ + ArtworkMetadata.TITLE_COLUMN + ArtworkTags.COLUMNS + FROM + VISIBLE + " and u.id=?" + after + " order by coalesce(i.published_at,i.created_at) desc,i.id desc limit ?",
         (rs,n) -> new Work(rs.getObject("id",UUID.class),rs.getString("title"),rs.getString("public_prompt"),
             rs.getString("aspect_ratio"),rs.getString("resolution"),(Integer)rs.getObject("image_count"),rs.getTimestamp("published_at").toInstant(),rs.getString("image_url"),
             rs.getString("quality"), rs.getString("output_format"), rs.getObject("pixel_width", Integer.class), rs.getObject("pixel_height", Integer.class), rs.getString("content_type"),
-            rs.getString("category"), ArtworkTags.manual(rs.getString("tags_json")), ArtworkTags.analyzed(rs.getString("ai_tags_json"))),args.toArray());
+            rs.getString("category"), ArtworkTags.manual(rs.getString("tags_json")), ArtworkTags.analyzed(rs.getString("ai_tags_json")),
+            rs.getObject("image_publication_id",UUID.class),rs.getString("image_model_name"),rs.getString("media_type"),rs.getString("video_url"),
+            rs.getObject("duration_seconds",Integer.class),rs.getString("video_mode")),args.toArray());
     boolean more=rows.size()>limit; List<Work> items=List.copyOf(rows.subList(0,Math.min(limit,rows.size()))); String next=null;
     if (more) { var last=items.getLast(); next=Base64.getUrlEncoder().withoutPadding().encodeToString((last.publishedAt()+","+last.id()).getBytes(StandardCharsets.UTF_8)); }
     return new WorksPage(items,next,count(id));
@@ -276,7 +281,8 @@ public class PublicAuthorService {
   public record Author(UUID id,String nickname,String biography,String avatarUrl,long publishedCount,long followerCount,long followingCount) {}
   public record Work(UUID id,String title,String publicPrompt,String aspectRatio,String resolution,Integer imageCount,Instant publishedAt,String imageUrl,
                      String quality, String outputFormat, Integer pixelWidth, Integer pixelHeight, String contentType, String category,
-                     List<Map<String,Object>> tags, List<String> aiTags) {}
+                     List<Map<String,Object>> tags, List<String> aiTags, UUID modelId, String modelName,
+                     String mediaType, String videoUrl, Integer durationSeconds, String videoMode) {}
   public record WorksPage(List<Work> items,String nextCursor,long total) {}
   public record InspirationPage(List<Map<String,Object>> items, String nextCursor) {}
 }

@@ -437,6 +437,431 @@ def check_v58_upgrade(work, sql, inventory, check, db):
     print("PASS V57 to V58: preserved analyses, title bounds, rollback, retry, drift and downgrade refusal")
 
 
+def check_v59_upgrade(work, sql, inventory, check, db):
+    v59 = work / "database/migrations/V59__model_preset_drafts.sql"
+    target = {"DATABASE_URL": "jdbc:postgresql://127.0.0.1:55493/" + db}
+    ledger = "SELECT * FROM dreamspace_schema_history ORDER BY version"
+    history = sql(db, ledger)
+    v58_only = "ds_v58_" + secrets.token_hex(6)
+    subprocess.run(["createdb", "--template", db, v58_only], check=True)
+
+    def preserved():
+        return [sql(db, "SELECT * FROM " + table + " ORDER BY 1") for table in (
+            "models", "model_providers", "model_endpoints", "provider_credentials", "ai_tag_model_configs",
+            "image_pricing_config", "video_pricing_config", "generation_tasks", "generation_tag_analyses",
+            "credit_accounts", "credit_transactions")]
+
+    before = preserved()
+    (work / v59.name).rename(v59)
+    failure = v59.parent / "V999__failure.sql"
+    failure.write_text("SELECT 1/0;")
+    inventory()
+    assert "V999" in check("upgrade", target, fail=True)
+    assert sql(db, "SELECT to_regclass('public.model_presets') IS NULL") == "t"
+    assert sql(db, ledger) == history and preserved() == before
+    failure.unlink()
+    inventory()
+    check("upgrade", target)
+    check("verify", target)
+    assert sql(db, "SELECT * FROM dreamspace_schema_history WHERE version<=58 ORDER BY version") == history
+    assert sql(db, "SELECT filename,sha256 FROM dreamspace_schema_history WHERE version=59") == (
+        v59.name + "|" + hashlib.sha256(v59.read_bytes()).hexdigest())
+    assert sql(db, "SELECT count(*) FROM model_presets") == "44"
+    assert sql(db, "SELECT count(*) FROM model_drafts") == "0"
+    upgraded = sql(db, ledger)
+    sql(db, """INSERT INTO model_drafts(preset_code,preset_version,version) VALUES ('I25',1,1);
+        INSERT INTO model_draft_versions(draft_id,version,configuration,dimensions,price_count,missing_count,
+          missing_config,changed_by,changes,request_id,request_digest)
+        SELECT id,1,'{"name":"fixture"}','{resolution}',2,1,'{}','review','{}',gen_random_uuid(),repeat('a',64)
+        FROM model_drafts;
+        INSERT INTO model_draft_prices(draft_id,version,spec,unit,points)
+          SELECT id,1,'resolution=1K','image',17 FROM model_drafts""")
+
+    def drafts():
+        return [sql(db, "SELECT * FROM " + table + " ORDER BY 1") for table in (
+            "model_presets", "model_drafts", "model_draft_versions", "model_draft_prices")]
+
+    expected = drafts()
+    sql(db, v59.read_text())
+    check("upgrade", target)
+    assert drafts() == expected and preserved() == before and sql(db, ledger) == upgraded
+    sql(db, "ALTER TABLE model_draft_credentials RENAME COLUMN encrypted_secret TO invalid_column")
+    assert "V59" in check("verify", target, fail=True)
+    sql(db, "ALTER TABLE model_draft_credentials RENAME COLUMN invalid_column TO encrypted_secret")
+    sql(db, "UPDATE model_presets SET media='image' WHERE code='V11'")
+    assert "V59" in check("verify", target, fail=True)
+    sql(db, "UPDATE model_presets SET media='video' WHERE code='V11'")
+    check("verify", target)
+    v59.rename(work / v59.name)
+    inventory()
+    check("verify", target, fail=True)
+    (work / v59.name).rename(v59)
+    inventory()
+    assert drafts() == expected and preserved() == before and sql(db, ledger) == upgraded
+    print("PASS V58 to V59: 44 presets, draft prices, rollback/retry, unchanged routing, drift and downgrade refusal")
+    return v58_only
+
+
+def check_v60_upgrade(work, sql, inventory, check, db, v58_only):
+    v60 = work / "database/migrations/V60__published_image_models.sql"
+    target = {"DATABASE_URL": "jdbc:postgresql://127.0.0.1:55493/" + db}
+    ledger = "SELECT * FROM dreamspace_schema_history ORDER BY version"
+    history = sql(db, ledger)
+    # V59 accepts this original GPT configuration. The probe never decrypts or uses the fixture credential.
+    sql(db, """UPDATE models SET display_name='旧站点图片',provider_model_id='gpt-image-2',
+        capabilities='{"referenceImage":true}' WHERE code='IMAGE_DEFAULT';
+        WITH key AS (INSERT INTO provider_credentials(provider_id,encrypted_secret,fingerprint)
+          SELECT provider_id,'test-only',repeat('f',64) FROM models WHERE code='IMAGE_DEFAULT' RETURNING id)
+        INSERT INTO model_endpoints(model_id,credential_id,role,node_name,protocol,base_url)
+        SELECT m.id,k.id,'primary','test','openai_images','https://example.invalid/v1'
+        FROM models m CROSS JOIN key k WHERE m.code='IMAGE_DEFAULT';
+        INSERT INTO users(email,password_hash) VALUES('v60-fixture@example.test','fixture');
+        INSERT INTO generation_tasks(user_id,idempotency_key,prompt,aspect_ratio,resolution,image_count,status)
+        SELECT id,'v60-fixture','fixture','1:1','2K',1,'failed' FROM users WHERE email='v60-fixture@example.test'""")
+    retained = ("models", "model_providers", "model_endpoints", "provider_credentials", "model_presets",
+                "model_drafts", "model_draft_versions", "model_draft_prices", "model_draft_credentials",
+                "generation_tasks", "generation_assets", "credit_accounts", "credit_transactions", "image_pricing_config")
+    additive = " - ARRAY['image_publication_id','image_publication_version','image_model_name','image_quote_id'," +               "'image_pricing_snapshot','price_approved_by','price_scope_digest']"
+
+    def preserved():
+        return [sql(db, f"SELECT to_jsonb(t){additive} FROM {table} t ORDER BY 1") for table in retained]
+
+    before = preserved()
+    (work / v60.name).rename(v60)
+    inventory()
+    sql(db, "UPDATE generation_tasks SET status='queued' WHERE idempotency_key='v60-fixture'")
+    assert "V60" in check("upgrade", target, fail=True)
+    assert sql(db, ledger) == history
+    assert sql(db, "SELECT to_regclass('public.image_catalog') IS NULL") == "t"
+    sql(db, "UPDATE generation_tasks SET status='failed' WHERE idempotency_key='v60-fixture'")
+    sql(db, "UPDATE model_endpoints SET enabled=false WHERE base_url='https://example.invalid/v1'")
+    assert "V60" in check("upgrade", target, fail=True)
+    sql(db, "UPDATE model_endpoints SET enabled=true WHERE base_url='https://example.invalid/v1'")
+    failure = v60.parent / "V999__failure.sql"
+    failure.write_text("SELECT 1/0;")
+    inventory()
+    assert "V999" in check("upgrade", target, fail=True)
+    assert sql(db, "SELECT to_regclass('public.model_one_active') IS NOT NULL AND to_regclass('public.image_catalog') IS NULL") == "t"
+    assert preserved() == before and sql(db, ledger) == history
+    failure.unlink()
+    inventory()
+    check("upgrade", target)
+    check("verify", target)
+    assert sql(db, "SELECT * FROM dreamspace_schema_history WHERE version<=59 ORDER BY version") == history
+    assert sql(db, "SELECT filename,sha256 FROM dreamspace_schema_history WHERE version=60") == (
+        v60.name + "|" + hashlib.sha256(v60.read_bytes()).hexdigest())
+    assert sql(db, """SELECT c.default_id=c.legacy_id,a.enabled,a.current_version,v.display_name,v.reference_image,
+        n.base_url,n.credential_id=e.credential_id FROM image_catalog c JOIN image_publications a ON a.id=c.legacy_id
+        JOIN image_publication_versions v ON v.publication_id=a.id AND v.version=a.current_version
+        JOIN image_publication_nodes n ON n.publication_id=a.id AND n.version=a.current_version
+        JOIN model_endpoints e ON e.id=n.endpoint_id""") == "t|t|1|GPT Image 2|t|https://example.invalid/v1|t"
+    assert sql(db, "SELECT image_pricing_snapshot IS NULL FROM generation_tasks WHERE idempotency_key='v60-fixture'") == "t"
+    after = [sql(db, "SELECT * FROM " + name + " ORDER BY 1") for name in (
+        "dreamspace_schema_history", "image_catalog", "image_publications", "image_publication_versions", "image_publication_nodes")]
+    check("upgrade", target)
+    sql(db, "ALTER INDEX generation_image_quote_uq RENAME TO fixture_quote")
+    assert "V60" in check("verify", target, fail=True)
+    sql(db, "ALTER INDEX fixture_quote RENAME TO generation_image_quote_uq")
+    v60.rename(work / v60.name)
+    inventory()
+    assert "数据库比本地迁移新" in check("verify", target, fail=True)
+    (work / v60.name).rename(v60)
+    inventory()
+    check("verify", target)
+    assert preserved() == before
+    assert after == [sql(db, "SELECT * FROM " + name + " ORDER BY 1") for name in (
+        "dreamspace_schema_history", "image_catalog", "image_publications", "image_publication_versions", "image_publication_nodes")]
+    direct = {"DATABASE_URL": "jdbc:postgresql://127.0.0.1:55493/" + v58_only}
+    check("upgrade", direct)
+    check("verify", direct)
+    assert sql(v58_only, "SELECT max(version) FROM dreamspace_schema_history") == "60"
+    assert sql(v58_only, "SELECT count(*) FROM model_presets") == "44"
+    assert sql(v58_only, "SELECT count(*) FROM image_publications") == "0"
+    print("PASS V58/V59 to V60: original model and rows preserved, empty placeholder, blocked active work, rollback/retry, drift and downgrade refusal")
+
+
+def check_v61_upgrade(work, sql, inventory, check, db, through_v60):
+    v61 = work / "database/migrations/V61__ordered_image_references.sql"
+    ledger = "SELECT * FROM dreamspace_schema_history ORDER BY version"
+    history = sql(db, ledger)
+    target = {"DATABASE_URL": "jdbc:postgresql://127.0.0.1:55493/" + db}
+    tables = ("users", "generation_tasks", "model_endpoints", "provider_credentials", "model_drafts",
+              "model_draft_versions", "image_publications", "image_publication_versions",
+              "image_publication_nodes", "image_catalog", "credit_accounts", "credit_transactions")
+    def snapshot():
+        return [sql(db, f"SELECT to_jsonb(r)-'reference_count' FROM {table} r ORDER BY 1") for table in tables]
+    before = snapshot()
+    (work / v61.name).rename(v61)
+    inventory()
+    sql(db, "UPDATE generation_tasks SET status='queued' WHERE idempotency_key='v60-fixture'")
+    assert "V61" in check("upgrade", target, fail=True)
+    sql(db, "UPDATE generation_tasks SET status='failed' WHERE idempotency_key='v60-fixture'")
+    assert sql(db, ledger) == history and snapshot() == before
+    failure = v61.parent / "V999__failure.sql"
+    failure.write_text("SELECT 1/0;")
+    inventory()
+    assert "V999" in check("upgrade", target, fail=True)
+    assert sql(db, "SELECT to_regclass('public.generation_task_references') IS NULL") == "t"
+    assert sql(db, ledger) == history and snapshot() == before
+    failure.unlink()
+    inventory()
+    check("upgrade", target)
+    check("verify", target)
+    assert sql(db, "SELECT * FROM dreamspace_schema_history WHERE version<=60 ORDER BY version") == history
+    assert sql(db, "SELECT filename,sha256 FROM dreamspace_schema_history WHERE version=61") == (
+        v61.name + "|" + hashlib.sha256(v61.read_bytes()).hexdigest())
+    assert sql(db, "SELECT reference_count IS NULL FROM generation_tasks WHERE idempotency_key='v60-fixture'") == "t"
+    assert sql(db, "SELECT count(*) FROM generation_task_references") == "0"
+    after = sql(db, ledger)
+    check("upgrade", target)
+    assert after == sql(db, ledger) and snapshot() == before
+    sql(db, "ALTER INDEX generation_task_references_upload_idx RENAME TO fixture_binding")
+    assert "V61" in check("verify", target, fail=True)
+    sql(db, "ALTER INDEX fixture_binding RENAME TO generation_task_references_upload_idx")
+    v61.rename(work / v61.name)
+    inventory()
+    assert "数据库比本地迁移新" in check("verify", target, fail=True)
+    (work / v61.name).rename(v61)
+    inventory()
+    check("verify", target)
+    indirect = {"DATABASE_URL": "jdbc:postgresql://127.0.0.1:55493/" + through_v60}
+    check("upgrade", indirect)
+    check("verify", indirect)
+    assert sql(through_v60, "SELECT max(version) FROM dreamspace_schema_history") == "61"
+    assert sql(through_v60, "SELECT count(*) FROM image_publications") == "0"
+    print("PASS V59 via V60 and V60 to V61: history, ownership, active work, rollback/retry, drift and downgrade refusal")
+
+
+def check_v62_upgrade(work, sql, inventory, check, db, indirect):
+    v62 = work / "database/migrations/V62__gpt_image_profiles.sql"
+    target = {"DATABASE_URL": "jdbc:postgresql://127.0.0.1:55493/" + db}
+    ledger = "SELECT * FROM dreamspace_schema_history ORDER BY version"
+    history = sql(db, ledger)
+    tables = ("model_presets", "model_drafts", "model_draft_versions", "model_draft_prices",
+              "image_publications", "image_publication_versions", "image_publication_nodes", "image_catalog",
+              "generation_tasks", "generation_task_references", "credit_accounts", "credit_transactions")
+    def snapshot():
+        return [sql(db, f"SELECT to_jsonb(r) FROM {table} r ORDER BY 1") for table in tables]
+    before = snapshot()
+    (work / v62.name).rename(v62)
+    inventory()
+    sql(db, "UPDATE generation_tasks SET status='reviewing' WHERE idempotency_key='v60-fixture'")
+    assert "V62" in check("upgrade", target, fail=True)
+    sql(db, "UPDATE generation_tasks SET status='failed' WHERE idempotency_key='v60-fixture'")
+    assert history == sql(db, ledger) and before == snapshot()
+    failure = v62.parent / "V999__failure.sql"
+    failure.write_text("SELECT 1/0;")
+    inventory()
+    assert "V999" in check("upgrade", target, fail=True)
+    assert history == sql(db, ledger) and before == snapshot()
+    family = """SELECT conname FROM pg_constraint WHERE conrelid='public.image_publication_versions'::regclass
+                AND conname IN ('image_publication_profile_ck','image_publication_family_ck') AND convalidated"""
+    assert sql(db, family) == "image_publication_family_ck"
+    failure.unlink()
+    inventory()
+    check("upgrade", target)
+    check("verify", target)
+    assert sql(db, family) == "image_publication_profile_ck"
+    assert sql(db, "SELECT * FROM dreamspace_schema_history WHERE version<=61 ORDER BY version") == history
+    assert sql(db, "SELECT filename,sha256 FROM dreamspace_schema_history WHERE version=62") == (
+        v62.name + "|" + hashlib.sha256(v62.read_bytes()).hexdigest())
+    after = sql(db, ledger)
+    check("upgrade", target)
+    assert after == sql(db, ledger) and before == snapshot()
+    sql(db, """ALTER TABLE image_publication_versions RENAME CONSTRAINT image_publication_profile_ck TO fixture_profile;
+        ALTER TABLE image_publication_versions ADD CONSTRAINT image_publication_profile_ck CHECK (true)""")
+    assert "V62" in check("verify", target, fail=True)
+    sql(db, """ALTER TABLE image_publication_versions DROP CONSTRAINT image_publication_profile_ck;
+        ALTER TABLE image_publication_versions RENAME CONSTRAINT fixture_profile TO image_publication_profile_ck""")
+    v62.rename(work / v62.name)
+    inventory()
+    assert "数据库比本地迁移新" in check("verify", target, fail=True)
+    (work / v62.name).rename(v62)
+    inventory()
+    check("verify", target)
+    other = {"DATABASE_URL": "jdbc:postgresql://127.0.0.1:55493/" + indirect}
+    check("upgrade", other)
+    check("verify", other)
+    assert sql(indirect, "SELECT max(version) FROM dreamspace_schema_history") == "62"
+    assert sql(indirect, "SELECT count(*) FROM image_publications") == "0"
+    print("PASS V61 to V62: preserved data, drain, atomic retry, same-name drift, downgrade refusal and idempotence")
+
+
+def check_media_upgrade(work, sql, inventory, check, db, indirect, version):
+    label = f"V{version}"
+    clip = version == 64
+    file = "V64__private_video_jobs.sql" if clip else "V63__ordered_image_units.sql"
+    added = ("media_type video_publication_id video_publication_version video_quote_id video_model_name "
+             "video_parameters clip_count duration_seconds cover_key cover_size duration_ms video_codec audio_codec"
+             if clip else "per_image unit_index")
+    removed = " - ".join(f"'{col}'" for col in added.split())
+    trigger = "generation_assets {} TRIGGER video_asset_guard" if clip else "generation_tasks {} TRIGGER generation_image_profile_guard"
+    jobs = "video_jobs" if clip else "generation_image_units"
+    if version == 65:
+        file = "V65__managed_model_presets.sql"
+        removed = "'binding' - 'custom_template'"
+        trigger = "image_publication_versions {} TRIGGER image_preset_binding_guard"
+        jobs = "model_preset_audits"
+    if version == 66:
+        file = "V66__model_ids_and_archives.sql"
+        removed = "'__none__'"
+        trigger = "models {} TRIGGER model_archived_write_guard"
+        jobs = "model_archives"
+    if version == 67:
+        file = "V67__relay_media_contracts.sql"
+        removed = "'__none__'"
+        trigger = "generation_tasks {} TRIGGER video_task_contract_guard"
+        jobs = "model_draft_preset_history"
+    migration = work / "database/migrations" / file
+    direct = {"DATABASE_URL": "jdbc:postgresql://127.0.0.1:55493/" + db}
+    ledger = "SELECT * FROM dreamspace_schema_history ORDER BY version"
+    def snapshot():
+        return [sql(db, f"SELECT to_jsonb(r) - {removed} FROM {table} r ORDER BY 1")
+                for table in ("model_presets", "model_drafts", "model_draft_versions", "model_draft_prices",
+                              "image_publications", "image_publication_versions", "image_publication_nodes",
+                              "image_catalog", "generation_tasks", "task_attempts", "generation_assets",
+                              "generation_task_references", "credit_accounts", "credit_transactions")]
+    before, history = snapshot(), sql(db, ledger)
+    (work / migration.name).rename(migration)
+    inventory()
+    sql(db, "UPDATE generation_tasks SET status='reviewing' WHERE idempotency_key='v60-fixture'")
+    assert label in check("upgrade", direct, fail=True)
+    sql(db, "UPDATE generation_tasks SET status='failed' WHERE idempotency_key='v60-fixture'")
+    assert history == sql(db, ledger) and before == snapshot()
+    failure = migration.parent / "V999__failure.sql"
+    failure.write_text("SELECT 1/0;")
+    inventory()
+    assert "V999" in check("upgrade", direct, fail=True)
+    assert history == sql(db, ledger) and before == snapshot()
+    assert sql(db, f"SELECT to_regclass('public.{jobs}') IS NULL") == "t"
+    failure.unlink()
+    inventory()
+    check("upgrade", direct)
+    check("verify", direct)
+    assert sql(db, f"SELECT * FROM dreamspace_schema_history WHERE version<{version} ORDER BY version") == history
+    assert sql(db, f"SELECT filename,sha256 FROM dreamspace_schema_history WHERE version={version}") == (
+        migration.name + "|" + hashlib.sha256(migration.read_bytes()).hexdigest())
+    assert sql(db, f"SELECT count(*) FROM {jobs}") == "0"
+    after = sql(db, ledger)
+    check("upgrade", direct)
+    assert after == sql(db, ledger) and before == snapshot()
+    sql(db, "ALTER TABLE " + trigger.format("DISABLE"))
+    assert label in check("verify", direct, fail=True)
+    sql(db, "ALTER TABLE " + trigger.format("ENABLE"))
+    migration.rename(work / migration.name)
+    inventory()
+    assert "数据库比本地迁移新" in check("verify", direct, fail=True)
+    (work / migration.name).rename(migration)
+    inventory()
+    check("verify", direct)
+    other = {"DATABASE_URL": "jdbc:postgresql://127.0.0.1:55493/" + indirect}
+    check("upgrade", other)
+    check("verify", other)
+    assert sql(indirect, "SELECT max(version) FROM dreamspace_schema_history") == str(version)
+    assert sql(indirect, "SELECT count(*) FROM image_publications") == "0"
+    if version == 65:
+        assert sql(db, "SELECT count(*) FROM model_preset_heads") == "44"
+        sql(db, """INSERT INTO model_presets(code,version,media,source_name,definition,binding)
+             SELECT 'Pfixture',1,media,'Fixture',jsonb_set(definition,'{fields,count}','["1"]'),
+              '{"provider":"demo","template":"V11","models":{"first":"preview"},"choices":[{"id":"first"}]}'::jsonb
+             FROM model_presets WHERE code='V11' AND version=1;
+             INSERT INTO model_preset_heads(code,current_version) VALUES('Pfixture',1);
+             UPDATE model_preset_heads SET archived=true,revision=2 WHERE code='V11'""")
+        check("verify", direct)
+        check("upgrade", direct)
+        assert sql(db, "SELECT count(*) FROM model_preset_heads WHERE archived") == "1"
+    print(f"PASS V{version-1} to {label}: history, drain, atomic retry, disabled guard, downgrade refusal and idempotence")
+
+
+def check_v68_upgrade(work, sql, inventory, check, db, indirect):
+    # V68 is additive: keep unresolved reservations intact, even without a retrievable URL.
+    migration = work / "database/migrations/V68__image_result_receipts.sql"
+    target = {"DATABASE_URL": "jdbc:postgresql://127.0.0.1:55493/" + db}
+    sql(db, """UPDATE generation_tasks SET status='reconciliation_required' WHERE idempotency_key='v60-fixture';
+               INSERT INTO generation_reconciliations(task_id,deadline_at,next_check_at)
+               SELECT id,now()+interval '15 min',now() FROM generation_tasks WHERE idempotency_key='v60-fixture'""")
+    def snapshot():
+        return [sql(db, f"SELECT to_jsonb(r) FROM {table} r ORDER BY 1")
+                for table in ("generation_tasks", "generation_reconciliations", "generation_image_units",
+                              "task_attempts", "generation_assets", "credit_accounts", "credit_transactions")]
+    before = snapshot()
+    assert sql(db, "SELECT count(*) FROM generation_reconciliations") != "0"
+    (work / migration.name).rename(migration)
+    failure = migration.parent / "V999__failure.sql"
+    failure.write_text("SELECT 1/0;")
+    inventory()
+    assert "V999" in check("upgrade", target, fail=True)
+    assert sql(db, "SELECT max(version) FROM dreamspace_schema_history") == "67"
+    assert sql(db, "SELECT to_regclass('public.generation_image_receipts') IS NULL") == "t"
+    assert snapshot() == before
+    failure.unlink()
+    inventory()
+    check("upgrade", target)
+    history = sql(db, "SELECT * FROM dreamspace_schema_history ORDER BY version")
+    check("verify", target)
+    check("upgrade", target)
+    assert sql(db, "SELECT * FROM dreamspace_schema_history ORDER BY version") == history
+    assert sql(db, "SELECT count(*) FROM generation_image_receipts") == "0" and snapshot() == before
+    sql(db, "ALTER TABLE generation_image_receipts RENAME COLUMN encrypted_result TO missing_receipt")
+    assert "V68" in check("verify", target, fail=True)
+    sql(db, "ALTER TABLE generation_image_receipts RENAME COLUMN missing_receipt TO encrypted_result")
+    migration.rename(work / migration.name)
+    inventory()
+    assert "数据库比本地迁移新" in check("verify", target, fail=True)
+    (work / migration.name).rename(migration)
+    inventory()
+    check("verify", target)
+    other = {"DATABASE_URL": "jdbc:postgresql://127.0.0.1:55493/" + indirect}
+    check("upgrade", other)
+    check("verify", other)
+    assert sql(indirect, "SELECT max(version) FROM dreamspace_schema_history") == "68"
+    print("PASS V67 to V68: existing pending reconciliation unchanged, no invented receipts, rollback,"
+          " drift, repeat, downgrade refusal and older-version upgrade")
+
+
+def check_v69_upgrade(work, sql, inventory, check, db, indirect):
+    migration = work / "database/migrations/V69__media_and_model_management.sql"
+    target = {"DATABASE_URL": "jdbc:postgresql://127.0.0.1:55493/" + db}
+    def snapshot():
+        return [sql(db, f"SELECT to_jsonb(r) FROM {table} r ORDER BY 1")
+                for table in ("generation_tasks", "generation_reconciliations", "generation_assets",
+                              "credit_accounts", "credit_transactions", "generation_image_receipts",
+                              "model_draft_prices", "image_publications", "video_publications")]
+    before = snapshot()
+    (work / migration.name).rename(migration)
+    failure = migration.parent / "V999__failure.sql"
+    failure.write_text("SELECT 1/0;")
+    inventory()
+    assert "V999" in check("upgrade", target, fail=True)
+    assert sql(db, "SELECT max(version) FROM dreamspace_schema_history") == "68"
+    assert sql(db, "SELECT to_regclass('public.model_transfer_previews') IS NULL") == "t"
+    assert snapshot() == before
+    failure.unlink()
+    inventory()
+    check("upgrade", target)
+    history = sql(db, "SELECT * FROM dreamspace_schema_history ORDER BY version")
+    check("verify", target)
+    check("upgrade", target)
+    assert sql(db, "SELECT * FROM dreamspace_schema_history ORDER BY version") == history
+    assert snapshot() == before
+    assert sql(db, """SELECT r.code FROM roles r JOIN role_permissions rp ON r.id=rp.role_id
+                   JOIN permissions p ON rp.permission_id=p.id WHERE p.code='models.transfer'""") == "SUPER_ADMIN"
+    sql(db, "ALTER TABLE model_transfer_previews RENAME TO missing_preview")
+    assert "V69" in check("verify", target, fail=True)
+    sql(db, "ALTER TABLE missing_preview RENAME TO model_transfer_previews")
+    migration.rename(work / migration.name)
+    inventory()
+    assert "数据库比本地迁移新" in check("verify", target, fail=True)
+    (work / migration.name).rename(migration)
+    inventory()
+    check("verify", target)
+    older = {"DATABASE_URL": "jdbc:postgresql://127.0.0.1:55493/" + indirect}
+    check("upgrade", older)
+    check("verify", older)
+    assert sql(indirect, "SELECT max(version) FROM dreamspace_schema_history") == "69"
+    print("PASS V68 to V69: private tasks and pricing preserved, migration permission, rollback, drift, repeat and downgrade refusal")
+
+
 def test(release, helper):
     assert os.environ.get("PGHOST") == "127.0.0.1" and os.environ.get("PGPORT") == "55493"
     assert os.environ.get("PGDATABASE") in ("dshost", "dsverify")
@@ -496,6 +921,13 @@ def test(release, helper):
         results = [p.communicate(timeout=120)[0] for p in (first, second)]
         assert not first.returncode and not second.returncode, results
         assert sql(db, "SELECT count(*) FROM dreamspace_schema_history") == str(expected)
+        latest = sql(db, "SELECT max(version) FROM dreamspace_schema_history")
+        summary = f"已核对 {expected} 个迁移，最高 V{latest}，本次新增"
+        assert sum(f"{summary} {expected} 个" in output for output in results) == 1
+        assert sum(f"{summary} 0 个" in output for output in results) == 1
+        assert f"{summary} 0 个" in check("verify")
+        assert sql(db, "SELECT count(*) FROM image_publications") == "0"
+        assert sql(db, "SELECT count(*) FROM image_catalog WHERE singleton AND default_id IS NULL AND legacy_id IS NULL") == "1"
         assert sql(db, "SELECT count(*) FROM ai_tag_model_config WHERE id=1 AND provider_code='' AND encrypted_api_key IS NULL") == "1"
         assert sql(db, """SELECT to_regclass('public.ai_tag_model_configs') IS NOT NULL
             AND to_regclass('public.ai_tag_model_configs_audits') IS NOT NULL""") == "t"
@@ -609,6 +1041,14 @@ def test(release, helper):
         check_v56_upgrade(work, sql, inventory, check, v52_db)
         check_v57_upgrade(work, sql, inventory, check, v52_db)
         check_v58_upgrade(work, sql, inventory, check, v52_db)
+        v58_only = check_v59_upgrade(work, sql, inventory, check, v52_db)
+        check_v60_upgrade(work, sql, inventory, check, v52_db, v58_only)
+        check_v61_upgrade(work, sql, inventory, check, v52_db, v58_only)
+        check_v62_upgrade(work, sql, inventory, check, v52_db, v58_only)
+        for version in (63, 64, 65, 66, 67):
+            check_media_upgrade(work, sql, inventory, check, v52_db, v58_only, version)
+        check_v68_upgrade(work, sql, inventory, check, v52_db, v58_only)
+        check_v69_upgrade(work, sql, inventory, check, v52_db, v58_only)
 
 
 if __name__ == "__main__":

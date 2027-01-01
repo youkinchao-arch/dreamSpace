@@ -2,6 +2,7 @@ package com.dreamspace.shared.credits;
 
 import com.dreamspace.shared.images.GptImage2Parameters;
 import com.dreamspace.shared.images.ImagePayloadValidator;
+import com.dreamspace.shared.images.ImageDownloadStatus;
 import com.dreamspace.shared.storage.ObjectStorage;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -53,8 +54,11 @@ public final class GenerationReconciliationService {
 
   public enum Outcome { RELEASED, RECOVERED, WAITING, ALREADY_HANDLED }
   public record Decision(UUID userId, long points, String operator, String reason) {}
-  private record Task(UUID user, int count, long points, boolean scheduled, boolean due, boolean html) {}
-  private record Asset(int index, String key, ImagePayloadValidator.ImageMetadata metadata) {}
+  private record Task(UUID user, int count, long points, boolean scheduled, boolean due, boolean html, boolean units,
+                      String receipt, String failure, int returned) {
+    boolean downloading() { return receipt!=null && !"expired".equals(receipt) && !"downloaded".equals(receipt); }
+  }
+  private record Asset(int index, String key, ImagePayloadValidator.ImageMetadata metadata,String digest) {}
 
   public static final class Blocked extends RuntimeException {
     private final String kind;
@@ -87,33 +91,46 @@ public final class GenerationReconciliationService {
   private Task current(UUID id, boolean lock) {
     var rows = jdbc.query("""
         select t.user_id,t.image_count,t.reserved_points,r.task_id is not null,
-               r.deadline_at <= now(),r.invalid_html
+               r.deadline_at <= now(),r.invalid_html,t.per_image,d.state,d.failure_code,a.upstream_image_count
         from generation_tasks t left join generation_reconciliations r on r.task_id=t.id
-        where t.id=? and t.status='reconciliation_required' and t.claim_token is null and r.resolved_at is null
+        left join generation_image_receipts d on d.task_id=t.id
+        left join task_attempts a on a.task_id=t.id and a.attempt_no=d.attempt_no
+        where t.id=? and t.media_type='image' and t.status='reconciliation_required' and t.claim_token is null and r.resolved_at is null
         """ + (lock ? " for update of t" : ""),
         (rs, n) -> new Task(rs.getObject(1,UUID.class), rs.getInt(2), rs.getLong(3),
-            rs.getBoolean(4), rs.getBoolean(5), rs.getBoolean(6)), id);
+            rs.getBoolean(4), rs.getBoolean(5), rs.getBoolean(6), rs.getBoolean(7),rs.getString(8),rs.getString(9),rs.getInt(10)), id);
     return rows.isEmpty() ? null : rows.getFirst();
   }
 
   private Outcome reconcile(UUID id, Decision decision) {
     Task before = current(id, false);
     if (before == null || decision == null && !before.scheduled()) return Outcome.ALREADY_HANDLED;
+    if (before.downloading() || decision!=null && "downloaded".equals(before.receipt())) {
+      if (decision!=null) throw new Blocked("changed");
+      return Outcome.WAITING;
+    }
     if (decision != null && (!before.user().equals(decision.userId()) || before.points() != decision.points()
         || before.scheduled() && !before.due())) throw new Blocked("changed");
     if (before.count() < 1 || before.count() > 8) throw new Blocked("assets");
-    List<Asset> found = inspect(id, before.count(), decision != null);
+    List<Asset> found = inspect(id, before.count(), decision != null && !before.units());
     return tx.execute(ignored -> {
       // Session removal and new reservations lock the account first as well.
       if (jdbc.queryForList("select user_id from credit_accounts where user_id=? for update", before.user()).isEmpty())
         throw new Blocked("ledger");
       Task task = current(id, true);
       if (task == null) return Outcome.ALREADY_HANDLED;
+      if (task.downloading() || !java.util.Objects.equals(before.receipt(),task.receipt())) throw new Blocked("changed");
       if (!before.user().equals(task.user()) || task.points()!=before.points() || task.count()!=before.count()
-          || task.scheduled()!=before.scheduled()) throw new Blocked("ledger");
+          || task.units()!=before.units() || task.scheduled()!=before.scheduled()) throw new Blocked("ledger");
       validateAssets(id, found);
       // Existing asset rows are never discarded. A partial object set gets the whole recovery window.
-      if (decision == null && !before.due() && found.size() < task.count()) {
+      if (task.units()) reconcileUnits(id,task.count(),found,decision!=null,task.due() && "expired".equals(task.receipt()));
+      else if ("downloaded".equals(task.receipt())) {
+        // The relay may have returned fewer items than were requested. Every acknowledged
+        // position must exist; never consider a missing stored result a safe release.
+        if (task.returned()<1 || task.returned()>task.count() || found.size()!=task.returned()
+            || found.stream().anyMatch(asset->asset.index()>=task.returned())) throw new Blocked("assets");
+      } else if (decision == null && !before.due() && found.size() < task.count()) {
         jdbc.update("update generation_reconciliations set next_check_at=deadline_at,issue=null where task_id=?", id);
         return Outcome.WAITING;
       }
@@ -125,8 +142,15 @@ public final class GenerationReconciliationService {
         case "invalid_html" -> "上游返回网页，未取得图片，已释放预占";
         default -> "核对到期，未取得图片，已释放预占";
       };
+      if (task.receipt()!=null) {
+        boolean missing="expired".equals(task.receipt()) && found.size()<task.count();
+        String note=missing?"上游已返回链接，取图到期："+ImageDownloadStatus.reason(task.failure()):null;
+        if (decision==null) reason=missing?note+(recovered?"；已取回的图片按审核规则结算":"；未交付，已释放预占")
+            :"已取回原图，按审核规则结算";
+        jdbc.update("update generation_tasks set failure_reason=? where id=?",note,id);
+      }
       if (recovered) {
-        restore(id, found);
+        restore(id, found,task.units());
       } else {
         settlement.releaseUnconfirmed(id);
       }
@@ -193,8 +217,8 @@ public final class GenerationReconciliationService {
           if (manual || seen) throw new Blocked("assets");
           seen = true;
           try (var input = storage.get(key)) {
-            var metadata = ImagePayloadValidator.validate(input.readNBytes(GptImage2Parameters.MAX_REFERENCE_BYTES+1));
-            result.add(new Asset(index, key, metadata));
+            var bytes=input.readNBytes(GptImage2Parameters.MAX_REFERENCE_BYTES+1);
+            result.add(new Asset(index, key, ImagePayloadValidator.validate(bytes),digest(bytes)));
           }
         }
       }
@@ -239,7 +263,53 @@ public final class GenerationReconciliationService {
     return saved instanceof Number number && number.longValue() != actual;
   }
 
-  private void restore(UUID id, List<Asset> assets) {
+  /** A timeout is not proof that an individual send failed. Only matching stored bytes
+   * or a privileged manual decision may close it. Never resume the cancelled tail. */
+  private void reconcileUnits(UUID id,int count,List<Asset> found,boolean manual,boolean expired) {
+    var units=jdbc.queryForList("""
+        select u.unit_index,u.state,u.object_key,u.object_digest,u.attempt_no,a.unit_index attempted_index
+        from generation_image_units u left join task_attempts a on a.task_id=u.task_id and a.attempt_no=u.attempt_no
+        where u.task_id=? order by u.unit_index for update of u
+        """,id);
+    if (units.size()!=count) throw new Blocked("assets");
+    for (int i=0;i<count;i++) {
+      var unit=units.get(i);
+      int index=((Number)unit.get("unit_index")).intValue();
+      if (index!=i || unit.get("attempt_no")!=null && !unit.get("unit_index").equals(unit.get("attempted_index")))
+        throw new Blocked("assets");
+      String state=(String)unit.get("state");
+      var asset=found.stream().filter(a->a.index()==index).findFirst().orElse(null);
+      if (asset!=null) {
+        if (!("unknown".equals(state) || "stored".equals(state)) || !asset.key().equals(unit.get("object_key"))
+            || !asset.digest().equals(unit.get("object_digest"))) throw new Blocked("assets");
+        if ("unknown".equals(state)) {
+          jdbc.update("update generation_image_units set state='stored',updated_at=now() where task_id=? and unit_index=?",id,index);
+          jdbc.update("""
+              update task_attempts set lifecycle_state='assets_persisted',persistence_error=null
+              where task_id=? and attempt_no=? and unit_index=?
+              """,id,unit.get("attempt_no"),index);
+        }
+      } else if ("unknown".equals(state)) {
+        // Only the exact, acknowledged, expired link may close an undelivered unit.
+        // An old HTTP status, or a different attempt on the same task, is never sufficient.
+        if (!manual && !(expired && Boolean.TRUE.equals(jdbc.queryForObject("""
+            select exists(select 1 from generation_image_receipts d join task_attempts a
+              on a.task_id=d.task_id and a.attempt_no=d.attempt_no
+              where d.task_id=? and d.attempt_no=? and a.unit_index=? and d.state='expired'
+                and a.response_status between 200 and 299 and a.upstream_image_count=1
+                and a.lifecycle_state in ('response_received','assets_persisting'))
+            """,Boolean.class,id,unit.get("attempt_no"),index)))) throw new Blocked("unit");
+        jdbc.update("update generation_image_units set state='failed',updated_at=now() where task_id=? and unit_index=?",id,index);
+      } else if (!"failed".equals(state) && !"cancelled".equals(state)) throw new Blocked("assets");
+    }
+  }
+
+  private static String digest(byte[] bytes) {
+    try { return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes)); }
+    catch (java.security.NoSuchAlgorithmException missing) { throw new IllegalStateException(missing); }
+  }
+
+  private void restore(UUID id, List<Asset> assets,boolean units) {
     for (Asset asset : assets) {
       var info = asset.metadata();
       jdbc.update("""
@@ -251,7 +321,7 @@ public final class GenerationReconciliationService {
           """, id, asset.index(), asset.key(), info.contentType(), info.width(), info.height(), info.byteSize());
     }
     jdbc.update("update generation_tasks set status='reviewing',updated_at=now() where id=?", id);
-    jdbc.update("""
+    if (!units) jdbc.update("""
         update task_attempts set lifecycle_state='assets_persisted'
         where task_id=? and attempt_no=(select max(attempt_no) from task_attempts where task_id=?)
         """, id, id);
