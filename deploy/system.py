@@ -14,7 +14,7 @@ import uuid
 from build import (BASE_ENV, BOOT, CHECKER, HOME, RELEASES, account, as_user, directory, jar_path,
                    sha, verify_release)
 from gateway import gateway, user_browser_origin
-from settings import (ADMIN, ADMIN_SITE, DEFAULTS, DEPENDENCIES, PORTS, ROLES, Problem, atomic, common_env, lines,
+from settings import (ADMIN, ADMIN_SITE, DEFAULTS, DEPENDENCIES, PORTS, ROLES, VIDEO_TOOLS, Problem, atomic, common_env, lines,
                       read, require, service_env, systemd_lines, validate)
 
 ETC = Path("/etc/dreamspace")
@@ -26,7 +26,7 @@ IDENTITY = ETC / "identity.env"
 UNITS = Path("/etc/systemd/system")
 GATEWAYS = HOME / "gateways"
 MANAGED = "# Managed by Dream Space host installer\n"
-SETTINGS = DEPENDENCIES + ADMIN + tuple(DEFAULTS) + tuple(ADMIN_SITE)
+SETTINGS = DEPENDENCIES + ADMIN + tuple(DEFAULTS) + tuple(ADMIN_SITE) + VIDEO_TOOLS
 
 
 def host_check(release, config, keys, mode):
@@ -350,14 +350,27 @@ def start_version(version, keys):
     return config
 
 
-def recover(keys):
-    """Rollback an interrupted activation. The state pointer changes only after checks pass."""
+def recover(keys, *, resume=False):
+    """Recover only compatible services. A committed migration requires the verified candidate."""
     current, previous = state()
     pending = json.loads(SWITCHING.read_text())
     if current and pending["candidate"] == current.name:
         _, cfg = checked(current, keys)
         atomic(EDIT, lines(cfg))
         SWITCHING.unlink()
+        if pending.get("migrated_from"):
+            (ETC / "initial-admin.pending").unlink(missing_ok=True)
+        return
+    if pending.get("migrated_from"):
+        require(current and pending["migrated_from"] == current.name, "切换起点不匹配，请核对版本和账本")
+        require(resume, "数据库已升级，不能回退旧程序。请排除启动故障后执行 sudo ./install.sh 重试原候选版本")
+        candidate = VERSIONS / pending["candidate"]
+        release, cfg = checked(candidate, keys)
+        require(validate(read(EDIT, SETTINGS), keys["DS_ROLE"]) == cfg, "切换中配置已变更，请先恢复本次升级配置")
+        host_check(release, cfg, keys, "verify")
+        print("数据库已升级，正在重试已核验的原候选版本。", flush=True)
+        activate(candidate, keys, migrated=True, bootstrap_admin=pending.get("bootstrap_admin", False))
+        (ETC / "initial-admin.pending").unlink(missing_ok=True)
         return
     names = services(keys["DS_ROLE"])
     own_units(names)
@@ -421,7 +434,7 @@ def admin_bootstrap_smoke(config):
     print("新管理员登录、会话、审计、退出和失效检查通过。")
 
 
-def activate(version, keys, *, bootstrap_admin=False):
+def activate(version, keys, *, bootstrap_admin=False, migrated=False):
     current, _ = state()
     names = services(keys["DS_ROLE"])
     own_units(names)
@@ -431,7 +444,11 @@ def activate(version, keys, *, bootstrap_admin=False):
     web = unit_name("gateway")
     if current and web in names and systemctl("is-active", "--quiet", web, check=False).returncode == 0:
         systemctl("reset-failed", web)
-    atomic(SWITCHING, json.dumps({"candidate": version.name}))
+    marker = {"candidate": version.name}
+    if migrated:
+        require(current and current != version, "迁移切换缺少原版本")
+        marker.update(migrated_from=current.name, bootstrap_admin=bool(bootstrap_admin))
+    atomic(SWITCHING, json.dumps(marker))
     try:
         if current:
             systemctl("stop", *names)
@@ -441,6 +458,10 @@ def activate(version, keys, *, bootstrap_admin=False):
         atomic(EDIT, lines(cfg))
         atomic(STATE, json.dumps({"current": version.name, "previous": current.name if current else None}))
         SWITCHING.unlink()
-    except (Exception, KeyboardInterrupt):
+    except (Exception, KeyboardInterrupt) as error:
+        if migrated and state()[0] != version:
+            systemctl("stop", *names)
+            detail = str(error) if isinstance(error, Problem) else type(error).__name__
+            raise Problem(f"数据库已升级，服务切换未完成（{detail}）。保持停写，排除故障后执行 sudo ./install.sh 重试原候选版本") from error
         recover(keys)
         raise

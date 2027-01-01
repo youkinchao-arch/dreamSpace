@@ -172,7 +172,7 @@ class GenerationReviewHttpTest {
         .header("Authorization", "Bearer write-token")
         .contentType("application/json").content("{\"assetIds\":[]}"))
         .andExpect(status().isBadRequest())
-        .andExpect(jsonPath("$.message").value("请选择 1 至 500 张图片"));
+        .andExpect(jsonPath("$.message").value("请选择 1 至 500 件作品"));
     verifyNoInteractions(jdbc);
   }
 
@@ -213,5 +213,22 @@ class GenerationReviewHttpTest {
         .header("Authorization", "Bearer valid"))
         .andExpect(status().isNoContent());
     verify(jdbc).update("delete from inspiration_items where id=?", inspirationId);
+  }
+
+  @Test void retryOnlyAcceptsGenerationWritersAndAnExactNonNegativeRevision() throws Exception {
+    String path="/api/admin/generation/tasks/"+TASK_ID+"/retry-download";
+    mvc.perform(post(path).contentType("application/json").content("{\"revision\":0}"))
+        .andExpect(status().isUnauthorized());
+    when(auth.require("viewer")).thenReturn(new AdminAuthService.Session("E1",
+        java.time.Instant.now().plusSeconds(60),new String[]{"generation.read","entitlements.write"}));
+    mvc.perform(post(path).header("Authorization","Bearer viewer").contentType("application/json").content("{\"revision\":0}"))
+        .andExpect(status().isForbidden());
+    when(auth.require("writer")).thenReturn(new AdminAuthService.Session("E2",
+        java.time.Instant.now().plusSeconds(60),new String[]{"generation.write"}));
+    for (String input:List.of("{}","{\"revision\":-1}","{\"revision\":0,\"url\":\"https://test.invalid/\"}",
+        "{\"revision\":0.91}","{\"revision\":9999999999}","{\"revision\":\"0\"}"))
+      mvc.perform(post(path).header("Authorization","Bearer writer").contentType("application/json").content(input))
+          .andExpect(status().isBadRequest());
+    verifyNoInteractions(jdbc,storage);
   }
 }

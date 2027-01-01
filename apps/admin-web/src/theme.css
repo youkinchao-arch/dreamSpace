@@ -412,21 +412,21 @@
 #app .app-shell .inspiration-specs { display: flex; flex-direction: column; gap: 5px; font-size: 12px; line-height: 1.5; }
 
 #app .app-shell .panel:has(.modelGroups) table { min-width: 980px; }
-#app .app-shell .panel:has(.switch) table { min-width: 980px; table-layout: fixed; }
-#app .app-shell .panel:has(.switch) th:nth-child(1),
-#app .app-shell .panel:has(.switch) td:nth-child(1) { width: 190px; }
-#app .app-shell .panel:has(.switch) th:nth-child(2),
-#app .app-shell .panel:has(.switch) td:nth-child(2) { width: 120px; }
-#app .app-shell .panel:has(.switch) th:nth-child(3),
-#app .app-shell .panel:has(.switch) td:nth-child(3) { width: 190px; }
-#app .app-shell .panel:has(.switch) th:nth-child(4),
-#app .app-shell .panel:has(.switch) td:nth-child(4),
-#app .app-shell .panel:has(.switch) th:nth-child(5),
-#app .app-shell .panel:has(.switch) td:nth-child(5) { width: 120px; }
-#app .app-shell .panel:has(.switch) th:nth-child(6),
-#app .app-shell .panel:has(.switch) td:nth-child(6) { width: 80px; }
-#app .app-shell .panel:has(.switch) th:nth-child(7),
-#app .app-shell .panel:has(.switch) td:nth-child(7) { width: 180px; }
+#app .app-shell .panel:has(.switch):not(:where(.md-live)) table { min-width: 980px; table-layout: fixed; }
+#app .app-shell .panel:has(.switch):not(:where(.md-live)) th:nth-child(1),
+#app .app-shell .panel:has(.switch):not(:where(.md-live)) td:nth-child(1) { width: 190px; }
+#app .app-shell .panel:has(.switch):not(:where(.md-live)) th:nth-child(2),
+#app .app-shell .panel:has(.switch):not(:where(.md-live)) td:nth-child(2) { width: 120px; }
+#app .app-shell .panel:has(.switch):not(:where(.md-live)) th:nth-child(3),
+#app .app-shell .panel:has(.switch):not(:where(.md-live)) td:nth-child(3) { width: 190px; }
+#app .app-shell .panel:has(.switch):not(:where(.md-live)) th:nth-child(4),
+#app .app-shell .panel:has(.switch):not(:where(.md-live)) td:nth-child(4),
+#app .app-shell .panel:has(.switch):not(:where(.md-live)) th:nth-child(5),
+#app .app-shell .panel:has(.switch):not(:where(.md-live)) td:nth-child(5) { width: 120px; }
+#app .app-shell .panel:has(.switch):not(:where(.md-live)) th:nth-child(6),
+#app .app-shell .panel:has(.switch):not(:where(.md-live)) td:nth-child(6) { width: 80px; }
+#app .app-shell .panel:has(.switch):not(:where(.md-live)) th:nth-child(7),
+#app .app-shell .panel:has(.switch):not(:where(.md-live)) td:nth-child(7) { width: 180px; }
 #app .tag-analysis-settings #tag-analysis-hint,
 #app .tag-analysis-settings .meta { color: var(--text); }
 #app .tag-analysis-settings .settings-tag.active { background: var(--green-soft); color: var(--green); }

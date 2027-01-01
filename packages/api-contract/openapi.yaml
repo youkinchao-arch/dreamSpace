@@ -250,7 +250,7 @@ paths:
     get:
       operationId: userOwnCreations
       security: [{ bearerAuth: [] }]
-      description: Owner-only approved output images including private tasks. Excludes deleted tasks and physically deleted assets. One row per image. Filter and sort by image creation time, then asset ID descending. No storage keys or provider internals are returned. Total includes all matches before applying the cursor.
+      description: Owner-only approved images and videos including private tasks. Excludes deleted tasks and physically deleted assets. One row per asset. Filter and sort by asset creation time, then asset ID descending. No storage keys or provider internals are returned. Total includes all matches before applying the cursor.
       parameters:
         - { in: query, name: cursor, schema: { type: string, maxLength: 180 }, description: Opaque nextCursor from the previous page }
         - { in: query, name: limit, schema: { type: integer, default: 24, minimum: 1, maximum: 48 } }
@@ -393,17 +393,58 @@ paths:
         '200': { description: Private no-store ledger page, content: { application/json: { schema: { $ref: '#/components/schemas/UserCreditHistoryPage' } } } }
         '400': { description: Invalid cursor or page size }
         '401': { description: Authentication required }
+  /api/user/generation/models:
+    get:
+      operationId: listAvailableImageModels
+      security: [{ bearerAuth: [] }]
+      description: Published, enabled, routable offers. Media types have independent defaults. Default first, then operator order and stable public ID. No provider or credentials.
+      parameters:
+        - { in: query, name: mediaType, schema: { type: string, enum: [image, video], default: image } }
+        - { in: query, name: q, schema: { type: string, maxLength: 100 } }
+        - { in: query, name: offset, schema: { type: integer, minimum: 0, default: 0 } }
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
+      responses:
+        '200': { description: Current catalog page, content: { application/json: { schema: { oneOf: [{ $ref: '#/components/schemas/ImageModelPage' }, { $ref: '#/components/schemas/VideoModelPage' }] } } } }
+        '400': { description: Invalid filter or unsupported media }
+        '401': { description: Authentication required }
   /api/user/generation/options:
     get:
       operationId: getGenerationOptions
       security: [{ bearerAuth: [] }]
+      description: Video requires mediaType=video and modelId. Image requests without modelId retain the legacy route.
+      parameters:
+        - { in: query, name: mediaType, schema: { enum: [image, video], default: image } }
+        - { in: query, name: modelId, schema: { type: string, format: uuid } }
       responses:
         '200':
           description: Server-controlled user-facing generation options
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/GenerationOptions' }
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/GenerationOptions' }
+                  - { $ref: '#/components/schemas/ImageModelOptions' }
+                  - { $ref: '#/components/schemas/VideoModelOptions' }
+        '400': { description: Invalid model identifier }
+        '409': { description: MODEL_UNAVAILABLE }
         '401': { description: Authentication required }
+  /api/user/generation/quote:
+    post:
+      operationId: quoteImageGeneration
+      security: [{ bearerAuth: [] }]
+      description: Does not reserve credits. Missing prompt or reference returns an estimate without an actionable quote ID. Effective for up to five minutes and never beyond the next promotion boundary.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { oneOf: [{ $ref: '#/components/schemas/ImageQuoteInput' }, { $ref: '#/components/schemas/VideoQuoteInput' }] } } }
+      responses:
+        '200': { description: Effective options and tariff, content: { application/json: { schema: { oneOf: [{ $ref: '#/components/schemas/ImageQuote' }, { $ref: '#/components/schemas/VideoQuote' }] } } } }
+        '400': { description: Invalid or unsupported inputs }
+        '401': { description: Authentication required }
+        '404': { description: Missing or expired private reference }
+        '409': { description: MODEL_CHANGED or MODEL_UNAVAILABLE }
+        '415': { description: JSON required }
+        '429': { description: Quote rate limit }
+        '503': { description: Quote storage unavailable }
   /api/user/generation/reference-images:
     post:
       operationId: uploadGenerationReferenceImage
@@ -415,13 +456,32 @@ paths:
             schema:
               type: object
               required: [file]
+              dependentRequired:
+                modelId: [modelVersion, mode]
+                modelVersion: [modelId, mode]
+                mode: [modelId, modelVersion]
               properties:
-                file: { type: string, format: binary, description: One PNG/JPEG/WebP file, at most 49,000,000 bytes and 16,777,216 decoded pixels }
+                modelId: { type: string, format: uuid }
+                modelVersion: { type: string }
+                mode: { enum: [reference, first, single] }
+                file: { type: string, format: binary, description: 'One private file subject to selected mode limits; 49 MB for legacy GPT and at most 10 MB per file for supported image and video presets. Use first or single for video; no mediaType form part.' }
       responses:
         '201': { description: Private temporary image reference, content: { application/json: { schema: { $ref: '#/components/schemas/GenerationReferenceImage' } } } }
         '400': { description: Unsupported/corrupt image, excess size or dimensions }
         '401': { description: Authentication required }
-        '503': { description: Configured GPT Image 2 route unavailable }
+        '409': { description: Model version changed or unavailable }
+        '503': { description: Legacy GPT route or reference capability unavailable }
+  /api/user/generation/reference-images/{id}/metadata:
+    get:
+      operationId: getOwnedReferenceMetadata
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: query, name: mediaType, schema: { enum: [image, video], default: image }, description: Video metadata respects EXIF orientation }
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Owner-only file metadata for model switching, content: { application/json: { schema: { $ref: '#/components/schemas/ImageReferenceMetadata' } } } }
+        '401': { description: Authentication required }
+        '404': { description: Missing, expired or foreign reference }
   /api/user/generation/reference-images/{id}:
     get:
       operationId: getGenerationReferenceImage
@@ -445,6 +505,7 @@ paths:
   /api/user/generation/tasks:
     post:
       operationId: createGenerationTask
+      description: Submit the quote input unchanged with quoteId and an idempotency key. Retry an uncertain outcome with the original key and payload. Receipts survive a changed or disabled offer. Never submit supplier or price fields.
       security: [{ bearerAuth: [] }]
       parameters:
         - in: header
@@ -455,7 +516,7 @@ paths:
         required: true
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/CreateGenerationTaskRequest' }
+            schema: { oneOf: [{ $ref: '#/components/schemas/CreateGenerationTaskRequest' }, { $ref: '#/components/schemas/CreateVideoTaskRequest' }] }
       responses:
         '201':
           description: Task queued and credits reserved
@@ -464,7 +525,11 @@ paths:
               schema: { $ref: '#/components/schemas/GenerationTask' }
         '400': { description: Invalid generation parameters }
         '401': { description: Authentication required }
-        '409': { description: Insufficient/unavailable credits, or PRICING_CHANGED before any reservation; refresh prices and confirm again }
+        '404': { description: Private source task or reference unavailable }
+        '409': { description: 'Insufficient credits, idempotency conflict, MODEL_CHANGED, MODEL_UNAVAILABLE, PRICING_CHANGED, QUOTE_EXPIRED, QUOTE_MISMATCH or QUOTE_USED. Requote changes and ask for a new confirmation.' }
+        '415': { description: JSON required }
+        '429': { description: Task rate limit }
+        '503': { description: Selected service or quote cache unavailable }
   /api/user/generation/tasks/{taskId}:
     delete:
       operationId: deleteGenerationTask
@@ -492,6 +557,93 @@ paths:
               schema: { $ref: '#/components/schemas/GenerationTask' }
         '401': { description: Authentication required }
         '404': { description: Task not found }
+  /api/user/generation/tasks/{taskId}/assets:
+    get:
+      operationId: listOwnGenerationAssets
+      description: Only approved clips from the owner's completed task.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: path, name: taskId, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Asset identifiers and file metadata
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id: { type: string, format: uuid }
+                    asset_index: { type: integer }
+                    media_type: { enum: [image, video] }
+                    review_status: { type: string }
+                    downloadable: { type: boolean }
+                    byte_size: { type: [integer,'null'] }
+                    duration_ms: { type: [integer,'null'] }
+                    pixel_width: { type: [integer,'null'] }
+                    pixel_height: { type: [integer,'null'] }
+        '401': { description: Authentication required }
+  /api/user/generation/assets/{assetId}/play:
+    get:
+      operationId: playOwnVideo
+      description: Approved private MP4. Bearer authentication is required on each segment.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: path, name: assetId, required: true, schema: { type: string, format: uuid } }
+        - { in: header, name: Range, schema: { type: string }, example: 'bytes=0-1048575' }
+      responses:
+        '200': { description: Complete authorized file, content: { video/mp4: {} } }
+        '206':
+          description: A single range of the video or cover; private and not cached
+          headers:
+            Content-Range: { schema: { type: string }, example: 'bytes 0-1048575/2345678' }
+          content: { video/mp4: {} }
+        '401': { description: Authentication required }
+        '403': { description: Missing permission }
+        '404': { description: File unavailable }
+        '416': { description: Invalid or multiple ranges; returns Content-Range with full length }
+        '503': { description: Storage unavailable }
+  /api/user/generation/assets/{assetId}/cover:
+    get:
+      operationId: getOwnVideoCover
+      description: Approved private cover.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: path, name: assetId, required: true, schema: { type: string, format: uuid } }
+        - { in: header, name: Range, schema: { type: string }, example: 'bytes=0-1048575' }
+      responses:
+        '200': { description: Complete authorized file, content: { image/jpeg: {} } }
+        '206':
+          description: A single range of the video or cover; private and not cached
+          headers:
+            Content-Range: { schema: { type: string }, example: 'bytes 0-1048575/2345678' }
+          content: { image/jpeg: {} }
+        '401': { description: Authentication required }
+        '403': { description: Missing permission }
+        '404': { description: File unavailable }
+        '416': { description: Invalid or multiple ranges; returns Content-Range with full length }
+        '503': { description: Storage unavailable }
+  /api/user/generation/assets/{assetId}/download:
+    get:
+      operationId: downloadOwnGenerationAsset
+      description: Approved owner file. Byte ranges apply to video.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: path, name: assetId, required: true, schema: { type: string, format: uuid } }
+        - { in: header, name: Range, schema: { type: string }, example: 'bytes=0-1048575' }
+      responses:
+        '200': { description: Complete authorized file, content: { video/mp4: {}, image/png: {}, image/jpeg: {}, image/webp: {} } }
+        '206':
+          description: A single range of the video or cover; private and not cached
+          headers:
+            Content-Range: { schema: { type: string }, example: 'bytes 0-1048575/2345678' }
+          content: { video/mp4: {}, image/png: {}, image/jpeg: {}, image/webp: {} }
+        '401': { description: Authentication required }
+        '403': { description: Missing permission }
+        '404': { description: File unavailable }
+        '416': { description: Invalid or multiple ranges; returns Content-Range with full length }
+        '503': { description: Storage unavailable }
   /api/user/generation/tasks/{taskId}/privacy:
     patch:
       operationId: setGenerationTaskPrivacy
@@ -569,6 +721,78 @@ paths:
         '401': { description: Authentication required }
         '403': { description: Settings access denied }
         '409': { description: Version conflict or no active compatible model }
+  /api/admin/models/transfer/export:
+    post:
+      operationId: exportModelConfigurationWorkbook
+      security: [{ bearerAuth: [] }]
+      description: Requires models.transfer, models.read/write and system_settings.read/write. Exports all pages with encrypted credentials in an Office password-encrypted workbook.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - { $ref: '#/components/schemas/ModelTransferRequest' }
+                - { required: [requestId, password] }
+      responses:
+        '200':
+          description: Encrypted workbook
+          headers: { Cache-Control: { schema: { type: string, const: no-store } } }
+          content:
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet: { schema: { type: string, format: binary } }
+        '400': { description: Invalid workbook, password or configuration }
+        '401': { description: Authentication required }
+        '403': { description: Missing sensitive configuration permissions }
+        '409': { description: Stale preview or target conflict }
+        '429': { description: Another transfer in progress }
+  /api/admin/models/transfer/preview:
+    post:
+      operationId: previewModelConfigurationWorkbook
+      security: [{ bearerAuth: [] }]
+      description: Requires models.transfer, models.read/write and system_settings.read/write. Checks the entire file and current target. No configuration changes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - { $ref: '#/components/schemas/ModelTransferRequest' }
+                - { required: [file] }
+      responses:
+        '200':
+          description: Admission report
+          headers: { Cache-Control: { schema: { type: string, const: no-store } } }
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/ModelTransferPreview' } }
+        '400': { description: Invalid workbook, password or configuration }
+        '401': { description: Authentication required }
+        '403': { description: Missing sensitive configuration permissions }
+        '409': { description: Stale preview or target conflict }
+        '429': { description: Another transfer in progress }
+  /api/admin/models/transfer/import:
+    post:
+      operationId: importModelConfigurationWorkbook
+      security: [{ bearerAuth: [] }]
+      description: Requires models.transfer, models.read/write and system_settings.read/write. Rechecks the same file, actor and target revision atomically. Reuse requestId on an uncertain result.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - { $ref: '#/components/schemas/ModelTransferRequest' }
+                - { required: [file, previewId] }
+      responses:
+        '200':
+          description: Applied counts
+          headers: { Cache-Control: { schema: { type: string, const: no-store } } }
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/ModelTransferCounts' } }
+        '400': { description: Invalid workbook, password or configuration }
+        '401': { description: Authentication required }
+        '403': { description: Missing sensitive configuration permissions }
+        '409': { description: Stale preview or target conflict }
+        '429': { description: Another transfer in progress }
   /api/admin/models/ai-tag-analysis:
     get:
       operationId: listAiTagModels
@@ -755,7 +979,7 @@ paths:
     get:
       operationId: getPricingSettings
       security: [{ bearerAuth: [] }]
-      description: Requires system_settings.read. Video rates are configurable but video task billing is not available.
+      description: Requires system_settings.read. Legacy video settings are estimates only. Published video offers always use their own approved tariff.
       responses:
         '200':
           description: Saved configuration with server-computed effective rates
@@ -903,7 +1127,7 @@ paths:
       description: Paginated task rows using the same charge.created_at and approved-image filter as dashboard totals.
       security: [{ bearerAuth: [] }]
       parameters:
-        - { in: query, name: metric, schema: { type: string, enum: [revenue, charged_points, success_images, all] } }
+        - { in: query, name: metric, schema: { type: string, enum: [revenue, charged_points, success_images, success_clips, all] } }
         - { in: query, name: from, schema: { type: string, format: date } }
         - { in: query, name: to, schema: { type: string, format: date } }
         - { in: query, name: userId, schema: { type: string, format: uuid } }
@@ -1122,6 +1346,39 @@ paths:
         '200': { description: Recharge result or explicit not_found status }
         '400': { description: Invalid idempotency key }
         '403': { description: Requires users.read }
+  /api/admin/generation/tasks/{taskId}/retry-download:
+    post:
+      operationId: adminRetryImageDownload
+      description: Queue a GET of the original encrypted receipt. Does not generate a new image or change credits.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: path, name: taskId, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision]
+              properties:
+                revision: { type: integer, minimum: 0 }
+      responses:
+        '200':
+          description: Download queued once
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [taskId, status, revision]
+                properties:
+                  taskId: { type: string, format: uuid }
+                  status: { type: string, enum: [queued] }
+                  revision: { type: integer, minimum: 1 }
+        '400': { description: Invalid revision or extra fields }
+        '401': { description: Authentication required }
+        '403': { description: Requires generation.write }
+        '409': { description: Missing, busy, stale, exhausted or expired receipt }
   /api/admin/generation/tasks/{taskId}/release:
     post:
       operationId: adminReleaseGenerationReservation
@@ -1219,6 +1476,7 @@ paths:
       operationId: listAdminGenerationTasks
       security: [{ bearerAuth: [] }]
       parameters:
+        - { in: query, name: mediaType, schema: { enum: [image, video] } }
         - in: query
           name: status
           schema: { type: string, enum: [all, reviewing, reconciliation_required, succeeded, partially_succeeded, rejected, failed], default: reviewing }
@@ -1265,25 +1523,451 @@ paths:
               required: [approved]
               properties:
                 approved: { type: boolean }
+                reason: { type: string, maxLength: 300, description: Required for video rejection }
       responses:
         '200': { description: Review recorded and settlement recalculated }
         '400': { description: Missing review decision }
         '401': { description: Authentication required }
         '404': { description: Asset or task not found }
         '409': { description: Review already finalized or task not reviewable }
+  /api/admin/generation/assets/{assetId}/preview:
+    get:
+      operationId: previewAdminGenerationAsset
+      description: Review a pending or approved asset. Video requires generation.write.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: path, name: assetId, required: true, schema: { type: string, format: uuid } }
+        - { in: header, name: Range, schema: { type: string }, example: 'bytes=0-1048575' }
+      responses:
+        '200': { description: Complete authorized file, content: { video/mp4: {}, image/png: {}, image/jpeg: {}, image/webp: {} } }
+        '206':
+          description: A single range of the video or cover; private and not cached
+          headers:
+            Content-Range: { schema: { type: string }, example: 'bytes 0-1048575/2345678' }
+          content: { video/mp4: {}, image/png: {}, image/jpeg: {}, image/webp: {} }
+        '401': { description: Authentication required }
+        '403': { description: Missing permission }
+        '404': { description: File unavailable }
+        '416': { description: Invalid or multiple ranges; returns Content-Range with full length }
+        '503': { description: Storage unavailable }
+  /api/admin/generation/assets/{assetId}/cover:
+    get:
+      operationId: previewAdminVideoCover
+      description: Pending or approved cover. Requires generation.write.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: path, name: assetId, required: true, schema: { type: string, format: uuid } }
+        - { in: header, name: Range, schema: { type: string }, example: 'bytes=0-1048575' }
+      responses:
+        '200': { description: Complete authorized file, content: { image/jpeg: {} } }
+        '206':
+          description: A single range of the video or cover; private and not cached
+          headers:
+            Content-Range: { schema: { type: string }, example: 'bytes 0-1048575/2345678' }
+          content: { image/jpeg: {} }
+        '401': { description: Authentication required }
+        '403': { description: Missing permission }
+        '404': { description: File unavailable }
+        '416': { description: Invalid or multiple ranges; returns Content-Range with full length }
+        '503': { description: Storage unavailable }
   /api/admin/generation/assets/{assetId}/download:
     get:
       operationId: downloadAdminGenerationAsset
+      description: Approved output only. Video requires generation.write.
       security: [{ bearerAuth: [] }]
       parameters:
-        - in: path
-          name: assetId
-          required: true
-          schema: { type: string, format: uuid }
+        - { in: path, name: assetId, required: true, schema: { type: string, format: uuid } }
+        - { in: header, name: Range, schema: { type: string }, example: 'bytes=0-1048575' }
       responses:
-        '200': { description: Inline image for authorized review, content: { image/png: {}, image/jpeg: {}, image/webp: {} } }
+        '200': { description: Complete authorized file, content: { video/mp4: {}, image/png: {}, image/jpeg: {}, image/webp: {} } }
+        '206':
+          description: A single range of the video or cover; private and not cached
+          headers:
+            Content-Range: { schema: { type: string }, example: 'bytes 0-1048575/2345678' }
+          content: { video/mp4: {}, image/png: {}, image/jpeg: {}, image/webp: {} }
         '401': { description: Authentication required }
-        '404': { description: Image not found or not approved }
+        '403': { description: Missing permission }
+        '404': { description: File unavailable }
+        '416': { description: Invalid or multiple ranges; returns Content-Range with full length }
+        '503': { description: Storage unavailable }
+  /api/admin/generation/tasks/{id}/video/events:
+    get:
+      operationId: listVideoJobEvents
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Latest 100 redacted processing and reconciliation events, content: { application/json: { schema: { type: array, items: { type: object } } } } }
+        '403': { description: Missing permission }
+  /api/admin/generation/tasks/{id}/video/resolve:
+    post:
+      operationId: resolveVideoJob
+      description: Generation and credit write permissions. No resubmission. Reference the exact job update time; confirm_failed requires redacted evidence.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action, userId, points, expectedUpdate, reason]
+              properties:
+                action: { enum: [poll, save, confirm_failed] }
+                userId: { type: string, format: uuid }
+                points: { type: integer, minimum: 1 }
+                expectedUpdate: { type: string, format: date-time }
+                reason: { type: string, minLength: 1, maxLength: 300 }
+                evidence: { type: string, minLength: 1, maxLength: 300 }
+              if: { properties: { action: { const: confirm_failed } } }
+              then: { required: [evidence] }
+      responses:
+        '200': { description: Resumed a known job or recorded a single release }
+        '400': { description: Missing required information }
+        '403': { description: Missing permission }
+        '409': { description: Stale job, incorrect hold or prohibited operation }
+  /api/admin/models/video/publications:
+    get:
+      operationId: listVideoPublications
+      security: [{ bearerAuth: [] }]
+      description: Requires models.read. Includes paused offers and pending markers. Minimum prices require system_settings.read.
+      responses:
+        '200':
+          description: Snapshot
+          content: { application/json: { schema: { $ref: '#/components/schemas/VideoPublicationDirectory' } } }
+        '401': { description: Authentication required }
+        '403': { description: Missing permission }
+        '503': { $ref: '#/components/responses/ModelConfigurationFailure' }
+  /api/admin/models/video/publications/history:
+    get:
+      operationId: listVideoPublicationHistory
+      security: [{ bearerAuth: [] }]
+      description: Requires models.read. Most recent 100 publication and availability changes; no provider details.
+      responses:
+        '200':
+          description: Snapshot
+          content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/ImagePublicationEvent' } } } }
+        '401': { description: Authentication required }
+        '403': { description: Missing permission }
+        '503': { $ref: '#/components/responses/ModelConfigurationFailure' }
+  /api/admin/models/video/drafts/{id}/readiness:
+    get:
+      operationId: videoPublicationReadiness
+      security: [{ bearerAuth: [] }]
+      description: Requires models.read. Checks the saved draft against the supported adapter, credential presence, price coverage and approval. Price differences require system_settings.read.
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Snapshot
+          content: { application/json: { schema: { $ref: '#/components/schemas/ImagePublicationReadiness' } } }
+        '401': { description: Authentication required }
+        '403': { description: Missing permission }
+        '400': { $ref: '#/components/responses/ModelConfigurationFailure' }
+        '404': { $ref: '#/components/responses/ModelConfigurationFailure' }
+        '409': { description: Stale revision, version or conflicting operation }
+        '503': { $ref: '#/components/responses/ModelConfigurationFailure' }
+  /api/admin/models/video/drafts/{id}/publish:
+    post:
+      operationId: publishVideoModel
+      security: [{ bearerAuth: [] }]
+      description: Requires models.read and models.write. Publish only a complete, approved V11 first-frame or V12 text/single draft on a ready worker. Explicitly set makeDefault for the first offer. Does not call the provider.
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/ImagePublicationChange' } } }
+      responses:
+        '200':
+          description: Operation receipt; same actor and request replay the original result
+          content: { application/json: { schema: { $ref: '#/components/schemas/ImagePublicationReceipt' } } }
+        '401': { description: Authentication required }
+        '403': { description: Missing permission }
+        '400': { $ref: '#/components/responses/ModelConfigurationFailure' }
+        '404': { $ref: '#/components/responses/ModelConfigurationFailure' }
+        '409': { description: Stale revision, version or conflicting operation }
+        '503': { $ref: '#/components/responses/ModelConfigurationFailure' }
+  /api/admin/models/video/publications/{id}:
+    patch:
+      operationId: changeVideoPublication
+      security: [{ bearerAuth: [] }]
+      description: Requires models.read and models.write. Changing the default does not reprice accepted jobs. Disabling the default requires a replacement when another offer exists. Revocation additionally requires models.credentials.rotate.
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/ImagePublicationChange' } } }
+      responses:
+        '200':
+          description: Operation receipt; same actor and request replay the original result
+          content: { application/json: { schema: { $ref: '#/components/schemas/ImagePublicationReceipt' } } }
+        '401': { description: Authentication required }
+        '403': { description: Missing permission }
+        '400': { $ref: '#/components/responses/ModelConfigurationFailure' }
+        '404': { $ref: '#/components/responses/ModelConfigurationFailure' }
+        '409': { description: Stale revision, version or conflicting operation }
+        '503': { $ref: '#/components/responses/ModelConfigurationFailure' }
+  /api/admin/models/publications:
+    get:
+      operationId: listImagePublications
+      security: [{ bearerAuth: [] }]
+      description: Requires models.read. Includes paused offers and pending markers. Minimum prices require system_settings.read.
+      responses:
+        '200':
+          description: Snapshot
+          content: { application/json: { schema: { $ref: '#/components/schemas/ImagePublicationDirectory' } } }
+        '401': { description: Authentication required }
+        '403': { description: Missing permission }
+        '503': { $ref: '#/components/responses/ModelConfigurationFailure' }
+  /api/admin/models/publications/history:
+    get:
+      operationId: listImagePublicationHistory
+      security: [{ bearerAuth: [] }]
+      description: Requires models.read. Most recent 100 publication and availability changes; no provider details.
+      responses:
+        '200':
+          description: Snapshot
+          content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/ImagePublicationEvent' } } } }
+        '401': { description: Authentication required }
+        '403': { description: Missing permission }
+        '503': { $ref: '#/components/responses/ModelConfigurationFailure' }
+  /api/admin/models/drafts/{id}/readiness:
+    get:
+      operationId: imagePublicationReadiness
+      security: [{ bearerAuth: [] }]
+      description: Requires models.read. Checks the saved draft against the supported adapter, credential presence, price coverage and approval. Price differences require system_settings.read.
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Snapshot
+          content: { application/json: { schema: { $ref: '#/components/schemas/ImagePublicationReadiness' } } }
+        '401': { description: Authentication required }
+        '403': { description: Missing permission }
+        '400': { $ref: '#/components/responses/ModelConfigurationFailure' }
+        '404': { $ref: '#/components/responses/ModelConfigurationFailure' }
+        '409': { description: Stale revision, version or conflicting operation }
+        '503': { $ref: '#/components/responses/ModelConfigurationFailure' }
+  /api/admin/models/drafts/{id}/publish:
+    post:
+      operationId: publishImageModel
+      security: [{ bearerAuth: [] }]
+      description: Requires models.read and models.write. Publish only a complete, approved I01–I16, I25, I26 or I30–I39 draft matching the published parameter subset. Does not call the provider.
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/ImagePublicationChange' } } }
+      responses:
+        '200':
+          description: Operation receipt; same actor and request replay the original result
+          content: { application/json: { schema: { $ref: '#/components/schemas/ImagePublicationReceipt' } } }
+        '401': { description: Authentication required }
+        '403': { description: Missing permission }
+        '400': { $ref: '#/components/responses/ModelConfigurationFailure' }
+        '404': { $ref: '#/components/responses/ModelConfigurationFailure' }
+        '409': { description: Stale revision, version or conflicting operation }
+        '503': { $ref: '#/components/responses/ModelConfigurationFailure' }
+  /api/admin/models/publications/{id}:
+    patch:
+      operationId: changeImagePublication
+      security: [{ bearerAuth: [] }]
+      description: Requires models.read and models.write. Changing the default does not reprice accepted jobs. Disabling the default requires a replacement when another offer exists. Revocation additionally requires models.credentials.rotate.
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/ImagePublicationChange' } } }
+      responses:
+        '200':
+          description: Operation receipt; same actor and request replay the original result
+          content: { application/json: { schema: { $ref: '#/components/schemas/ImagePublicationReceipt' } } }
+        '401': { description: Authentication required }
+        '403': { description: Missing permission }
+        '400': { $ref: '#/components/responses/ModelConfigurationFailure' }
+        '404': { $ref: '#/components/responses/ModelConfigurationFailure' }
+        '409': { description: Stale revision, version or conflicting operation }
+        '503': { $ref: '#/components/responses/ModelConfigurationFailure' }
+  /api/admin/models/presets:
+    get:
+      operationId: listModelPresets
+      security: [{ bearerAuth: [] }]
+      description: Requires models.read. Active head per code with draft and enabled publication counts across versions. No provider request or credentials.
+      responses:
+        '200':
+          description: Offline model configuration
+          content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/ModelPreset' } } } }
+        '401': { description: Authentication required }
+        '403': { description: Missing model or pricing permission }
+        '503': { $ref: '#/components/responses/ModelConfigurationFailure' }
+    post:
+      operationId: manageModelPreset
+      security: [{ bearerAuth: [] }]
+      description: Requires models.read and models.write. Create includes copying. Version appends within the same media type; archive and restore affect new drafts only. The same actor and request ID replay an identical request. No secrets, unit prices or publication changes.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/ModelPresetOperation' } } }
+      responses:
+        '200':
+          description: Version and head revision recorded with the action
+          content: { application/json: { schema: { $ref: '#/components/schemas/ModelPresetReceipt' } } }
+        '400': { $ref: '#/components/responses/ModelConfigurationFailure' }
+        '401': { description: Authentication required }
+        '403': { description: Missing model permission }
+        '404': { $ref: '#/components/responses/ModelConfigurationFailure' }
+        '409': { description: Stale revision, stale archive state or conflicting request ID }
+        '503': { $ref: '#/components/responses/ModelConfigurationFailure' }
+  /api/admin/models/presets/templates:
+    get:
+      operationId: listModelPresetTemplates
+      security: [{ bearerAuth: [] }]
+      description: Requires models.read. Built-in version 1 contracts including templates whose library entry has been archived.
+      responses:
+        '200':
+          description: Presets without credentials
+          content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/ModelPreset' } } } }
+        '401': { description: Authentication required }
+        '403': { description: Missing model permission }
+        '503': { $ref: '#/components/responses/ModelConfigurationFailure' }
+  /api/admin/models/presets/archived:
+    get:
+      operationId: listArchivedModelPresets
+      security: [{ bearerAuth: [] }]
+      description: Requires models.read. Archived heads available for restoration.
+      responses:
+        '200':
+          description: Presets without credentials
+          content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/ModelPreset' } } } }
+        '401': { description: Authentication required }
+        '403': { description: Missing model permission }
+        '503': { $ref: '#/components/responses/ModelConfigurationFailure' }
+  /api/admin/models/drafts:
+    get:
+      operationId: listModelDrafts
+      security: [{ bearerAuth: [] }]
+      description: Requires models.read. Drafts only. Filters unpriced and valid also require system_settings.read.
+      parameters:
+        - { name: media, in: query, required: true, schema: { type: string, enum: [image, video] } }
+        - { name: q, in: query, schema: { type: string, maxLength: 128 } }
+        - { name: status, in: query, schema: { type: string, enum: [all, incomplete, unpriced, valid], default: all } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, maximum: 1000000, default: 1 } }
+        - { name: size, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 10 } }
+      responses:
+        '200':
+          description: Offline model configuration
+          content: { application/json: { schema: { $ref: '#/components/schemas/DraftSummaryPage' } } }
+        '401': { description: Authentication required }
+        '403': { description: Missing model or pricing permission }
+        '400': { $ref: '#/components/responses/ModelConfigurationFailure' }
+        '503': { $ref: '#/components/responses/ModelConfigurationFailure' }
+    post:
+      operationId: createModelDraft
+      security: [{ bearerAuth: [] }]
+      description: Requires models.read. Requires models.write. Use expectedVersion 0; id is allocated on the server. Any pricing requires system_settings.read and system_settings.write. No activation.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/DraftSave' } } }
+      responses:
+        '200':
+          description: Saved draft id and revision, including an exact idempotent replay
+          content: { application/json: { schema: { $ref: '#/components/schemas/DraftSaved' } } }
+        '401': { description: Authentication required }
+        '403': { description: Missing model or pricing permission }
+        '400': { $ref: '#/components/responses/ModelConfigurationFailure' }
+        '404': { $ref: '#/components/responses/ModelConfigurationFailure' }
+        '409': { description: Revision conflict or request id reused with different content }
+        '503': { $ref: '#/components/responses/ModelConfigurationFailure' }
+  /api/admin/models/drafts/history:
+    get:
+      operationId: listModelDraftHistory
+      security: [{ bearerAuth: [] }]
+      description: Requires models.read. Version history with redacted change summaries. Pricing details require system_settings.read.
+      parameters:
+        - { name: page, in: query, schema: { type: integer, minimum: 1, maximum: 1000000, default: 1 } }
+        - { name: size, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 10 } }
+      responses:
+        '200':
+          description: Offline model configuration
+          content: { application/json: { schema: { $ref: '#/components/schemas/DraftHistoryPage' } } }
+        '401': { description: Authentication required }
+        '403': { description: Missing model or pricing permission }
+        '400': { $ref: '#/components/responses/ModelConfigurationFailure' }
+        '503': { $ref: '#/components/responses/ModelConfigurationFailure' }
+  /api/admin/models/drafts/preview:
+    post:
+      operationId: previewModelDraft
+      security: [{ bearerAuth: [] }]
+      description: Requires models.read. Offline assessment only. No key values, upload, external connection, task or credit mutation. Supplying price edits requires both settings permissions. Select from saved drafts or build from a preset.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/DraftPreview' } } }
+      responses:
+        '200':
+          description: Offline model configuration
+          content: { application/json: { schema: { $ref: '#/components/schemas/DraftAssessment' } } }
+        '401': { description: Authentication required }
+        '403': { description: Missing model or pricing permission }
+        '400': { $ref: '#/components/responses/ModelConfigurationFailure' }
+        '404': { $ref: '#/components/responses/ModelConfigurationFailure' }
+        '409': { description: Revision conflict or request id reused with different content }
+        '503': { $ref: '#/components/responses/ModelConfigurationFailure' }
+  /api/admin/models/drafts/{id}:
+    get:
+      operationId: getModelDraft
+      security: [{ bearerAuth: [] }]
+      description: Requires models.read. Latest revision with key-presence flags; pricing is null without system_settings.read.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Offline model configuration
+          content: { application/json: { schema: { $ref: '#/components/schemas/DraftDocument' } } }
+        '401': { description: Authentication required }
+        '403': { description: Missing model or pricing permission }
+        '400': { $ref: '#/components/responses/ModelConfigurationFailure' }
+        '404': { $ref: '#/components/responses/ModelConfigurationFailure' }
+        '409': { description: Revision conflict or request id reused with different content }
+        '503': { $ref: '#/components/responses/ModelConfigurationFailure' }
+    put:
+      operationId: updateModelDraft
+      security: [{ bearerAuth: [] }]
+      description: Requires models.read. Requires models.write. Resubmit the full configuration for the same preset. Changing priced options requires the price sheet and both settings permissions. Blank keys preserve the same channel, protocol and address only.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/DraftSave' } } }
+      responses:
+        '200':
+          description: Saved draft id and revision, including an exact idempotent replay
+          content: { application/json: { schema: { $ref: '#/components/schemas/DraftSaved' } } }
+        '401': { description: Authentication required }
+        '403': { description: Missing model or pricing permission }
+        '400': { $ref: '#/components/responses/ModelConfigurationFailure' }
+        '404': { $ref: '#/components/responses/ModelConfigurationFailure' }
+        '409': { description: Revision conflict or request id reused with different content }
+        '503': { $ref: '#/components/responses/ModelConfigurationFailure' }
+  /api/admin/models/drafts/{id}/pricing:
+    put:
+      operationId: updateModelDraftPrices
+      security: [{ bearerAuth: [] }]
+      description: Requires models.read. Requires system_settings.read and system_settings.write. Replaces pricing on the specified revision. Config and keys are forbidden.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/DraftPriceSave' } } }
+      responses:
+        '200':
+          description: Saved draft id and revision, including an exact idempotent replay
+          content: { application/json: { schema: { $ref: '#/components/schemas/DraftSaved' } } }
+        '401': { description: Authentication required }
+        '403': { description: Missing model or pricing permission }
+        '400': { $ref: '#/components/responses/ModelConfigurationFailure' }
+        '404': { $ref: '#/components/responses/ModelConfigurationFailure' }
+        '409': { description: Revision conflict or request id reused with different content }
+        '503': { $ref: '#/components/responses/ModelConfigurationFailure' }
   /api/admin/models:
     get:
       operationId: listAdminModelConfigurations
@@ -1301,7 +1985,7 @@ paths:
     put:
       operationId: saveAdminModelConfiguration
       security: [{ bearerAuth: [] }]
-      description: Atomically upserts provider, model and both primary/backup endpoints. Any error rolls back the entire form. enabled applies to the model and both nodes. Blank keys retain existing active credentials only when provider, protocol and normalized Base URL are unchanged. Changing any of these requires re-entering the key. When enabled is true, this model becomes the sole active model and other models are disabled. No provider connectivity test is performed.
+      description: Atomically saves the full legacy configuration. Use mutation for optimistic versioning and replay. Publishing requires GPT Image 2 and matching OpenAI Images nodes. Other offers stay enabled. Active keys can only be retained for an unchanged provider, protocol and URL. Use publication actions to stop or restore a version. No supplier call.
       parameters:
         - in: path
           name: modelCode
@@ -1319,6 +2003,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ModelSavedResponse' }
         '400': { $ref: '#/components/responses/ModelConfigurationFailure' }
+        '409': { $ref: '#/components/responses/ModelConfigurationFailure' }
         '401': { description: Authentication required }
         '404': { $ref: '#/components/responses/ModelConfigurationFailure' }
         '503': { $ref: '#/components/responses/ModelConfigurationFailure' }
@@ -1573,6 +2258,32 @@ paths:
           content: { application/json: { schema: { $ref: '#/components/schemas/DiscoveredInspiration' } } }
         '400': { description: Invalid identifier }
         '404': { description: Work missing or unavailable }
+  /api/user/inspirations/{inspirationId}/video:
+    get:
+      operationId: publicInspirationVideo
+      security: []
+      description: Only a visible, approved, nonprivate video publication. Rechecks visibility for each range.
+      parameters:
+        - { in: path, name: inspirationId, required: true, schema: { type: string, format: uuid } }
+        - { in: header, name: Range, schema: { type: string } }
+      responses:
+        '200': { description: Uncached media, content: { video/mp4: { schema: { type: string, format: binary } } } }
+        '206': { description: Valid byte range }
+        '404': { description: Missing or no longer public }
+        '416': { description: Range not satisfiable }
+  /api/user/inspirations/{inspirationId}/cover:
+    get:
+      operationId: publicVideoCover
+      security: []
+      description: Only a visible, approved, nonprivate video publication. Rechecks visibility for each range.
+      parameters:
+        - { in: path, name: inspirationId, required: true, schema: { type: string, format: uuid } }
+        - { in: header, name: Range, schema: { type: string } }
+      responses:
+        '200': { description: Uncached media, content: { image/jpeg: { schema: { type: string, format: binary } } } }
+        '206': { description: Valid byte range }
+        '404': { description: Missing or no longer public }
+        '416': { description: Range not satisfiable }
   /api/user/inspirations/{assetId}/image:
     get:
       operationId: userInspirationImage
@@ -1626,6 +2337,7 @@ paths:
       security: [{ bearerAuth: [] }]
       responses: { '200': { description: Read-only review and settlement snapshot, content: { application/json: { schema: { $ref: '#/components/schemas/AdminRiskSummary' } } } } }
   /api/admin/generation/review-policy:
+    description: 图片和视频共用人工审核开关。关闭时，入库校验成功的结果（含原单重试）自动通过并结算；不追溯已有待审核作品。
     get:
       operationId: adminReviewPolicy
       security: [{ bearerAuth: [] }]
@@ -1667,6 +2379,45 @@ paths:
 
 components:
   responses:
+    ModelTransferRequest:
+      type: object
+      additionalProperties: false
+      required: [requestId, password]
+      properties:
+        requestId: { type: string, format: uuid }
+        password: { type: string, format: password, writeOnly: true, minLength: 12, maxLength: 128 }
+        file: { type: string, contentEncoding: base64, maxLength: 5592408, writeOnly: true, description: Password-encrypted XLSX up to 4 MiB }
+        previewId: { type: string, format: uuid }
+    ModelTransferCounts:
+      type: object
+      required: [images, videos, tags, presets, enabled, defaults, pending, added, skipped, conflicts]
+      properties:
+        images: { type: integer, minimum: 0 }
+        videos: { type: integer, minimum: 0 }
+        tags: { type: integer, minimum: 0 }
+        presets: { type: integer, minimum: 0 }
+        enabled: { type: integer, minimum: 0 }
+        defaults: { type: integer, minimum: 0 }
+        pending: { type: integer, minimum: 0 }
+        added: { type: integer, minimum: 0 }
+        skipped: { type: integer, minimum: 0 }
+        conflicts: { type: integer, minimum: 0 }
+    ModelTransferPreview:
+      type: object
+      required: [counts, lines]
+      properties:
+        previewId: { type: [string, 'null'], format: uuid, description: Valid for 15 minutes; absent or null on conflict }
+        counts: { $ref: '#/components/schemas/ModelTransferCounts' }
+        lines:
+          type: array
+          items:
+            type: object
+            properties:
+              category: { type: string }
+              row: { type: integer }
+              name: { type: string }
+              result: { enum: [新增, 跳过, 冲突] }
+              detail: { type: string }
     ModelConfigurationFailure:
       description: Safe configuration error without SQL, credentials, raw request or provider response. HTTP 400 means invalid input, 404 missing resource, 503 unavailable database or deployment encryption key.
       content:
@@ -1777,13 +2528,16 @@ components:
       type: object
       required: [assetId, taskId, assetIndex, title, prompt, aspectRatio, resolution, imageCount, createdAt, privateContent, published, imageUrl, tags, aiTags]
       properties:
+        modelId: { type: [string, 'null'], format: uuid }
+        modelName: { type: [string, 'null'] }
+        taskChargedPoints: { type: [integer, 'null'], minimum: 0, description: Whole settled task charge visible to the owner only. }
         tags: { type: array, maxItems: 5, items: { $ref: '#/components/schemas/PublicInspirationTag' } }
         aiTags: { $ref: '#/components/schemas/AnalyzedTags' }
         quality: { type: [string, 'null'], enum: [auto, low, medium, high, null] }
         outputFormat: { type: [string, 'null'], enum: [png, jpeg, webp, null] }
         pixelWidth: { type: [integer, 'null'], minimum: 1 }
         pixelHeight: { type: [integer, 'null'], minimum: 1 }
-        contentType: { type: [string, 'null'], enum: [image/jpeg, image/png, image/webp, null] }
+        contentType: { type: [string, 'null'], enum: [image/jpeg, image/png, image/webp, video/mp4, null] }
         assetId: { type: string, format: uuid }
         taskId: { type: string, format: uuid }
         sessionId: { type: [string, 'null'], format: uuid }
@@ -1796,7 +2550,11 @@ components:
         createdAt: { type: string, format: date-time }
         privateContent: { type: boolean }
         published: { type: boolean, description: True only for currently published and approved inspiration of a non-private task }
-        imageUrl: { type: string, description: Owner-authenticated download endpoint; not a public URL }
+        imageUrl: { type: string, description: Owner-authenticated image or video cover endpoint; not a public URL }
+        mediaType: { enum: [image, video] }
+        durationSeconds: { type: [integer, 'null'] }
+        videoMode: { type: [string, 'null'] }
+        byteSize: { type: [integer, 'null'] }
     OwnCreationsPage:
       type: object
       required: [items, nextCursor, total, timeFiltered]
@@ -1820,6 +2578,21 @@ components:
         aspect_ratio: { type: [string, 'null'] }
         resolution: { type: [string, 'null'] }
         image_count: { type: [integer, 'null'] }
+        image_publication_version: { type: [integer, 'null'] }
+        image_model_name: { type: [string, 'null'] }
+        requested_size: { type: [string, 'null'] }
+        image_mode: { type: [string, 'null'] }
+        image_unit_points: { type: [integer, 'null'] }
+        image_promotion: { type: [boolean, 'null'] }
+        media_type: { enum: [image, video, null] }
+        video_model_name: { type: [string, 'null'] }
+        video_publication_version: { type: [integer, 'null'] }
+        clip_count: { type: [integer, 'null'] }
+        duration_seconds: { type: [integer, 'null'] }
+        video_mode: { enum: [text, single, first, null] }
+        video_unit: { enum: [clip, second, null] }
+        video_unit_points: { type: [integer, 'null'] }
+        video_promotion: { type: [boolean, 'null'] }
     UserCreditHistoryPage:
       type: object
       required: [items, nextCursor]
@@ -2075,10 +2848,15 @@ components:
         published_at: { type: [string, 'null'], format: date-time }
     AdminTaskSummary:
       type: object
+      allOf: [{ $ref: '#/components/schemas/AcceptedImageSpec' }, { $ref: '#/components/schemas/AcceptedVideoSpec' }]
       description: Extra aspect_ratio, resolution, quality and output_format are only included with generation.read. Unknown historic values are null.
       required: [image_count, status, created_at, reserved_points, charged_points]
       properties:
-        image_count: { type: integer }
+        image_count: { type: [integer, 'null'] }
+        approved_image_count: { type: integer }
+        publishable_asset_count: { type: integer, minimum: 0 }
+        approved_clip_count: { type: integer }
+        video_seconds: { type: integer }
         status: { type: string }
         created_at: { type: string, format: date-time }
         reserved_points: { type: integer, format: int64 }
@@ -2089,16 +2867,39 @@ components:
         output_format: { type: [string, 'null'], enum: [png, jpeg, webp, null] }
     AdminTaskInfo:
       type: object
+      allOf: [{ $ref: '#/components/schemas/AcceptedImageSpec' }, { $ref: '#/components/schemas/AcceptedVideoSpec' }]
       properties:
         id: { type: string, format: uuid }
         aspect_ratio: { type: string }
         resolution: { type: string }
-        image_count: { type: integer }
+        image_count: { type: [integer, 'null'] }
         actual_image_count: { type: integer }
+        media_type: { enum: [image, video] }
+        actual_clip_count: { type: integer }
+        submitted_at: { type: [string, 'null'], format: date-time }
+        last_polled_at: { type: [string, 'null'], format: date-time }
+        result_expires_at: { type: [string, 'null'], format: date-time }
+        channel_ref: { type: [string, 'null'], description: Masked receipt only }
+        video_attempt: { type: [integer, 'null'] }
+        poll_count: { type: [integer, 'null'] }
+        storage_attempts: { type: [integer, 'null'] }
+        video_stage: { oneOf: [{ $ref: '#/components/schemas/VideoStage' }, { type: 'null' }] }
+        video_issue: { type: [string, 'null'] }
+        video_updated_at: { type: [string, 'null'], format: date-time }
+        can_poll: { type: [boolean, 'null'] }
+        can_save: { type: [boolean, 'null'] }
         has_reference_image: { type: boolean }
         reconciliation_deadline: { type: [string, 'null'], format: date-time }
         reconciliation_due: { type: boolean }
-        reconciliation_issue: { type: [string, 'null'], enum: [storage, assets, ledger, null] }
+        download_state: { type: [string, 'null'], enum: [received, waiting, queued, fetching, downloaded, expired, null] }
+        download_auto_tries: { type: [integer, 'null'], minimum: 0, maximum: 3 }
+        download_manual_tries: { type: [integer, 'null'], minimum: 0, maximum: 2 }
+        download_revision: { type: [integer, 'null'], minimum: 0 }
+        download_next_at: { type: [string, 'null'], format: date-time }
+        can_retry_download: { type: boolean }
+        per_image: { type: boolean }
+        unit_states: { type: [string, 'null'], description: Ordered image states separated by commas }
+        reconciliation_issue: { type: [string, 'null'], enum: [storage, assets, ledger, unit, null] }
         reconciliation_resolution: { type: [string, 'null'], enum: [invalid_html, timeout, manual, recovered, null] }
         reconciliation_resolved_at: { type: [string, 'null'], format: date-time }
         reconciliation_operator: { type: [string, 'null'] }
@@ -2109,11 +2910,13 @@ components:
     AdminTaskFile:
       type: object
       properties:
+        media_type: { enum: [image, video] }
+        duration_ms: { type: [integer, 'null'] }
         id: { type: string, format: uuid }
         task_id: { type: string, format: uuid }
         pixel_width: { type: [integer, 'null'], minimum: 1 }
         pixel_height: { type: [integer, 'null'], minimum: 1 }
-        content_type: { type: [string, 'null'], enum: [image/jpeg, image/png, image/webp, null] }
+        content_type: { type: [string, 'null'], enum: [image/jpeg, image/png, image/webp, video/mp4, null] }
         byte_size: { type: [integer, 'null'], minimum: 1, format: int64 }
     AdminInspiration:
       type: object
@@ -2141,6 +2944,8 @@ components:
       type: object
       required: [id, title, public_prompt, image_url, author_id, author_nickname, author_avatar_url, like_count, favorite_count]
       properties:
+        model_id: { type: [string, 'null'], format: uuid, description: Public model for recreation. Never an endpoint identifier. }
+        model_name: { type: [string, 'null'] }
         quality: { type: [string, 'null'], enum: [auto, low, medium, high, null] }
         output_format: { type: [string, 'null'], enum: [png, jpeg, webp, null] }
         pixel_width: { type: [integer, 'null'], minimum: 1 }
@@ -2153,7 +2958,11 @@ components:
         resolution: { type: [string, 'null'] }
         image_count: { type: [integer, 'null'], minimum: 1, maximum: 8 }
         published_at: { type: [string, 'null'], format: date-time }
-        image_url: { type: string }
+        media_type: { enum: [image, video] }
+        video_url: { type: [string, 'null'] }
+        duration_seconds: { type: [integer, 'null'] }
+        video_mode: { enum: [text, single, first, null] }
+        image_url: { type: string, description: Image or video poster }
         author_id: { type: string, format: uuid, description: Original generation task owner }
         author_nickname: { type: string }
         author_avatar_url: { type: [string, 'null'] }
@@ -2217,13 +3026,19 @@ components:
       type: object
       required: [id, title, publicPrompt, aspectRatio, resolution, imageCount, publishedAt, imageUrl, tags, aiTags]
       properties:
+        mediaType: { enum: [image, video] }
+        videoUrl: { type: [string, 'null'] }
+        durationSeconds: { type: [integer, 'null'] }
+        videoMode: { enum: [text, single, first, null] }
+        modelId: { type: [string, 'null'], format: uuid }
+        modelName: { type: [string, 'null'] }
         tags: { type: array, maxItems: 5, items: { $ref: '#/components/schemas/PublicInspirationTag' } }
         aiTags: { $ref: '#/components/schemas/AnalyzedTags' }
         quality: { type: [string, 'null'], enum: [auto, low, medium, high, null] }
         outputFormat: { type: [string, 'null'], enum: [png, jpeg, webp, null] }
         pixelWidth: { type: [integer, 'null'], minimum: 1 }
         pixelHeight: { type: [integer, 'null'], minimum: 1 }
-        contentType: { type: [string, 'null'], enum: [image/jpeg, image/png, image/webp, null] }
+        contentType: { type: [string, 'null'], enum: [image/jpeg, image/png, image/webp, video/mp4, null] }
         id: { type: string, format: uuid }
         title: { $ref: '#/components/schemas/PublicArtworkTitle' }
         publicPrompt: { type: string, description: Publication snapshot only }
@@ -2352,7 +3167,7 @@ components:
           type: string
           format: uri
           maxLength: 2048
-          description: HTTPS Base URL without userinfo, query or fragment. Trailing slashes are removed. URL validation does not yet provide complete SSRF protection.
+          description: HTTPS image gateway root or prefix without userinfo, query, fragment or full operation path. Both nodes append /v1 unless already versioned. Trailing slashes are removed. URL validation does not yet provide complete SSRF protection.
         apiKey:
           type: [string, 'null']
           writeOnly: true
@@ -2360,10 +3175,366 @@ components:
           description: Required for new nodes or changed provider/protocol/URL. Null, omitted or blank retains the existing active key if those fields are unchanged. Never returned or stored in browser persistence.
         timeoutMs: { type: [integer, 'null'], minimum: 1000, maximum: 300000, default: 30000, description: API uses milliseconds; Demo form uses seconds. Null or omitted uses default. }
         maxRetries: { type: [integer, 'null'], minimum: 0, maximum: 5, default: 1, description: Stored configuration; worker retry execution is not yet verified. Null or omitted uses default. }
+    DraftFields:
+      type: object
+      additionalProperties: { type: array, minItems: 1, uniqueItems: true, items: { type: string } }
+    DraftAxis:
+      type: string
+      enum: [mode, resolution, quality, complexity, format, ratio, duration, references, audio, source]
+    ModelPresetOperation:
+      type: object
+      additionalProperties: false
+      required: [action, requestId, expectedRevision]
+      properties:
+        action: { enum: [create, version, archive, restore] }
+        requestId: { type: string, format: uuid }
+        code: { type: string, minLength: 1 }
+        expectedRevision: { type: integer, minimum: 0 }
+        parameters: { $ref: '#/components/schemas/ModelPresetParameters' }
+      allOf:
+        - if: { properties: { action: { const: create } } }
+          then: { properties: { expectedRevision: { const: 0 } }, not: { required: [code] } }
+          else: { required: [code], properties: { expectedRevision: { minimum: 1 } } }
+        - if: { properties: { action: { enum: [create, version] } } }
+          then: { required: [parameters] }
+          else: { not: { required: [parameters] } }
+    ModelPresetParameters:
+      type: object
+      additionalProperties: false
+      required: [template, provider, name, models, fields, modes, dimensions]
+      properties:
+        template: { type: string, description: Original built-in V1 contract ID. Choices must be a subset of this contract. }
+        provider: { type: string, minLength: 1, maxLength: 128 }
+        name: { type: string, minLength: 1, maxLength: 128 }
+        models: { $ref: '#/components/schemas/ModelPresetAliases' }
+        fields: { $ref: '#/components/schemas/DraftFields' }
+        modes: { type: array, minItems: 1, items: { $ref: '#/components/schemas/DraftChoice' } }
+        dimensions: { type: array, uniqueItems: true, items: { $ref: '#/components/schemas/DraftAxis' } }
+    ModelPresetAliases:
+      type: object
+      description: One image key for images or one key per selected video mode. Exact upstream IDs may contain Chinese characters and internal spaces. URLs, relative paths and surrounding spaces are rejected. Gemini IDs must be single path segments without / or colon.
+      minProperties: 1
+      additionalProperties: { type: string, minLength: 1, maxLength: 128 }
+    ModelPresetReceipt:
+      type: object
+      additionalProperties: false
+      required: [code, version, revision, archived]
+      properties:
+        code: { type: string }
+        version: { type: integer, minimum: 1 }
+        revision: { type: integer, minimum: 1 }
+        archived: { type: boolean }
+    ModelPreset:
+      type: object
+      description: A source reference, not a usable provider connection.
+      additionalProperties: false
+      required: [code, version, media, sourceName, definition, configured, revision, archived, binding, onSale]
+      properties:
+        code: { type: string }
+        version: { type: integer, minimum: 1 }
+        media: { type: string, enum: [image, video] }
+        sourceName: { type: string }
+        definition: { $ref: '#/components/schemas/ModelPresetDefinition' }
+        configured: { type: integer, minimum: 0 }
+        revision: { type: integer, minimum: 1, description: Head revision including archive and restore. }
+        archived: { type: boolean }
+        onSale: { type: integer, minimum: 0 }
+        binding:
+          type: [object, 'null']
+          description: Null on the original built-in version. Subsequent versions pin a template and provider aliases.
+          properties:
+            template: { type: string }
+            provider: { type: string }
+            models: { $ref: '#/components/schemas/ModelPresetAliases' }
+            choices: { type: array, items: { $ref: '#/components/schemas/DraftChoice' } }
+            adapter: { type: [string, 'null'] }
+        videoCapability:
+          type: [object, 'null']
+          readOnly: true
+          description: Null for unsupported video presets; every supported mode uses a fixed gateway contract.
+          properties:
+            protocol: { enum: [vidu_video, bailian_video] }
+            model: { type: string }
+            models: { type: object, additionalProperties: { type: string } }
+            submitPath: { type: string }
+            queryPath: { type: string }
+            options: { $ref: '#/components/schemas/DraftFields' }
+            modes: { type: array, items: { type: object } }
+        capability:
+          type: [object, 'null']
+          description: For image presets, null means preview only. Published versions retain the options chosen at release.
+          readOnly: true
+          required: [adapter, protocol, model, maxReferences, maxTotalMb, timeoutMs, paths, sizes, options, fixedFormat]
+          properties:
+            adapter: { enum: [gpt_image_26, gpt_image_26_quality, gpt_image_25, gpt_image_25_quality, gpt_image_2_standard, gpt_image_2_quality, qwen_image_3, gemini_banana, gemini_banana_pro, gemini_banana_lite] }
+            options: { $ref: '#/components/schemas/DraftFields' }
+            fixedFormat: { enum: [PNG, null], description: Output fixed outside the price axes. }
+            protocol: { enum: [openai_images, bailian_images, gemini_images] }
+            model: { type: string }
+            maxReferences: { enum: [1, 3, 10, 14] }
+            maxTotalMb: { enum: [10, 14, 30, 40] }
+            timeoutMs: { enum: [300000, 600000] }
+            paths: { type: array, items: { type: string } }
+            sizes: { type: object, additionalProperties: { type: object, additionalProperties: { type: string } } }
+    ModelPresetDefinition:
+      type: object
+      additionalProperties: false
+      required: [displayName, protocol, protocolLabel, candidate, state, note, fields, modes, dimensions]
+      properties:
+        displayName: { type: string }
+        protocol: { type: string }
+        protocolLabel: { type: string }
+        candidate: { type: string }
+        state: { type: string }
+        note: { type: string }
+        fields: { $ref: '#/components/schemas/DraftFields' }
+        modes: { type: array, items: { $ref: '#/components/schemas/ModelPresetMode' } }
+        dimensions: { type: array, items: { $ref: '#/components/schemas/DraftAxis' } }
+    ModelPresetMode:
+      type: object
+      additionalProperties: false
+      required: [id, label, note, fields, inputs, total]
+      properties:
+        id: { type: string }
+        label: { type: string }
+        note: { type: string }
+        fields: { $ref: '#/components/schemas/DraftFields' }
+        inputs: { type: object, additionalProperties: { $ref: '#/components/schemas/ModelPresetLimit' } }
+        total: { oneOf: [{ type: integer, minimum: 1 }, { type: 'null' }] }
+    ModelPresetLimit:
+      type: object
+      additionalProperties: false
+      required: [min, max, seconds]
+      properties:
+        min: { type: integer, minimum: 0 }
+        max: { oneOf: [{ type: integer, minimum: 0 }, { type: 'null' }] }
+        seconds: { oneOf: [{ type: integer, minimum: 1 }, { type: 'null' }] }
+    DraftNode:
+      type: object
+      description: Empty base URL permitted for an unfinished draft. Enter the image gateway root or prefix without /v1; the worker appends /v1 unless an explicit version is already present. Video paths are protocol specific.
+      additionalProperties: false
+      required: [url, timeoutMs, maxRetries]
+      properties:
+        url: { type: string, maxLength: 2048 }
+        timeoutMs: { type: integer, minimum: 1000, maximum: 600000, description: 'I25/I26 only above 300000 ms.' }
+        maxRetries: { type: integer, minimum: 0, maximum: 5 }
+    DraftInput:
+      type: object
+      description: For supported image presets, empty formats allow PNG/JPEG/WebP and null sizes use platform limits. Other presets are preview only.
+      additionalProperties: false
+      required: [min, max, seconds, formats, fileMb]
+      properties:
+        min: { type: integer, minimum: 0 }
+        max: { oneOf: [{ type: integer, minimum: 0 }, { type: 'null' }] }
+        seconds: { oneOf: [{ type: integer, minimum: 1 }, { type: 'null' }] }
+        formats: { type: array, items: { type: string } }
+        fileMb: { oneOf: [{ type: integer, minimum: 1 }, { type: 'null' }] }
+    DraftChoice:
+      type: object
+      additionalProperties: false
+      required: [id, fields, inputs, total, totalMb]
+      properties:
+        id: { type: string }
+        fields: { $ref: '#/components/schemas/DraftFields' }
+        inputs: { type: object, additionalProperties: { $ref: '#/components/schemas/DraftInput' } }
+        total: { oneOf: [{ type: integer, minimum: 1 }, { type: 'null' }] }
+        totalMb: { oneOf: [{ type: integer, minimum: 1 }, { type: 'null' }] }
+    DraftConfig:
+      type: object
+      description: First mode and first selected value per field are defaults. Options must be a subset of the pinned preset. Only a draft preference is recorded.
+      additionalProperties: false
+      required: [name, englishName, description, englishDescription, sortOrder, preferred, provider, protocol, modelId, primary, fields, modes]
+      properties:
+        name: { type: string }
+        englishName: { type: string }
+        description: { type: string }
+        englishDescription: { type: string }
+        sortOrder: { type: integer, minimum: 0, maximum: 9999 }
+        preferred: { type: boolean }
+        provider: { type: string }
+        protocol: { type: string }
+        modelId: { type: string }
+        primary: { $ref: '#/components/schemas/DraftNode' }
+        backup: { oneOf: [{ $ref: '#/components/schemas/DraftNode' }, { type: 'null' }] }
+        fields: { $ref: '#/components/schemas/DraftFields' }
+        modes: { type: array, items: { $ref: '#/components/schemas/DraftChoice' } }
+    DraftPrice:
+      type: object
+      description: Exact ordered dimension pairs separated by a vertical bar; base for a uniform price.
+      additionalProperties: false
+      required: [spec, unit, points]
+      properties:
+        spec: { type: string }
+        unit: { type: string, enum: [image, clip, second] }
+        points: { type: integer, minimum: 1, maximum: 1000000 }
+        promo: { oneOf: [{ type: integer, minimum: 1, maximum: 1000000 }, { type: 'null' }] }
+    DraftPricing:
+      type: object
+      description: All unpriced combinations are gaps. Effective from promoStart inclusive to promoEnd exclusive on rows with a promo.
+      additionalProperties: false
+      required: [dimensions, rows]
+      properties:
+        dimensions: { type: array, items: { $ref: '#/components/schemas/DraftAxis' } }
+        rows: { type: array, maxItems: 2048, items: { $ref: '#/components/schemas/DraftPrice' } }
+        promoStart: { oneOf: [{ type: string, format: date-time }, { type: 'null' }] }
+        promoEnd: { oneOf: [{ type: string, format: date-time }, { type: 'null' }] }
+    DraftKeys:
+      type: object
+      description: Indicates whether a key is stored. No credential data is returned.
+      additionalProperties: false
+      required: [primary, backup]
+      properties:
+        primary: { type: boolean }
+        backup: { type: boolean }
+    DraftDocument:
+      type: object
+      additionalProperties: false
+      required: [id, version, preset, config, keys, pricing]
+      properties:
+        id: { type: string, format: uuid }
+        version: { type: integer, minimum: 1 }
+        preset: { $ref: '#/components/schemas/ModelPreset' }
+        config: { $ref: '#/components/schemas/DraftConfig' }
+        keys: { $ref: '#/components/schemas/DraftKeys' }
+        pricing: { oneOf: [{ $ref: '#/components/schemas/DraftPricing' }, { type: 'null' }] }
+    DraftSaved:
+      type: object
+      additionalProperties: false
+      required: [id, version]
+      properties:
+        id: { type: string, format: uuid }
+        version: { type: integer, minimum: 1 }
+    DraftSummary:
+      type: object
+      additionalProperties: false
+      required: [id, version, presetCode, presetVersion, name, modelId, modes, modeLabels, keys, backup, missing, missingPrices, priceCount, startingPoints, startingUnit, updatedAt, publishable, priceConfirmed, adjustments]
+      properties:
+        id: { type: string, format: uuid }
+        version: { type: integer, minimum: 1 }
+        presetCode: { type: string }
+        presetVersion: { type: integer, minimum: 1 }
+        name: { type: string }
+        modelId: { type: string }
+        modes: { type: array, items: { type: string } }
+        modeLabels: { type: array, items: { type: string }, description: Display labels from the pinned version in modes order. }
+        keys: { $ref: '#/components/schemas/DraftKeys' }
+        backup: { type: boolean }
+        missing: { type: array, items: { type: string } }
+        missingPrices: { oneOf: [{ type: integer, minimum: 0 }, { type: 'null' }] }
+        priceCount: { oneOf: [{ type: integer, minimum: 1 }, { type: 'null' }] }
+        startingPoints: { oneOf: [{ type: integer, minimum: 1, maximum: 1000000 }, { type: 'null' }] }
+        publishable: { type: boolean, description: Preset has an execution adapter. Readiness is still required. }
+        adjustments: { type: array, items: { type: string }, description: Differences requiring an explicit draft revision before publication. }
+        priceConfirmed: { type: [boolean, 'null'], description: Null without pricing permission. }
+        startingUnit: { oneOf: [{ type: string, enum: [image, clip, second] }, { type: 'null' }] }
+        updatedAt: { type: string, format: date-time }
+    DraftSummaryPage:
+      type: object
+      additionalProperties: false
+      required: [items, total]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/DraftSummary' } }
+        total: { type: integer, minimum: 0 }
+    DraftHistoryItem:
+      type: object
+      additionalProperties: false
+      required: [id, version, presetCode, name, actor, createdAt, changes]
+      properties:
+        id: { type: string, format: uuid }
+        version: { type: integer, minimum: 1 }
+        presetCode: { type: string }
+        name: { type: string }
+        actor: { type: string }
+        createdAt: { type: string, format: date-time }
+        changes: { type: array, items: { type: string } }
+    DraftHistoryPage:
+      type: object
+      additionalProperties: false
+      required: [items, total]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/DraftHistoryItem' } }
+        total: { type: integer, minimum: 0 }
+    DraftSelection:
+      type: object
+      description: Only allowed values for the selected mode. Inputs are counts by role, not files.
+      additionalProperties: false
+      required: [mode, values, inputs]
+      properties:
+        mode: { type: string }
+        values: { type: object, additionalProperties: { type: string } }
+        inputs: { type: object, additionalProperties: { type: integer, minimum: 0 } }
+    DraftQuote:
+      type: object
+      description: Count multiplies once. Only second-based prices also multiply by duration.
+      additionalProperties: false
+      required: [spec, unit, points, promotional, seconds, count, single, total]
+      properties:
+        spec: { type: string }
+        unit: { type: string, enum: [image, clip, second] }
+        points: { type: integer, minimum: 1, maximum: 1000000 }
+        promotional: { type: boolean }
+        seconds: { type: integer, minimum: 0 }
+        count: { type: integer, minimum: 1 }
+        single: { type: integer, minimum: 1 }
+        total: { type: integer, minimum: 1 }
+    DraftAssessment:
+      type: object
+      description: A null quote indicates missing pricing or a restricted view. Required inputs not provided are estimated using the minimum.
+      additionalProperties: false
+      required: [missing, missingPrices, priceCount, changes, quote, selectedSpec, missingInputs]
+      properties:
+        missing: { type: array, items: { type: string } }
+        missingPrices: { oneOf: [{ type: integer, minimum: 0 }, { type: 'null' }] }
+        priceCount: { oneOf: [{ type: integer, minimum: 1 }, { type: 'null' }] }
+        changes: { type: array, items: { type: string } }
+        quote: { oneOf: [{ $ref: '#/components/schemas/DraftQuote' }, { type: 'null' }] }
+        selectedSpec: { oneOf: [{ type: string }, { type: 'null' }] }
+        missingInputs: { type: array, items: { type: string } }
+    DraftSave:
+      type: object
+      description: Repeat the identical body and requestId as the same administrator for a retry. Keys are write-only.
+      additionalProperties: false
+      required: [requestId, presetCode, presetVersion, expectedVersion, config]
+      properties:
+        requestId: { type: string, format: uuid }
+        presetCode: { type: string }
+        presetVersion: { type: integer, minimum: 1 }
+        expectedVersion: { type: integer, minimum: 0 }
+        config: { $ref: '#/components/schemas/DraftConfig' }
+        pricing: { oneOf: [{ $ref: '#/components/schemas/DraftPricing' }, { type: 'null' }] }
+        primaryKey: { type: string, maxLength: 8192, writeOnly: true }
+        backupKey: { type: string, maxLength: 8192, writeOnly: true }
+    DraftPriceSave:
+      type: object
+      additionalProperties: false
+      required: [requestId, presetCode, presetVersion, expectedVersion, pricing]
+      properties:
+        requestId: { type: string, format: uuid }
+        presetCode: { type: string }
+        presetVersion: { type: integer, minimum: 1 }
+        expectedVersion: { type: integer, minimum: 1 }
+        pricing: { $ref: '#/components/schemas/DraftPricing' }
+    DraftPreview:
+      type: object
+      description: When previewing a new preset include config and use version zero. For existing drafts omit fields you cannot edit.
+      additionalProperties: false
+      required: [presetCode, presetVersion, expectedVersion, selection]
+      properties:
+        id: { oneOf: [{ type: string, format: uuid }, { type: 'null' }] }
+        presetCode: { type: string }
+        presetVersion: { type: integer, minimum: 1 }
+        expectedVersion: { type: integer, minimum: 0 }
+        config: { oneOf: [{ $ref: '#/components/schemas/DraftConfig' }, { type: 'null' }] }
+        pricing: { oneOf: [{ $ref: '#/components/schemas/DraftPricing' }, { type: 'null' }] }
+        newPrimary: { type: boolean }
+        newBackup: { type: boolean }
+        selection: { $ref: '#/components/schemas/DraftSelection' }
     ModelConfigurationRequest:
       type: object
       required: [provider, displayName, providerModelId, referenceImage, enabled, primary, backup]
       properties:
+        code: { $ref: '#/components/schemas/ModelCode' }
+        mutation: { $ref: '#/components/schemas/ModelMutation' }
         provider: { $ref: '#/components/schemas/ModelProviderRequest' }
         displayName: { type: string, minLength: 1, maxLength: 128 }
         providerModelId: { type: string, minLength: 1, maxLength: 128 }
@@ -2445,11 +3616,412 @@ components:
           properties:
             type: { type: string, enum: [image, video] }
             unit: { type: string, enum: [image, second] }
-            billingAvailable: { type: boolean, description: True for image; false for video until its task chain exists }
+            billingAvailable: { type: boolean, description: True for image; legacy global video rates never override model prices }
             effectivePoints: { type: object, additionalProperties: { type: integer, minimum: 1 } }
             status: { type: string, enum: [unconfigured, standard, scheduled, promotion] }
             updatedBy: { type: string }
             updatedAt: { type: [string, 'null'], format: date-time }
+    VideoMode:
+      type: string
+      enum: [text, single, first]
+    VideoModelOptions:
+      type: object
+      required: [model, modes]
+      properties:
+        model: { $ref: '#/components/schemas/PublicVideoModel' }
+        modes:
+          type: array
+          items:
+            type: object
+            required: [id, aspectRatios, resolutions, durations, reference]
+            properties:
+              id: { $ref: '#/components/schemas/VideoMode' }
+              aspectRatios: { type: array, items: { enum: ['16:9','9:16'] } }
+              resolutions: { type: array, items: { enum: [720p, 1080p] } }
+              durations: { type: array, items: { type: integer, minimum: 4, maximum: 30 } }
+              reference:
+                type: [object, 'null']
+                description: Null for text. Otherwise one owned private image, using display orientation with up to one percent ratio tolerance.
+                properties:
+                  role: { enum: [image, first] }
+                  maxBytes: { type: integer, maximum: 10000000 }
+                  maxPixels: { type: integer }
+                  formats: { type: array, items: { enum: [JPEG, PNG] } }
+                  ratios: { type: array, items: { enum: ['16:9','9:16'] } }
+    VideoInput:
+      type: object
+      required: [mediaType, modelId, modelVersion, mode, aspectRatio, resolution, durationSeconds]
+      properties:
+        mediaType: { const: video }
+        modelId: { type: string, format: uuid }
+        modelVersion: { type: string, description: Opaque token from options }
+        mode: { $ref: '#/components/schemas/VideoMode' }
+        prompt: { type: [string, 'null'], maxLength: 8000 }
+        aspectRatio: { enum: ['16:9','9:16'] }
+        resolution: { enum: [720p, 1080p] }
+        durationSeconds: { type: integer, minimum: 4, maximum: 30 }
+        referenceObjectKey: { type: [string, 'null'], pattern: '^reference/[0-9a-fA-F-]{36}$' }
+      if: { properties: { mode: { const: text } } }
+      then: { properties: { referenceObjectKey: { type: 'null' } } }
+    VideoQuoteInput:
+      allOf: [{ $ref: '#/components/schemas/VideoInput' }]
+      unevaluatedProperties: false
+      example:
+        mediaType: video
+        modelId: 31300000-0000-4000-8000-000000000012
+        modelVersion: '<version from options>'
+        mode: text
+        prompt: 湖面日出，镜头缓缓向前
+        aspectRatio: '16:9'
+        resolution: 720p
+        durationSeconds: 10
+    CreateVideoTaskRequest:
+      allOf: [{ $ref: '#/components/schemas/VideoInput' }]
+      required: [prompt, quoteId]
+      properties:
+        privateContent: { type: [boolean, 'null'], default: false }
+        sourceTaskId: { type: [string, 'null'], format: uuid, description: The owned source task can enforce privacy even when privateContent is false. }
+        prompt: { type: string, minLength: 1, maxLength: 8000 }
+        quoteId: { type: string, format: uuid }
+        sessionId: { type: [string, 'null'], format: uuid }
+      if: { properties: { mode: { enum: [single, first] } } }
+      then:
+        required: [referenceObjectKey]
+        properties: { referenceObjectKey: { type: string } }
+      unevaluatedProperties: false
+      example:
+        mediaType: video
+        modelId: 31300000-0000-4000-8000-000000000011
+        modelVersion: '<version from options>'
+        mode: first
+        prompt: 镜头沿山路前行
+        aspectRatio: '9:16'
+        resolution: 1080p
+        durationSeconds: 5
+        referenceObjectKey: reference/03300000-0000-4000-8000-000000000011
+        quoteId: 35300000-0000-4000-8000-000000000011
+    VideoParameters:
+      type: object
+      required: [mode, role, durationSeconds, unit, points, total, spec, promotion]
+      properties:
+        mode: { $ref: '#/components/schemas/VideoMode' }
+        role: { enum: [image, first, null] }
+        durationSeconds: { type: integer, minimum: 4, maximum: 30 }
+        unit: { enum: [second, clip] }
+        points: { type: integer, minimum: 1 }
+        total: { type: integer, minimum: 1, description: Held for one clip; points times duration only for second }
+        spec: { type: string }
+        promotion: { type: boolean }
+      example: { mode: text, role: null, durationSeconds: 10, unit: second, points: 6, total: 60, spec: 'mode=text|resolution=720p|duration=10', promotion: false }
+    VideoQuote:
+      type: object
+      required: [quoteId, expiresAt, modelVersion, aspectRatio, resolution, videoParameters, missing]
+      properties:
+        quoteId: { type: [string, 'null'], format: uuid }
+        expiresAt: { type: string, format: date-time }
+        modelVersion: { type: string }
+        aspectRatio: { enum: ['16:9','9:16'] }
+        resolution: { enum: [720p, 1080p] }
+        videoParameters: { $ref: '#/components/schemas/VideoParameters' }
+        missing: { type: array, items: { type: string } }
+    VideoStage:
+      enum: [queued, submitting, polling, saving, manual, reviewing, approved, rejected, failed]
+    VideoModelPage:
+      type: object
+      required: [revision, defaultId, items, total, ready]
+      properties:
+        ready: { type: boolean, description: False returns an empty catalog while media processing is unavailable }
+        revision: { type: integer }
+        defaultId: { type: [string, 'null'], format: uuid }
+        items: { type: array, items: { $ref: '#/components/schemas/PublicVideoModel' } }
+        total: { type: integer, minimum: 0 }
+    PublicVideoModel:
+      type: object
+      additionalProperties: false
+      required: [id, version, name, modes, maxReferences, startingPoints, defaultModel]
+      properties:
+        id: { type: string, format: uuid }
+        version: { type: string, description: Opaque publication and availability token }
+        name: { type: string }
+        englishName: { type: [string, 'null'] }
+        description: { type: [string, 'null'] }
+        englishDescription: { type: [string, 'null'] }
+        modes: { type: array, items: { enum: [text, single, first] } }
+        maxReferences: { type: integer, minimum: 0, maximum: 1 }
+        startingPoints: { type: integer, minimum: 1 }
+        defaultModel: { type: boolean }
+    VideoPublicationDirectory:
+      type: object
+      required: [revision, defaultId, items, mediaReady]
+      properties:
+        mediaReady: { type: boolean }
+        revision: { type: integer }
+        defaultId: { type: [string, 'null'], format: uuid }
+        items: { type: array, items: { $ref: '#/components/schemas/VideoPublication' } }
+    VideoPublication:
+      type: object
+      required: [id, modelId, name, version, enabled, available, reference, maxReferences, backup, pendingChanges, inFlight, priceSource, resolutions, modes]
+      properties:
+        id: { type: string, format: uuid }
+        modelId: { type: string, format: uuid }
+        draftId: { type: [string, 'null'], format: uuid }
+        draftVersion: { type: [integer, 'null'] }
+        draftHead: { type: [integer, 'null'] }
+        name: { type: string }
+        version: { type: integer }
+        enabled: { type: boolean }
+        available: { type: boolean }
+        reference: { type: boolean }
+        maxReferences: { type: integer, minimum: 0, maximum: 1 }
+        backup: { type: boolean }
+        pendingChanges: { type: boolean }
+        inFlight: { type: integer }
+        minimum: { type: [integer, 'null'] }
+        priceSource: { enum: [independent] }
+        resolutions: { type: array, items: { enum: [720p, 1080p] } }
+        modes: { type: array, items: { enum: [text, single, first] } }
+    ImageModelPage:
+      type: object
+      required: [revision, defaultId, items, total]
+      properties:
+        revision: { type: integer }
+        defaultId: { type: [string, 'null'], format: uuid }
+        items: { type: array, items: { $ref: '#/components/schemas/PublicImageModel' } }
+        total: { type: integer, minimum: 0 }
+    PublicImageModel:
+      type: object
+      additionalProperties: false
+      required: [id, version, name, modes, maxReferences, maxPromptLength, startingPoints, defaultModel]
+      properties:
+        id: { type: string, format: uuid }
+        version: { type: string, description: Opaque publication and availability token }
+        name: { type: string }
+        englishName: { type: [string, 'null'] }
+        description: { type: [string, 'null'] }
+        englishDescription: { type: [string, 'null'] }
+        modes: { type: array, items: { enum: [text, reference] } }
+        maxReferences: { type: integer, minimum: 0, maximum: 14 }
+        maxPromptLength: { type: integer, minimum: 1, maximum: 8000, description: 'For both text and reference modes. Count Unicode code points for model limits; the existing 8000 UTF-16 unit input ceiling still applies.' }
+        startingPoints: { type: integer, minimum: 1 }
+        defaultModel: { type: boolean }
+    ImageModelOptions:
+      type: object
+      required: [model, modes]
+      properties:
+        model: { $ref: '#/components/schemas/PublicImageModel' }
+        modes: { type: array, items: { $ref: '#/components/schemas/ImageGenerationMode' } }
+    ImageGenerationMode:
+      type: object
+      required: [id, execution, aspectRatios, resolutions, imageCounts, qualities, outputFormats, backgrounds, compressionFormats, reference]
+      properties:
+        id: { enum: [text, reference] }
+        execution: { enum: [batch, sequential] }
+        aspectRatios: { type: array, minItems: 1, items: { type: string } }
+        resolutions: { type: array, minItems: 1, items: { enum: [1K, 2K, 4K] } }
+        imageCounts: { type: array, minItems: 1, items: { type: integer, minimum: 1, maximum: 8 } }
+        qualities: { type: array, items: { enum: [auto, low, medium, high] }, description: Submit the selected value whenever offered. }
+        outputFormats: { type: array, items: { enum: [png, jpeg, webp] }, description: A single format is read-only. Submit only when there is a choice. }
+        backgrounds: { type: array, items: { enum: [auto, opaque, transparent] } }
+        compressionFormats: { type: array, items: { enum: [jpeg, webp] }, description: Only these formats allow compression. }
+        reference:
+          type: [object, 'null']
+          required: [min, max, formats, maxBytes, maxPixels, maxTotalBytes]
+          properties:
+            min: { const: 1 }
+            max: { type: integer, minimum: 1, maximum: 14 }
+            maxTotalBytes: { type: integer, minimum: 1, maximum: 49000000 }
+            formats: { type: array, items: { enum: [image/png, image/jpeg, image/webp] } }
+            maxBytes: { type: integer }
+            maxPixels: { type: integer }
+            maxSide: { type: [integer, 'null'] }
+            maxAspectRatio: { type: [integer, 'null'] }
+    ImageReferenceMetadata:
+      type: object
+      required: [contentType, width, height, byteSize]
+      properties:
+        contentType: { type: string }
+        width: { type: integer }
+        height: { type: integer }
+        byteSize: { type: integer }
+    OrderedReferenceKeys:
+      type: array
+      maxItems: 14
+      uniqueItems: true
+      description: In prompt order. Empty for text. Never combine with referenceObjectKey.
+      items: { type: string, pattern: '^reference/[0-9a-fA-F-]{36}$' }
+    ImageQuoteInput:
+      type: object
+      not: { required: [referenceObjectKey, referenceObjectKeys] }
+      additionalProperties: false
+      required: [modelId, modelVersion, mode, aspectRatio, resolution, imageCount]
+      properties:
+        modelId: { type: string, format: uuid }
+        modelVersion: { type: string }
+        mode: { enum: [text, reference] }
+        prompt: { type: [string, 'null'], maxLength: 8000 }
+        aspectRatio: { type: string }
+        resolution: { enum: [1K, 2K, 4K] }
+        imageCount: { type: integer, minimum: 1, maximum: 8 }
+        referenceObjectKey: { type: [string, 'null'] }
+        referenceObjectKeys: { $ref: '#/components/schemas/OrderedReferenceKeys' }
+        quality: { enum: [auto, low, medium, high], description: Required for I02/I04/I06/I08/I10. Omit for fixed profiles. }
+        outputFormat: { enum: [png, jpeg, webp] }
+        outputCompression: { type: [integer, 'null'], minimum: 0, maximum: 100 }
+        background: { enum: [auto, opaque, transparent] }
+    ImagePrice:
+      type: object
+      required: [mode, source, revision, spec, points, count, total, promotion]
+      properties:
+        mode: { enum: [text, reference] }
+        source: { enum: [system, independent] }
+        revision: { type: string }
+        spec: { type: string }
+        points: { type: integer, minimum: 1 }
+        count: { type: integer, minimum: 1 }
+        total: { type: integer, format: int64 }
+        promotion: { type: boolean }
+    ImageQuote:
+      type: object
+      required: [quoteId, expiresAt, modelVersion, aspectRatio, resolution, imageParameters, price, ratioFromPrompt, missing, selectedAspectRatio, ratioSource, referenceCount]
+      properties:
+        quoteId: { type: [string, 'null'], format: uuid }
+        expiresAt: { type: string, format: date-time }
+        modelVersion: { type: string }
+        aspectRatio: { type: string }
+        resolution: { type: string }
+        imageParameters: { $ref: '#/components/schemas/GenerationTask/properties/imageParameters' }
+        price: { $ref: '#/components/schemas/ImagePrice' }
+        ratioFromPrompt: { type: boolean }
+        selectedAspectRatio: { type: string }
+        ratioSource: { enum: [selection, prompt, model, first_reference, default] }
+        referenceCount: { type: integer, minimum: 0, maximum: 14 }
+        ratioNotice: { enum: [unsupported, conflicting, null] }
+        missing: { type: array, items: { enum: [prompt, reference, ratio] } }
+    ModelMutation:
+      type: object
+      required: [requestId, expectedRevision, expectedVersion]
+      properties:
+        requestId: { type: string, format: uuid }
+        expectedRevision: { type: integer }
+        expectedVersion: { type: integer }
+    ImagePublicationChange:
+      allOf:
+        - { $ref: '#/components/schemas/ModelMutation' }
+        - type: object
+          required: [action]
+          properties:
+            action: { enum: [publish, enable, disable, default, revoke, archive] }
+            draftVersion: { type: integer, minimum: 1 }
+            makeDefault: { type: boolean, default: false }
+            replacementId: { type: string, format: uuid }
+            role: { enum: [primary, backup] }
+          if: { properties: { action: { const: publish } } }
+          then: { required: [draftVersion] }
+          else: { not: { required: [draftVersion] } }
+    ImagePublicationDirectory:
+      type: object
+      required: [revision, defaultId, items]
+      properties:
+        revision: { type: integer }
+        defaultId: { type: [string, 'null'], format: uuid }
+        items: { type: array, items: { $ref: '#/components/schemas/ImagePublication' } }
+    ImagePublication:
+      type: object
+      required: [id, modelId, name, version, enabled, available, reference, maxReferences, backup, pendingChanges, inFlight, priceSource, resolutions, modes]
+      properties:
+        id: { type: string, format: uuid }
+        modelId: { type: string, format: uuid }
+        draftId: { type: [string, 'null'], format: uuid }
+        draftVersion: { type: [integer, 'null'] }
+        draftHead: { type: [integer, 'null'] }
+        name: { type: string }
+        version: { type: integer }
+        enabled: { type: boolean }
+        available: { type: boolean }
+        reference: { type: boolean }
+        maxReferences: { type: integer, minimum: 0, maximum: 14 }
+        backup: { type: boolean }
+        pendingChanges: { type: boolean }
+        inFlight: { type: integer }
+        minimum: { type: [integer, 'null'] }
+        priceSource: { enum: [system, independent] }
+        resolutions: { type: array, items: { enum: [1K, 2K, 4K] } }
+        modes: { type: array, items: { enum: [text, reference] } }
+    ImagePublicationReceipt:
+      type: object
+      required: [id, version, enabled, revision, defaultId, inFlight]
+      properties:
+        id: { type: string, format: uuid }
+        version: { type: integer }
+        enabled: { type: boolean }
+        revision: { type: integer }
+        defaultId: { type: [string, 'null'], format: uuid }
+        inFlight: { type: integer }
+    ImagePublicationEvent:
+      type: object
+      properties:
+        actor: { type: string }
+        operation: { type: string }
+        created_at: { type: string, format: date-time }
+        publication_id: { type: string, format: uuid }
+        display_name: { type: string }
+        previous_version: { type: [string, 'null'] }
+        version: { type: string }
+        before_default: { type: [string, 'null'], format: uuid }
+        after_default: { type: [string, 'null'], format: uuid }
+        role: { type: [string, 'null'] }
+    ImagePublicationReadiness:
+      type: object
+      required: [revision, version, draftVersion, approved, missing, changes, priceDifferences, minimum]
+      properties:
+        revision: { type: integer }
+        defaultId: { type: [string, 'null'], format: uuid }
+        version: { type: integer }
+        draftVersion: { type: integer }
+        approved: { type: boolean }
+        minimum: { type: [integer, 'null'], description: Current minimum per output for priced rows. Null when unpriced or hidden. }
+        requestPath: { type: [string, 'null'] }
+        missing: { type: array, items: { type: string } }
+        changes: { type: array, items: { type: string } }
+        priceDifferences:
+          type: array
+          items:
+            type: object
+            properties:
+              spec: { type: string }
+              before: { type: [integer, 'null'] }
+              after: { type: [integer, 'null'] }
+              beforePromo: { type: [integer, 'null'] }
+              afterPromo: { type: [integer, 'null'] }
+    AcceptedVideoSpec:
+      type: object
+      description: Video terms of the accepted version, absent or null for an image task.
+      properties:
+        media_type: { enum: [image, video] }
+        video_publication_id: { type: [string, 'null'], format: uuid }
+        video_model_name: { type: [string, 'null'] }
+        video_publication_version: { type: [integer, 'null'] }
+        clip_count: { type: [integer, 'null'] }
+        duration_seconds: { type: [integer, 'null'] }
+        video_mode: { enum: [text, single, first, null] }
+        video_unit: { enum: [clip, second, null] }
+        video_unit_points: { type: [integer, 'null'] }
+        video_promotion: { type: [boolean, 'null'] }
+    AcceptedImageSpec:
+      type: object
+      description: Additional task columns for administrators with generation.read. Historical rows may lack a binding.
+      properties:
+        reference_count: { type: integer, minimum: 0, maximum: 14 }
+        image_publication_id: { type: [string, 'null'], format: uuid }
+        image_publication_version: { type: [integer, 'null'] }
+        image_model_name: { type: [string, 'null'] }
+        requested_size: { type: [string, 'null'] }
+        image_mode: { type: [string, 'null'] }
+        image_price_source: { type: [string, 'null'] }
+        image_price_revision: { type: [string, 'null'] }
+        image_price_spec: { type: [string, 'null'] }
+        image_unit_points: { type: [integer, 'null'] }
+        image_promotion: { type: [boolean, 'null'] }
     GenerationOptions:
       type: object
       required: [aspectRatios, resolutions, imageCounts, pointsPerImage, pointsByResolution, pricingVersion, maxImagesPerTask, qualities, outputFormats, backgrounds, maxReferenceBytes, maxReferencePixels, compressionFormats, generationAvailable, referenceImageAvailable]
@@ -2472,8 +4044,8 @@ components:
         maxReferenceBytes: { type: integer, enum: [49000000] }
         maxReferencePixels: { type: integer, enum: [16777216] }
         compressionFormats: { type: array, items: { type: string, enum: [jpeg, webp] } }
-        generationAvailable: { type: boolean, description: True only when every enabled route endpoint is configured for GPT Image 2 }
-        referenceImageAvailable: { type: boolean, description: True only when the complete enabled route supports Images edit }
+        generationAvailable: { type: boolean, description: Only the fixed legacy binding is considered }
+        referenceImageAvailable: { type: boolean, description: The bound legacy route allows edits }
     GenerationReferenceImage:
       type: object
       required: [referenceObjectKey, contentType, width, height, byteSize]
@@ -2485,31 +4057,54 @@ components:
         byteSize: { type: integer, minimum: 1, maximum: 49000000 }
     CreateGenerationTaskRequest:
       type: object
+      not: { required: [referenceObjectKey, referenceObjectKeys] }
+      additionalProperties: false
+      oneOf:
+        - required: [modelId, modelVersion, mode, quoteId]
+          not: { required: [pricingVersion] }
+        - not: { anyOf: [{ required: [modelId] }, { required: [modelVersion] }, { required: [mode] }, { required: [quoteId] }, { required: [referenceObjectKeys] }] }
+          properties: { resolution: { enum: [2K, 4K] } }
       required: [prompt, aspectRatio, resolution, imageCount]
       properties:
+        modelId: { type: string, format: uuid }
+        modelVersion: { type: string }
+        mode: { enum: [text, reference] }
+        quoteId: { type: string, format: uuid }
+        tagIds: { type: array, maxItems: 5, items: { type: string, format: uuid } }
         prompt: { type: string, minLength: 1, maxLength: 8000 }
         aspectRatio:
           type: string
           description: >-
-            Preferred panel ratio. See GenerationOptions.aspectRatios for presets, including 4:5.
-            Unrecognized selections use 智能 (auto). One explicit supported ratio in the prompt
+            Use a ratio allowed in the selected mode. Legacy input alone can fall back to 智能.
+            One explicit supported ratio in the prompt
             takes priority. Unsupported or conflicting hints keep the panel setting and never
             prevent submission. The original prompt is forwarded without replacing its ratios.
-        resolution: { type: string, enum: [2K, 4K] }
+        resolution: { type: string, enum: [1K, 2K, 4K] }
         imageCount: { type: integer, minimum: 1, maximum: 8 }
         referenceObjectKey: { type: [string, 'null'], maxLength: 1024 }
+        referenceObjectKeys: { $ref: '#/components/schemas/OrderedReferenceKeys' }
         sessionId: { type: [string, 'null'], format: uuid }
         privateContent: { type: boolean, default: false, description: Marks the new task private. }
         sourceTaskId: { type: [string, 'null'], format: uuid, description: Owned active source task for edit/retry. A private source forces privateContent true. }
-        pricingVersion: { type: [string, 'null'], maxLength: 100, description: New clients send the displayed price token. A stale token returns PRICING_CHANGED without reserving credits. }
-        quality: { type: string, enum: [auto, low, medium, high], default: auto }
-        outputFormat: { type: string, enum: [png, jpeg, webp], default: png }
-        outputCompression: { type: [integer, 'null'], minimum: 0, maximum: 100, description: Omit for PNG; applies only to JPEG/WebP. }
-        background: { type: string, enum: [auto, opaque, transparent], default: opaque }
+        pricingVersion: { type: [string, 'null'], maxLength: 100, description: Legacy GPT clients only. Stale tokens cannot reserve credits. }
+        quality: { type: string, enum: [auto, low, medium, high], description: Use the quoted request. Omit if qualities is empty. }
+        outputFormat: { type: string, enum: [png, jpeg, webp], description: Only selectable formats are user inputs. }
+        outputCompression: { type: [integer, 'null'], minimum: 0, maximum: 100, description: Only for enabled compression formats on the legacy model. }
+        background: { type: string, enum: [auto, opaque, transparent], description: Legacy model only. }
     GenerationTask:
       type: object
       required: [id, status, prompt, aspectRatio, resolution, imageCount, reservedPoints, chargedPoints, createdAt, updatedAt]
       properties:
+        mediaType: { enum: [image, video], default: image }
+        videoParameters: { oneOf: [{ $ref: '#/components/schemas/VideoParameters' }, { type: 'null' }] }
+        videoStage: { oneOf: [{ $ref: '#/components/schemas/VideoStage' }, { type: 'null' }] }
+        modelId: { type: [string, 'null'], format: uuid }
+        publicationVersion: { type: [integer, 'null'] }
+        modelName: { type: [string, 'null'] }
+        imagePrice: { oneOf: [{ $ref: '#/components/schemas/ImagePrice' }, { type: 'null' }] }
+        quoteId: { type: [string, 'null'], format: uuid }
+        tagIds: { type: array, items: { type: string, format: uuid } }
+        tags: { type: array, items: { type: object } }
         privateContent: { type: boolean, description: Task-wide privacy; blocks inspiration publication and public access. }
         sessionId: { type: [string, 'null'], format: uuid }
         id: { type: string, format: uuid }
@@ -2523,16 +4118,29 @@ components:
         reconciliationDeadline: { type: [string, 'null'], format: date-time, description: Null for legacy tasks without automatic processing }
         chargedPoints: { type: integer, format: int64 }
         referenceObjectKey: { type: [string, 'null'] }
+        referenceObjectKeys:
+          type: array
+          maxItems: 14
+          description: Private owner only. Unavailable slots retain their original index.
+          items: { type: [string, 'null'] }
+        referenceCount: { type: integer, minimum: 0, maximum: 14 }
+        units:
+          type: array
+          maxItems: 4
+          description: Empty for batch execution. Unknown pauses the order and retains the hold.
+          items: { enum: [queued, sending, received, stored, pending, approved, rejected, unknown, failed, cancelled] }
         hasImageParameters: { type: boolean, description: False for historical tasks with retry compatibility defaults only }
         imageParameters:
-          type: object
+          type: [object, 'null']
           required: [size, quality, outputFormat, background]
           properties:
-            size: { type: string, description: Exact GPT Image 2 request size or auto }
-            quality: { type: string, enum: [auto, low, medium, high] }
-            outputFormat: { type: string, enum: [png, jpeg, webp] }
+            size: { type: string, description: Effective pixel size or GPT auto }
+            selectedAspectRatio: { type: string, description: Original published GPT selection for re-editing }
+            ratioSource: { enum: [selection, prompt, model, first_reference, default] }
+            quality: { enum: [auto, low, medium, high, null] }
+            outputFormat: { enum: [png, jpeg, webp, null] }
             outputCompression: { type: [integer, 'null'], minimum: 0, maximum: 100 }
-            background: { type: string, enum: [auto, opaque, transparent] }
+            background: { enum: [auto, opaque, transparent, null] }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
     AdminLoginRequest:
@@ -2569,6 +4177,8 @@ components:
         revenue_cents: { type: integer, format: int64 }
         charged_points: { type: integer, format: int64 }
         success_images: { type: integer, format: int64 }
+        success_clips: { type: integer, format: int64 }
+        video_seconds: { type: integer, format: int64 }
         running_tasks: { type: integer, format: int64 }
         reviewing_tasks: { type: integer, format: int64 }
         reconciliation_tasks: { type: integer, format: int64 }
@@ -2581,6 +4191,8 @@ components:
         user_id: { type: string, format: uuid }
         email: { type: [string, 'null'] }
         success_images: { type: integer, format: int64 }
+        success_clips: { type: integer, format: int64 }
+        video_seconds: { type: integer, format: int64 }
         charged_points: { type: integer, format: int64 }
     AdminDailyTrendRow:
       type: object
@@ -2588,6 +4200,8 @@ components:
       properties:
         trend_day: { type: string, format: date }
         success_images: { type: integer, format: int64 }
+        success_clips: { type: integer, format: int64 }
+        video_seconds: { type: integer, format: int64 }
         charged_points: { type: integer, format: int64 }
         revenue_cents: { type: number, format: double }
     AdminDashboardDetails:
@@ -2609,10 +4223,12 @@ components:
               charged_points: { type: integer, format: int64 }
               revenue_cents: { type: number, format: double }
               success_images: { type: integer, format: int64 }
+              success_clips: { type: integer, format: int64 }
+              video_seconds: { type: integer, format: int64 }
         total: { type: integer, format: int64 }
         page: { type: integer, minimum: 1 }
         pageSize: { type: integer, minimum: 1, maximum: 100 }
-        metric: { type: string, enum: [revenue, charged_points, success_images, all] }
+        metric: { type: string, enum: [revenue, charged_points, success_images, success_clips, all] }
         eventBasis: { type: string, const: charge.created_at }
         from: { type: string, format: date-time }
         to: { type: string, format: date-time }

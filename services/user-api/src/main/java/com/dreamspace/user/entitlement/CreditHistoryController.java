@@ -31,8 +31,16 @@ public class CreditHistoryController {
     return jdbc.queryForList("""
         select ct.id,ct.type,ct.points,ct.note,ct.created_at,ct.task_id,
                case when ct.type='recharge' and ct.idempotency_key like 'payment:%' then 'billing.onlineTopup' when ct.type='refund_hold' then 'billing.refundHold' when ct.type='refund_release' then 'billing.refundRelease' when ct.type='payment_refund' then 'billing.paymentRefund' when ct.task_id is not null and ct.type='reserve' then 'billing.taskReserve' when ct.task_id is not null and ct.type='charge' then 'billing.taskCharge' when ct.task_id is not null and ct.type='release' then 'billing.taskRelease' else null end note_key,
-               gt.prompt,gt.aspect_ratio,gt.resolution,gt.image_count
-        from credit_transactions ct left join generation_tasks gt on gt.id=ct.task_id
+               gt.prompt,gt.aspect_ratio,gt.resolution,gt.image_count,gt.image_model_name,gt.image_publication_version,
+               gt.media_type,gt.video_model_name,gt.video_publication_version,gt.duration_seconds,gt.clip_count,
+               gt.video_parameters->>'mode' video_mode,gt.video_parameters->>'unit' video_unit,
+               (gt.video_parameters->>'points')::int video_unit_points,
+               (gt.video_parameters->>'promotion')::boolean video_promotion,
+               gt.image_parameters->>'size' requested_size,
+               gt.image_pricing_snapshot->>'mode' image_mode,
+               (gt.image_pricing_snapshot->>'points')::int image_unit_points,
+               (gt.image_pricing_snapshot->>'promotion')::boolean image_promotion
+        from credit_transactions ct left join generation_tasks gt on gt.id=ct.task_id and gt.user_id=ct.user_id
         where ct.user_id=? order by ct.created_at desc limit 200
         """, user.userId());
   }
@@ -61,8 +69,16 @@ public class CreditHistoryController {
     args.add(limit + 1);
     var rows = jdbc.queryForList("""
         select ct.id,ct.type,ct.points,ct.note,ct.created_at,ct.task_id,
-               case when ct.type='recharge' and ct.idempotency_key like 'payment:%' then 'billing.onlineTopup' when ct.type='refund_hold' then 'billing.refundHold' when ct.type='refund_release' then 'billing.refundRelease' when ct.type='payment_refund' then 'billing.paymentRefund' when ct.task_id is not null and ct.type='reserve' then 'billing.taskReserve' when ct.task_id is not null and ct.type='charge' then 'billing.taskCharge' when ct.task_id is not null and ct.type='release' then 'billing.taskRelease' else null end note_key,gt.prompt,gt.aspect_ratio,gt.resolution,gt.image_count
-        from credit_transactions ct left join generation_tasks gt on gt.id=ct.task_id
+               case when ct.type='recharge' and ct.idempotency_key like 'payment:%' then 'billing.onlineTopup' when ct.type='refund_hold' then 'billing.refundHold' when ct.type='refund_release' then 'billing.refundRelease' when ct.type='payment_refund' then 'billing.paymentRefund' when ct.task_id is not null and ct.type='reserve' then 'billing.taskReserve' when ct.task_id is not null and ct.type='charge' then 'billing.taskCharge' when ct.task_id is not null and ct.type='release' then 'billing.taskRelease' else null end note_key,gt.prompt,gt.aspect_ratio,gt.resolution,gt.image_count,gt.image_model_name,gt.image_publication_version,
+               gt.media_type,gt.video_model_name,gt.video_publication_version,gt.duration_seconds,gt.clip_count,
+               gt.video_parameters->>'mode' video_mode,gt.video_parameters->>'unit' video_unit,
+               (gt.video_parameters->>'points')::int video_unit_points,
+               (gt.video_parameters->>'promotion')::boolean video_promotion,
+               gt.image_parameters->>'size' requested_size,
+               gt.image_pricing_snapshot->>'mode' image_mode,
+               (gt.image_pricing_snapshot->>'points')::int image_unit_points,
+               (gt.image_pricing_snapshot->>'promotion')::boolean image_promotion
+        from credit_transactions ct left join generation_tasks gt on gt.id=ct.task_id and gt.user_id=ct.user_id
         where ct.user_id=?
         """ + range + after + " order by ct.created_at desc,ct.id desc limit ?", args.toArray());
     boolean more = rows.size() > limit;

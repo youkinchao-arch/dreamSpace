@@ -36,7 +36,7 @@ class GenerationConcurrencyGatePostgresTest {
     root.execute("create schema " + schema);
     jdbc = new JdbcTemplate(new DriverManagerDataSource(
         url + (url.contains("?") ? "&" : "?") + "currentSchema=" + schema, dbUser, password));
-    jdbc.execute("create table generation_tasks(id uuid primary key, user_id uuid not null, status varchar(32) not null, claim_token uuid)");
+    jdbc.execute("create table generation_tasks(id uuid primary key, user_id uuid not null, status varchar(32) not null, claim_token uuid, claimed_at timestamptz)");
     jdbc.execute("create table task_attempts(task_id uuid not null, attempt_no integer not null, model_endpoint_id uuid, lifecycle_state varchar(32) not null)");
     tx = new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()));
     user = UUID.randomUUID();
@@ -51,6 +51,21 @@ class GenerationConcurrencyGatePostgresTest {
     if (root != null && schema != null && schema.matches("ds_concurrency_test_[0-9a-f]{32}")) {
       root.execute("drop schema " + schema + " cascade");
     }
+  }
+
+  @Test void onlyTheCurrentLiveWorkerCanRenewAndNeverResurrectAStaleClaim() {
+    var gate=new GenerationConcurrencyGate(jdbc,2,2,1);
+    UUID task=UUID.randomUUID(), owner=UUID.randomUUID(), next=UUID.randomUUID();
+    jdbc.update("insert into generation_tasks values(?,?,'running',?,now()-interval '12 minutes')",task,user,owner);
+    assertFalse(gate.renewClaim(task,next));
+    assertTrue(gate.renewClaim(task,owner));
+    assertTrue(jdbc.queryForObject("select claimed_at>now()-interval '1 minute' from generation_tasks where id=?",Boolean.class,task));
+    jdbc.update("update generation_tasks set claim_token=? where id=?",next,task);
+    assertFalse(gate.renewClaim(task,owner));
+    jdbc.update("update generation_tasks set claimed_at=now()-interval '16 minutes' where id=?",task);
+    assertFalse(gate.renewClaim(task,next));
+    jdbc.update("update generation_tasks set status='reviewing',claimed_at=now() where id=?",task);
+    assertFalse(gate.renewClaim(task,next));
   }
 
   @Test void concurrentWorkersCannotExceedPlatformLimit() throws Exception {

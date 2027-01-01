@@ -25,16 +25,26 @@ export function newGenerationId(random = globalThis.crypto) {
 }
 
 // History predating image_parameters used PNG and automatic quality, not today's defaults.
+import { videoDraft,isVideo } from './video-selection.js';
+// Preserve the accepted offer until we have loaded its current, server-authorized choices.
+export const offeredRatio = value => ['自动','默认','智能'].includes(value) || /^[1-9]\d{0,2}:[1-9]\d{0,2}$/.test(value);
 export function draftFromTask(task) {
+  if(isVideo(task))return videoDraft(task);
   const saved = task.imageParameters || {};
+  const independent = task.imagePrice?.source === 'independent';
+  const ratio = saved.selectedAspectRatio || task.aspectRatio;
+  const refs = task.referenceObjectKeys || (task.referenceObjectKey ? [task.referenceObjectKey] : []);
+  const references = Array.from({length: task.referenceCount ?? refs.length}, (_, i) => refs[i] || null);
   return {
-    prompt: task.prompt || '', model: 'auto', ratio: IMAGE_RATIOS.includes(task.aspectRatio) ? task.aspectRatio : DEFAULT_PARAMETERS.ratio,
+    prompt: task.prompt || '', model: 'auto', ...(task.modelId ? {modelId: task.modelId, modelName: task.modelName} : {requiresModelSelection: true}),
+    ratio: offeredRatio(ratio) ? ratio : DEFAULT_PARAMETERS.ratio,
+    mode: task.imagePrice?.mode || (references.length ? 'reference' : 'text'),
     resolution: task.resolution || '2K', count: Number(task.imageCount || 1),
-    reference: task.referenceObjectKey || null, privateContent: Boolean(task.privateContent), sourceTaskId: task.id,
+    reference: references[0] || null, ...(references.length > 1 || references.includes(null) ? { references } : {}), privateContent: Boolean(task.privateContent), sourceTaskId: task.id,
     tagIds: Array.isArray(task.tagIds) ? [...task.tagIds] : [],
     tags: Array.isArray(task.tags) ? task.tags.filter(tag => tag && typeof tag.id === 'string').map(tag => ({id:tag.id,name:String(tag.name||'标签'),slug:String(tag.slug||'')})) : [],
-    quality: saved.quality || 'auto', outputFormat: saved.outputFormat || 'png',
-    outputCompression: saved.outputCompression ?? null, background: saved.background || 'opaque',
+    quality: saved.quality || (independent ? null : 'auto'), outputFormat: saved.outputFormat || (independent ? null : 'png'),
+    outputCompression: saved.outputCompression ?? null, background: saved.background || (independent ? null : 'opaque'),
   };
 }
 

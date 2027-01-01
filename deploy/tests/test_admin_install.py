@@ -72,7 +72,7 @@ class AdminInstall(unittest.TestCase):
             self.assertEqual(check.call_args.args[-1], "probe")
             install.run(install.arguments(["upgrade", "--backup-confirmed"]))
             self.assertEqual(check.call_args.args[-1], "upgrade")
-            activate.assert_called_with(new, self.keys)
+            activate.assert_called_with(new, self.keys, migrated=True, bootstrap_admin=False)
 
     def test_failed_login_check_restores_previous_without_retrying_its_credentials(self):
         one, two = self.root / "one", self.root / "two"

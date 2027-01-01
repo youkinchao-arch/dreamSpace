@@ -210,13 +210,258 @@ final class Database {
                     = $expected$title IS NULL OR status = 'succeeded' AND btrim(title) <> ''$expected$)
               """), "V58 作品标题列或约束不完整，请核对恢复副本和迁移账本");
         }
+        if (inventory.stream().anyMatch(entry -> entry.file.equals("V59__model_preset_drafts.sql"))) {
+          stage = "V59 模型预设和草稿核验";
+          require(query(db, """
+              SELECT to_regclass('public.model_drafts_updated_idx') IS NOT NULL
+                AND to_regclass('public.model_draft_versions_audit_idx') IS NOT NULL
+                AND (SELECT count(*) FROM pg_constraint WHERE convalidated AND contype='f' AND conrelid IN
+                  ('public.model_drafts'::regclass,'public.model_draft_versions'::regclass,
+                   'public.model_draft_prices'::regclass,'public.model_draft_credentials'::regclass))=4
+                AND (SELECT count(*) FROM pg_constraint WHERE convalidated AND contype='u' AND conrelid IN
+                  ('public.model_draft_versions'::regclass,'public.model_draft_credentials'::regclass))=2
+                AND NOT EXISTS (
+                  SELECT FROM (VALUES
+                    ('model_drafts','id preset_code preset_version version updated_at'),
+                    ('model_draft_versions','draft_id version configuration dimensions price_count missing_count missing_config promo_start promo_end changed_by created_at changes request_id request_digest'),
+                    ('model_draft_credentials','id draft_id role encrypted_secret'),
+                    ('model_draft_prices','draft_id version spec unit points promo')
+                  ) AS expected(tbl,cols) CROSS JOIN LATERAL unnest(string_to_array(cols,' ')) col
+                  WHERE NOT EXISTS (SELECT FROM pg_attribute
+                    WHERE attrelid=to_regclass('public.'||tbl) AND attname=col AND NOT attisdropped))
+                AND (SELECT count(*) FILTER (WHERE media='image' AND code ~ '^I(0[1-9]|[12][0-9]|3[0-2])$')=32
+                    AND count(*) FILTER (WHERE media='video' AND code ~ '^V(0[1-9]|1[0-2])$')=12
+                    AND sum(jsonb_array_length(definition->'modes')) FILTER (WHERE media='video')=25
+                    AND bool_and(definition->'fields'->'count'='["1","2","3","4"]'::jsonb
+                       AND definition->'fields'->'count' IS NOT NULL AND definition->'dimensions' IS NOT NULL
+                       AND definition->>'displayName' IS NOT NULL)
+                  FROM public.model_presets WHERE version=1 AND code ~ '^(I(0[1-9]|[12][0-9]|3[0-2])|V(0[1-9]|1[0-2]))$')
+              """), "V59 预设、版本、价格或凭据表不完整，请检查恢复副本和迁移账本");
+        }
+        if (inventory.stream().anyMatch(entry -> entry.file.equals("V60__published_image_models.sql"))) {
+          stage = "V60 图片模型发布与报价核验";
+          require(query(db, """
+              SELECT to_regclass('public.model_one_active') IS NULL
+                AND NOT EXISTS (SELECT FROM (VALUES
+                    ('image_publications','id model_id draft_id current_version sale_revision enabled'),
+                    ('image_publication_versions','publication_id version draft_id draft_version display_name adapter provider_code provider_model_id reference_image sort_order'),
+                    ('image_publication_nodes','publication_id version endpoint_id role protocol base_url credential_id timeout_ms max_retries'),
+                    ('image_catalog','singleton revision default_id legacy_id'),
+                    ('image_publication_audits','publication_id actor request_id operation request_digest before_state after_state'),
+                    ('model_configuration_audits','request_id request_digest mutation_receipt'),
+                    ('model_draft_versions','price_approved_by price_scope_digest'),
+                    ('generation_tasks','image_publication_id image_publication_version image_model_name image_quote_id image_pricing_snapshot'),
+                    ('task_attempts','image_publication_id image_publication_version')
+                  ) expected(tbl,cols) CROSS JOIN LATERAL unnest(string_to_array(cols,' ')) col
+                  WHERE NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('public.'||tbl)
+                    AND attname=col AND NOT attisdropped))
+                AND (SELECT count(*)=4 FROM pg_constraint WHERE convalidated AND contype='f'
+                  AND (conrelid,conname) IN (('public.image_publications'::regclass,'image_current_version_fk'),
+                    ('public.generation_tasks'::regclass,'generation_image_version_fk'),
+                    ('public.task_attempts'::regclass,'attempt_published_node_fk'),
+                    ('public.task_attempts'::regclass,'attempt_published_task_fk')))
+                AND (SELECT count(*)=4 FROM pg_constraint WHERE convalidated AND contype='c'
+                  AND (conrelid,conname) IN (('public.model_draft_versions'::regclass,'image_price_approval_ck'),
+                    ('public.model_configuration_audits'::regclass,'model_configuration_mutation_ck'),
+                    ('public.generation_tasks'::regclass,'generation_image_snapshot_ck'),
+                    ('public.task_attempts'::regclass,'attempt_published_node_ck')))
+                AND (SELECT count(*)=2 FROM pg_index WHERE indisunique AND indisvalid AND indisready
+                  AND ((indexrelid=to_regclass('public.generation_image_quote_uq')
+                      AND indrelid='public.generation_tasks'::regclass AND indnkeyatts=1
+                      AND pg_get_indexdef(indexrelid,1,true)='image_quote_id'
+                      AND pg_get_expr(indpred,indrelid,true)='image_quote_id IS NOT NULL')
+                   OR (indexrelid=to_regclass('public.model_configuration_mutation_uk')
+                      AND indrelid='public.model_configuration_audits'::regclass AND indnkeyatts=2
+                      AND pg_get_indexdef(indexrelid,1,true)='changed_by'
+                      AND pg_get_indexdef(indexrelid,2,true)='request_id'
+                      AND pg_get_expr(indpred,indrelid,true)='request_id IS NOT NULL')))
+                AND (SELECT count(*)=1 AND bool_and(singleton) FROM public.image_catalog)
+              """), "V60 发布目录、任务快照或报价约束不完整，请核对恢复副本和迁移账本");
+        }
+        boolean profiles = inventory.stream().anyMatch(entry -> entry.file.equals("V62__gpt_image_profiles.sql"));
+        if (inventory.stream().anyMatch(entry -> entry.file.equals("V61__ordered_image_references.sql"))) {
+          stage = "V61 多图参考与执行能力核验";
+          require(query(db, """
+              SELECT to_regclass('public.generation_reference_bindings') IS NOT NULL
+                AND (SELECT count(*)=5 FROM pg_attribute
+                     WHERE attrelid=to_regclass('public.generation_task_references')
+                     AND attname IN ('task_id','user_id','position','reference_count','upload_id')
+                     AND attnotnull AND NOT attisdropped)
+                AND (SELECT count(*)=1 FROM pg_attribute WHERE attrelid='public.generation_tasks'::regclass
+                     AND attname='reference_count' AND atttypid='smallint'::regtype AND NOT attnotnull AND NOT attisdropped)
+                AND (SELECT count(*)=5 FROM pg_constraint WHERE convalidated AND contype='c'
+                     AND (conrelid,conname) IN (
+                       ('public.generation_tasks'::regclass,'generation_reference_count_ck'),
+                       (to_regclass('public.generation_task_references'),'generation_reference_position_ck'),
+                       ('public.image_publication_versions'::regclass,'%s'),
+                       ('public.model_endpoints'::regclass,'image_endpoint_timeout_ck'),
+                       ('public.image_publication_nodes'::regclass,'image_node_timeout_ck')))
+                AND (SELECT count(*)=2 FROM pg_constraint
+                     WHERE conrelid=to_regclass('public.generation_task_references') AND contype='f' AND convalidated
+                       AND ((confrelid='public.generation_tasks'::regclass AND cardinality(conkey)=3)
+                         OR (confrelid='public.generation_reference_uploads'::regclass AND cardinality(conkey)=2)))
+                AND (SELECT count(*)=2 FROM pg_constraint
+                     WHERE conrelid=to_regclass('public.generation_task_references') AND contype IN ('p','u')
+                       AND convalidated AND cardinality(conkey)=2)
+                AND EXISTS (SELECT FROM pg_index WHERE indisvalid AND indisready
+                     AND indexrelid=to_regclass('public.generation_task_references_upload_idx')
+                     AND indrelid=to_regclass('public.generation_task_references') AND indnkeyatts=2
+                     AND pg_get_indexdef(indexrelid,1,true)='upload_id' AND pg_get_indexdef(indexrelid,2,true)='task_id')
+              """.formatted(profiles ? "image_publication_profile_ck" : "image_publication_family_ck")), "V61 有序素材、所有者约束、节点限制或反查索引不完整，请核对恢复副本和迁移账本");
+        }
+        if (profiles) {
+          stage = "V62 图片发布规格核验";
+          require(query(db, """
+              SELECT EXISTS (SELECT FROM pg_constraint c
+                WHERE c.conrelid='public.image_publication_versions'::regclass AND c.contype='c' AND c.convalidated
+                  AND c.conname='image_publication_profile_ck'
+                  AND pg_get_constraintdef(c.oid) LIKE ALL (ARRAY[
+                     '%draft_id IS NULL%','%draft_id IS NOT NULL%','%gpt_image_26_quality%','%gpt_image_25_quality%',
+                     '%gpt_image_2_standard%','%gpt_image_2_quality%','%gpt-image-2.5-flare%','%gpt-image-2.5-sunburst%',
+                     '%gpt-image-2.6-flare%','%gpt-image-2.6-sunburst%','%qwen_image_3%']))
+                AND NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='public.image_publication_versions'::regclass
+                  AND conname='image_publication_family_ck')
+              """), "V62 图片协议、型号与来源约束不完整，请核对恢复副本和迁移账本");
+        }
+        if (inventory.stream().anyMatch(entry -> entry.file.equals("V63__ordered_image_units.sql"))) {
+          stage = "V63 逐张执行核验";
+          require(query(db, """
+              SELECT (SELECT count(*)=8 FROM pg_attribute WHERE attrelid=to_regclass('public.generation_image_units')
+                  AND NOT attisdropped AND attname IN ('task_id','unit_index','state','lease','attempt_no','object_key','object_digest','updated_at'))
+                AND EXISTS (SELECT FROM pg_attribute WHERE attrelid='public.generation_tasks'::regclass
+                  AND attname='per_image' AND atttypid='boolean'::regtype AND attnotnull AND NOT attisdropped)
+                AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid='public.generation_tasks'::regclass
+                  AND tgname='generation_image_profile_guard' AND tgenabled IN ('O','A')
+                  AND tgfoid=to_regprocedure('public.enforce_generation_image_profile()'))
+                AND EXISTS (SELECT FROM pg_index WHERE indexrelid=to_regclass('public.generation_one_unit_in_flight')
+                  AND indrelid=to_regclass('public.generation_image_units') AND indisvalid AND indisunique AND indisready
+                  AND pg_get_indexdef(indexrelid,1,true)='task_id'
+                  AND pg_get_expr(indpred,indrelid) LIKE ALL (ARRAY['%sending%','%received%','%unknown%']))
+                AND EXISTS (SELECT FROM pg_constraint c WHERE c.conrelid='public.task_attempts'::regclass
+                  AND c.confrelid=to_regclass('public.generation_image_units') AND c.contype='f' AND c.convalidated
+                  AND c.conname='generation_attempt_unit_fk' AND cardinality(c.conkey)=2)
+                AND EXISTS (SELECT FROM pg_constraint c WHERE c.conrelid='public.image_publication_versions'::regclass
+                  AND c.conname='image_publication_profile_ck' AND c.convalidated AND pg_get_constraintdef(c.oid)
+                  LIKE ALL (ARRAY['%gemini_banana%','%gemini_banana_pro%','%gemini_banana_lite%']))
+              """), "V63 逐张执行、引用保护、单份租约、尝试关联或图片协议不完整，请核对恢复副本和迁移账本");
+        }
+        if (inventory.stream().anyMatch(entry -> entry.file.equals("V64__private_video_jobs.sql"))) {
+          stage = "V64 私密视频核验";
+          require(query(db, """
+              SELECT (SELECT count(*)=8 FROM pg_tables WHERE schemaname='public' AND tablename IN
+                ('video_catalog','video_publications','video_publication_versions','video_publication_nodes',
+                 'video_publication_audits','video_worker_capabilities','video_jobs','video_job_events'))
+                AND (SELECT count(*)=1 FROM video_catalog WHERE singleton)
+                AND (SELECT count(*)=8 FROM pg_constraint WHERE convalidated AND (conrelid,conname) IN (
+                    ('generation_tasks'::regclass,'generation_media_scope_ck'),('generation_tasks'::regclass,'video_task_version_fk'),
+                    ('generation_assets'::regclass,'generation_asset_scope_fk'),('generation_assets'::regclass,'generation_asset_media_type_ck'),
+                    ('video_jobs'::regclass,'video_job_task_fk'),('video_jobs'::regclass,'video_job_node_fk'),
+                    ('video_jobs'::regclass,'video_job_state_ck'),('video_jobs'::regclass,'video_job_channel_uq')))
+                AND EXISTS (SELECT FROM pg_index WHERE indexrelid=to_regclass('public.video_jobs_due')
+                     AND indrelid='video_jobs'::regclass AND indisvalid AND indisready AND indpred IS NOT NULL)
+                AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid='generation_assets'::regclass AND tgname='video_asset_guard'
+                     AND tgenabled IN ('O','A') AND tgfoid=to_regprocedure('public.guard_video_asset()'))
+                AND (SELECT count(*)=7 FROM pg_attribute WHERE attrelid='video_jobs'::regclass AND NOT attisdropped
+                    AND attname IN ('node_id','lease','lease_until','upstream_id','result_secret','result_expires_at','receipt'))
+              """), "V64 视频目录、版本、私密资产、受理号或轮询队列不完整，请核对迁移账本");
+        }
+        if (inventory.stream().anyMatch(entry -> entry.file.equals("V65__managed_model_presets.sql"))) {
+          stage = "V65 可管理预设核验";
+          require(query(db, """
+              SELECT (SELECT count(*)=44 FROM model_presets WHERE binding IS NULL AND version=1)
+                AND NOT EXISTS (SELECT FROM model_presets p LEFT JOIN model_preset_heads h USING(code)
+                    WHERE h.code IS NULL OR h.current_version<p.version)
+                AND (SELECT count(*)=2 FROM pg_constraint WHERE contype='f' AND convalidated AND cardinality(conkey)=2
+                    AND conrelid IN ('model_preset_heads'::regclass,'model_preset_audits'::regclass)
+                    AND confrelid='model_presets'::regclass)
+                AND EXISTS (SELECT FROM pg_constraint WHERE conrelid='model_presets'::regclass AND convalidated
+                    AND conname='model_preset_binding_ck' AND pg_get_constraintdef(oid) LIKE ALL
+                      (ARRAY['%template%','%models%','%choices%']))
+                AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid='image_publication_versions'::regclass
+                    AND tgname='image_preset_binding_guard' AND tgenabled IN ('O','A')
+                    AND tgfoid=to_regprocedure('public.guard_image_preset_binding()'))
+                AND EXISTS (SELECT FROM pg_constraint WHERE conrelid='image_publication_versions'::regclass AND convalidated
+                    AND conname='image_publication_profile_ck' AND pg_get_constraintdef(oid) LIKE '%custom_template%')
+              """), "V65 内置模板、版本指针、审计或发布绑定保护不完整，请核对迁移账本");
+        }
+        if (inventory.stream().anyMatch(entry -> entry.file.equals("V66__model_ids_and_archives.sql"))) {
+          stage = "V66 中文型号及模型归档核验";
+          require(query(db, """
+              SELECT EXISTS (SELECT FROM pg_constraint WHERE conrelid='image_publication_versions'::regclass
+                AND conname='image_publication_profile_ck' AND convalidated AND pg_get_constraintdef(oid) LIKE ALL
+                  (ARRAY['%一-鿿%','%custom_template%','% ._:/-%','%gemini_%']))
+                AND EXISTS (SELECT FROM pg_constraint WHERE conrelid='model_archives'::regclass
+                  AND confrelid='models'::regclass AND contype='f' AND convalidated)
+                AND (SELECT count(*)=2 FROM pg_trigger WHERE tgenabled IN ('O','A')
+                  AND tgfoid=to_regprocedure('public.guard_model_archive()') AND (tgrelid,tgname) IN (
+                    ('model_archives'::regclass,'model_archive_guard'), ('models'::regclass,'model_archived_write_guard')))
+                AND NOT EXISTS (SELECT FROM model_archives x JOIN models m ON m.id=x.model_id
+                  LEFT JOIN image_publications a ON a.model_id=m.id
+                  WHERE m.status<>'disabled' OR a.enabled OR EXISTS
+                    (SELECT FROM model_endpoints e WHERE e.model_id=m.id AND e.enabled))
+              """), "V66 型号校验、归档保护或停用状态不完整，请核对迁移账本");
+        }
+        if (inventory.stream().anyMatch(entry -> entry.file.equals("V67__relay_media_contracts.sql"))) {
+          stage = "V67 中转图片和视频协议核验";
+          require(query(db, """
+              SELECT (SELECT count(*)=2 FROM pg_constraint WHERE conrelid='model_draft_preset_history'::regclass
+                AND contype='f' AND convalidated AND confrelid IN ('model_draft_versions'::regclass,'model_presets'::regclass))
+                AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid='model_drafts'::regclass AND tgenabled IN ('O','A')
+                  AND tgname='draft_preset_history_guard' AND tgfoid=to_regprocedure('public.pin_previous_draft_preset()'))
+                AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid='generation_tasks'::regclass AND tgenabled IN ('O','A')
+                  AND tgname='video_task_contract_guard' AND tgfoid=to_regprocedure('public.guard_video_task_contract()'))
+                AND pg_get_functiondef('enforce_generation_image_profile()'::regprocedure) LIKE '%relay_image_2k%'
+                AND EXISTS (SELECT FROM pg_constraint WHERE conrelid='model_presets'::regclass AND convalidated
+                  AND conname='model_preset_binding_ck' AND pg_get_constraintdef(oid) LIKE '%1[0-4]%'
+                  AND pg_get_constraintdef(oid) LIKE ANY (ARRAY['%3[0-4]%','%3[0-9]%']))
+                AND EXISTS (SELECT FROM pg_constraint WHERE conrelid='video_publication_versions'::regclass AND convalidated
+                  AND conname='video_publication_versions_protocol_check' AND pg_get_constraintdef(oid)
+                    LIKE ALL (ARRAY['%nyro_h3_video%','%nyro_muse_video%']))
+                AND EXISTS (SELECT FROM pg_constraint WHERE conrelid='generation_tasks'::regclass AND convalidated
+                  AND conname='generation_media_scope_ck' AND pg_get_constraintdef(oid) LIKE '%duration_seconds%30%')
+                AND EXISTS (SELECT FROM pg_constraint WHERE conrelid='generation_assets'::regclass AND convalidated
+                  AND conname='generation_asset_media_type_ck' AND pg_get_constraintdef(oid) LIKE '%3500%30500%')
+              """), "V67 中转协议、视频规格或草稿历史保护不完整，请核对迁移账本");
+        }
+        if (inventory.stream().anyMatch(entry -> entry.file.equals("V68__image_result_receipts.sql"))) {
+          stage = "V68 图片取回回执核验";
+          require(query(db, """
+              SELECT (SELECT count(*)=3 FROM pg_constraint WHERE conrelid='generation_image_receipts'::regclass
+                AND convalidated AND ((conname='image_receipt_attempt_fk' AND contype='f'
+                  AND confrelid='task_attempts'::regclass)
+                  OR (conname IN ('image_receipt_state_ck','image_receipt_failure_ck') AND contype='c')))
+                AND (SELECT count(*)=15 FROM pg_attribute WHERE attrelid='generation_image_receipts'::regclass
+                  AND NOT attisdropped AND attname IN ('task_id','attempt_no','encrypted_result','state','failure_code',
+                    'auto_tries','manual_tries','revision','retry_at','lease','lease_until','requested_by','requested_at',
+                    'received_at','updated_at'))
+                AND EXISTS (SELECT FROM pg_constraint WHERE conrelid='generation_image_receipts'::regclass
+                  AND contype='p' AND pg_get_constraintdef(oid)='PRIMARY KEY (task_id)')
+              """), "V68 图片取回回执字段或约束不完整，请核对迁移账本");
+        }
+        if (inventory.stream().anyMatch(entry -> entry.file.equals("V69__media_and_model_management.sql"))) {
+          stage = "V69 媒体权限与模型迁移核验";
+          require(query(db, """
+              SELECT (SELECT count(*)=3 FROM pg_tables WHERE schemaname='public' AND tablename IN
+                ('model_transfer_audits','model_transfer_previews','catalog_upgrade_v69'))
+                AND EXISTS (SELECT FROM pg_constraint WHERE conrelid='video_publications'::regclass
+                  AND conname='video_archive_disabled_ck' AND convalidated)
+                AND EXISTS (SELECT FROM pg_constraint WHERE conrelid='generation_tasks'::regclass AND convalidated
+                  AND conname='generation_media_scope_ck' AND pg_get_constraintdef(oid) NOT LIKE '%is_private%')
+                AND EXISTS (SELECT FROM pg_constraint WHERE conrelid='model_presets'::regclass AND convalidated
+                  AND conname='model_preset_binding_ck' AND pg_get_constraintdef(oid) LIKE '%3[0-9]%')
+                AND pg_get_functiondef('enforce_generation_image_profile()'::regprocedure)
+                  LIKE ALL (ARRAY['%relay_image_grok%','%relay_image_seedream_2k%','%relay_image_qwen21%','%relay_image_z%'])
+                AND EXISTS (SELECT FROM permissions WHERE code='models.transfer')
+              """), "V69 模型参数、视频隐私、归档或迁移审计结构不完整，请核对迁移账本");
+        }
         // "bootstrap" is a management upgrade with an unchanged SQL inventory.
         // Unlike "upgrade", it cannot apply a migration missing from the ledger.
         stage = "管理账号与权限";
         boolean needsLogin = !verify && setup.initialize(db);
         String adminStatus = control ? adminStatus(db, verify) : null;
         db.commit();
-        System.out.printf("PostgreSQL 已核对 %d 个迁移，本次新增 %d 个。%n", inventory.size(), inventory.size() - applied);
+        System.out.printf("PostgreSQL 已核对 %d 个迁移，最高 V%d，本次新增 %d 个。%n",
+            inventory.size(), inventory.getLast().version(), inventory.size() - applied);
         if (adminStatus != null) System.out.println(adminStatus);
         if (!verify) System.out.println(needsLogin ? "ADMIN_LOGIN_CHECK_REQUIRED" : "ADMIN_BOOTSTRAP_EXISTING");
       } catch (Exception failure) {

@@ -174,6 +174,22 @@ class Configuration(unittest.TestCase):
             with self.assertRaises(settings.Problem):
                 install.inputs(install.arguments(["--role", "worker"]))
 
+    def test_video_tools_are_optional_and_machine_local(self):
+        paths = {"DS_FFMPEG": "/opt/ffmpeg-7/bin/ffmpeg", "DS_FFPROBE": "/usr/bin/ffprobe"}
+        cfg = settings.validate({**self.source, **paths}, "all")
+        settings.atomic(self.file, settings.lines(cfg))
+        self.assertEqual(settings.read(self.file, system.SETTINGS), cfg)
+        self.assertFalse(paths.keys() & settings.join_data(cfg, self.keys).keys())
+        for svc in settings.ROLES["all"]:
+            env = settings.service_env(svc, cfg, self.keys)
+            self.assertEqual({k: env[k] for k in paths if k in env}, paths if svc == "generation-worker" else {})
+        self.assertFalse(paths.keys() & settings.service_env("generation-worker", self.cfg, self.keys).keys())
+        with self.assertRaises(settings.Problem):
+            settings.validate(cfg, "admin")
+        for path in ("ffmpeg", "/tmp/../ffmpeg", "/opt/ffmpeg -i", ""):
+            with self.subTest(path=path), self.assertRaises(settings.Problem):
+                settings.validate({**self.source, "DS_FFMPEG": path}, "all")
+
     def test_role_gateways_and_service_files(self):
         for role in settings.ROLES:
             site = gateway.gateway(self.cfg, role, Path("/opt/dreamspace/test"))
@@ -579,6 +595,35 @@ class Configuration(unittest.TestCase):
             self.assertEqual(start.call_args.args[0], one)
             self.assertFalse(switching.exists())
             self.assertEqual(settings.read(self.file, system.SETTINGS), self.cfg)
+
+    def test_migrated_failure_retries_only_the_verified_candidate(self):
+        state = self.folder / "state"
+        marker = self.folder / "switching"
+        old, target = self.folder / "old", self.folder / "new"
+        with patch.multiple(system, STATE=state, SWITCHING=marker, VERSIONS=self.folder, ETC=self.folder,
+                            EDIT=self.file, UNITS=self.folder), patch.object(system, "own_units"), \
+             patch.object(system, "systemctl") as ctl, patch.object(system, "host_check") as host, \
+             patch.object(system, "checked", side_effect=lambda version, keys: (version, self.cfg)), \
+             patch.object(system, "start_version", side_effect=[self.cfg, settings.Problem("fail"), self.cfg]) as start:
+            system.activate(old, self.keys)
+            with self.assertRaisesRegex(settings.Problem, "数据库已升级"):
+                system.activate(target, self.keys, migrated=True)
+            self.assertEqual(ctl.call_args.args, ("stop", *system.services(self.keys["DS_ROLE"])))
+            self.assertEqual(system.state(), (old, None))
+            self.assertTrue(marker.is_file())
+            with self.assertRaisesRegex(settings.Problem, "不能回退"):
+                system.recover(self.keys)
+            host.side_effect = settings.Problem("bad ledger")
+            with self.assertRaisesRegex(settings.Problem, "bad ledger"):
+                system.recover(self.keys, resume=True)
+            self.assertEqual(start.call_count, 2)
+            self.assertTrue(marker.is_file())
+            host.side_effect = None
+            system.recover(self.keys, resume=True)
+            host.assert_called_with(target, self.cfg, self.keys, "verify")
+            self.assertEqual([c.args[0] for c in start.call_args_list], [old, target, target])
+            self.assertFalse(marker.exists())
+            self.assertEqual(system.state(), (target, old))
 
     def test_rerun_checks_units_and_database_before_start(self):
         version = self.folder / "version"

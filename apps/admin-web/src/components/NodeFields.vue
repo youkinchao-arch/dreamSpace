@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { NodeForm } from '../model-configuration';
-const props = defineProps<{ title: string; role: 'primary' | 'backup'; modelValue: NodeForm; required: boolean }>();
+import { imageAddressHelp, imageBase, type NodeForm } from '../model-configuration';
+const props = defineProps<{ title: string; role: 'primary' | 'backup'; modelValue: NodeForm; required: boolean; reference: boolean }>();
 const emit = defineEmits<{ (event: 'update:modelValue', value: NodeForm): void }>();
 function update<K extends keyof NodeForm>(key: K, value: NodeForm[K]) {
   emit('update:modelValue', { ...props.modelValue, [key]: value });
@@ -23,8 +23,12 @@ function update<K extends keyof NodeForm>(key: K, value: NodeForm[K]) {
       </label>
     </div>
     <label class="field">API 地址 / Base URL
-      <small class="field-help">厂商图片接口地址，支持 HTTP 或 HTTPS；按厂商提供的完整地址填写。</small>
-      <input class="input" type="url" :value="modelValue.baseUrl" @input="update('baseUrl', ($event.target as HTMLInputElement).value)" required placeholder="http://api.example.com 或 https://api.example.com">
+      <small class="field-help">{{ imageAddressHelp }}</small>
+      <input class="input" type="url" :value="modelValue.baseUrl" @input="update('baseUrl', ($event.target as HTMLInputElement).value)" required placeholder="https://api.example.com">
+      <template v-if="imageBase(modelValue.baseUrl)">
+        <small class="field-help mono md-path">文生图 · {{imageBase(modelValue.baseUrl)}}/images/generations</small>
+        <small v-if="reference && modelValue.protocol==='openai_images'" class="field-help mono md-path">参考图 · {{imageBase(modelValue.baseUrl)}}/images/edits</small>
+      </template>
     </label>
     <label class="field">API Key <small>（仅新节点或地址/协议变更时必填）</small>
       <input class="input" type="password" :value="modelValue.apiKey" @input="update('apiKey', ($event.target as HTMLInputElement).value)" :required="required" autocomplete="new-password" placeholder="只写不回显">

@@ -1,6 +1,6 @@
 # PostgreSQL 数据库
 
-要求 PostgreSQL 15+、UTF-8 和 pgcrypto。仅 [migrations](migrations) 是执行目录。按整数版本号升序执行 55 个文件，最高 V58。保留版本间隔及 V20 和 V23 的幂等重复列语句。[历史目录](legacy-migrations/README.md) 中的 SQL 不参加迁移。V15 含显式事务边界。
+要求 PostgreSQL 15+、UTF-8 和 pgcrypto。仅 [migrations](migrations) 是执行目录。按整数版本号升序执行 66 个文件，最高 V69。保留版本间隔及 V20 和 V23 的幂等重复列语句。[历史目录](legacy-migrations/README.md) 中的 SQL 不参加迁移。V15 含显式事务边界。
 
 ## 主机安装
 
@@ -50,10 +50,38 @@ done < .runtime/migrations.list
 psql -X -v ON_ERROR_STOP=1 -f database/tests/V1_constraints_test.sql
 ```
 
-约束测试会创建临时测试数据，核验邮箱唯一、非负余额、任务幂等、实扣上限、单启用模型、主节点唯一和截止时间等约束，最后回滚。不可对生产库运行。
+约束测试会创建临时测试数据，核验邮箱唯一、非负余额、任务幂等、实扣上限、多款图片模型并存、目录唯一、主节点唯一和截止时间等约束，最后回滚。不可对生产库运行。
 
 ## 现有数据库
+
+[V59](migrations/V59__model_preset_drafts.sql) 在独立表中保存管理端预设、草稿、版本与审计、分档点数和加密凭据。按编号和版本写入 44 项预设，不创建草稿、可路由模型、价格或凭据。已有模型、主备、用户任务和账务不变。按[升级与恢复说明](../docs/operations/deployment.md#v59-模型预设与草稿)先在隔离库验证恢复，再由原管理机执行升级。提交后不能直接降到 V58。
 
 不要对已有数据库执行以上循环。先查原有部署记录、版本校验值与实际结构。没有可靠历史时暂停自动升级，安排隔离恢复与比对。旧 SQL 不能依靠文件是否存在判断是否已经应用。迁移失败时保留日志，在独立测试库重演。升级和备份见[运行手册](../docs/operations/runbook.md)。
 
 [V58](migrations/V58__artwork_analysis_title.sql) 为 `generation_tag_analyses` 新增无默认值的可空 `title varchar(15)`，有值时必须属于成功记录且去掉两端普通空格后不为空。迁移会锁表并校验约束，先停写、排空并验证恢复。旧记录的标题保持 NULL，不重投、不改发布快照。原管理机迁移后再更新其余节点。已提交 V58 的账本不能直接切回 V57，见[核验与恢复](../docs/operations/deployment.md#v58-作品标题)。
+
+## V60 图片模型发布
+
+[V60](migrations/V60__published_image_models.sql) 为五张新表、版本与节点外键、任务锁价和管理员审计扩展结构。此前 V59 不变。原可用 GPT 升为唯一默认及旧请求绑定；空占位不公开。新预设不自动发布。V60 拒绝有在途任务或不可迁移的启用配置。不要单独重复执行此 DDL；由安装器在同一事务内更新迁移账本。升级、阻断条件、回退及验证见[部署手册](../docs/operations/deployment.md#v60-图片模型发布与选模)。
+
+## V61 有序参考图
+
+[V61](migrations/V61__ordered_image_references.sql) 增加任务参考数量、按任务和位置关联上传的表及新旧引用兼容视图，扩展发布型号和超时约束。历史单图不回填，已签价草稿、运行凭据和默认目录不变。存在排队、执行、审核或待核对任务时阻止迁移。先排空并隔离旧消费者和清理器，再由原管理节点按[升级与恢复步骤](../docs/operations/deployment.md#v61-有序参考图与模型扩展)执行。旧消费者不认识多图，提交后不要单独回滚程序。
+
+## V62 图片质量与格式分档
+
+[V62](migrations/V62__gpt_image_profiles.sql) 在排空非终态任务后替换发布版本协议约束，原版系统价与草稿独立价分开约束。无新增字段、表或配置，不变更历史、签价与默认。先按[部署手册](../docs/operations/deployment.md#v62-图片质量与格式分档)停写、备份、隔离恢复，原管理机先升级。提交后同版修复，禁止直接降级。
+
+## V63 至 V67 逐张执行、视频与预设管理
+
+- [V63](migrations/V63__ordered_image_units.sql) 增加逐张执行单元、尝试关联和数量校验；[V64](migrations/V64__private_video_jobs.sql) 增加独立的视频版本、节点、任务、事件、能力心跳和受控媒体资产。
+- [V65](migrations/V65__managed_model_presets.sql) 引入预设版本指针和变更审计；[V66](migrations/V66__model_ids_and_archives.sql) 支持中文型号并归档图片配置；[V67](migrations/V67__relay_media_contracts.sql) 保存历史草稿绑定并扩展图片、视频协议。
+- 以上迁移拒绝在途任务。先按[跨版升级步骤](../docs/operations/deployment.md#v69-创作与模型迁移)停写、排空、备份和演练恢复，不可为了通过检查而重置订单或冻结点数。
+
+## V68 图片原图重取
+
+[V68](migrations/V68__image_result_receipts.sql) 新增 `generation_image_receipts`。每个任务最多一份在途回执，使用任务和尝试序号外键关联 `task_attempts`。密文绑定原请求、图片位置及校验参数；不记录提示词或节点密钥。首次正常入库即删除回执；等待重取时用版本和租约避免并发操作，完成或到期清空密文，保留计数与脱敏结果。历史任务不补回执，不凭旧 HTTP 200 认定图片可恢复。V68 当时共 65 项迁移。按[部署与恢复说明](../docs/operations/deployment.md#v68-图片原图重取)完成备份、验证和逐机更新，不要在已有库单独重跑 SQL。
+
+## V69 创作与模型迁移
+
+[V69](migrations/V69__media_and_model_management.sql) 是第 66 项迁移。原任务隐私不改写，移除视频强制私密，保留时长、媒体类型与金额约束。增加视频归档和 `models.transfer`，只向超级管理员角色初始化分配。检查凭证只记录文件摘要和站点版本，导入导出审计不保存密码和凭据。升级前停写、备份、演练恢复；升级后管理服务先启动，将 `catalog_upgrade_v69` 中符合条件的预置目录以新版本发布，保留原绑定、节点、价格和历史记录。按[升级顺序](../docs/operations/deployment.md#v69-创作与模型迁移)检查待处理为零，再启用新版消费者。

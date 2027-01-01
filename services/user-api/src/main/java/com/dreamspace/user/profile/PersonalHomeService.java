@@ -30,6 +30,9 @@ public class PersonalHomeService {
     List<Creation> rows = jdbc.query("""
         select a.id,a.task_id,a.asset_index,a.created_at,t.session_id,t.prompt,t.aspect_ratio,
                t.resolution,t.image_count,t.is_private,
+               coalesce(t.video_publication_id,t.image_publication_id) model_id,coalesce(t.video_model_name,t.image_model_name) model_name,
+               a.media_type,a.byte_size,t.duration_seconds,t.video_parameters->>'mode' as video_mode,
+               case when t.status in ('succeeded','partially_succeeded') then t.charged_points end as task_charge,
                t.image_parameters->>'quality' as quality,t.image_parameters->>'outputFormat' as output_format,a.pixel_width,a.pixel_height,a.content_type,
                (not t.is_private and i.publish_status='published' and i.review_status='approved') as published,
         """ + ArtworkMetadata.TITLE_COLUMN + ArtworkTags.COLUMNS + visible + page, (rs, index) -> {
@@ -37,9 +40,12 @@ public class PersonalHomeService {
           return new Creation(assetId, rs.getObject("task_id", UUID.class), rs.getObject("session_id", UUID.class),
               rs.getInt("asset_index"), rs.getString("title"), rs.getString("prompt"), rs.getString("aspect_ratio"), rs.getString("resolution"),
               rs.getInt("image_count"), rs.getTimestamp("created_at").toInstant(), rs.getBoolean("is_private"),
-              rs.getBoolean("published"), "/api/user/generation/assets/" + assetId + "/download",
+              rs.getBoolean("published"), "/api/user/generation/assets/" + assetId +
+                  ("video".equals(rs.getString("media_type"))?"/cover":"/download"),
               rs.getString("quality"), rs.getString("output_format"), rs.getObject("pixel_width", Integer.class), rs.getObject("pixel_height", Integer.class), rs.getString("content_type"),
-              ArtworkTags.manual(rs.getString("tags_json")), ArtworkTags.analyzed(rs.getString("ai_tags_json")));
+              ArtworkTags.manual(rs.getString("tags_json")), ArtworkTags.analyzed(rs.getString("ai_tags_json")),
+              rs.getObject("model_id", UUID.class),rs.getString("model_name"),rs.getObject("task_charge",Long.class),
+              rs.getString("media_type"),rs.getObject("duration_seconds",Integer.class),rs.getString("video_mode"),rs.getObject("byte_size",Long.class));
         }, arguments.toArray());
     List<Creation> items = List.copyOf(rows.subList(0, Math.min(rows.size(), query.limit())));
     String next = rows.size() > query.limit()
@@ -52,6 +58,7 @@ public class PersonalHomeService {
       String aspectRatio, String resolution, int imageCount, Instant createdAt, boolean privateContent,
       boolean published, String imageUrl,
       String quality, String outputFormat, Integer pixelWidth, Integer pixelHeight, String contentType,
-      List<Map<String,Object>> tags, List<String> aiTags) {}
+      List<Map<String,Object>> tags, List<String> aiTags, UUID modelId, String modelName, Long taskChargedPoints,
+      String mediaType, Integer durationSeconds, String videoMode, Long byteSize) {}
   public record CreationsPage(List<Creation> items, String nextCursor, long total, boolean timeFiltered) {}
 }

@@ -50,12 +50,15 @@ public class DashboardAdminController {
         group by ct.task_id
       )
       , asset_by_task as (
-        select task_id, count(*) filter (where review_status='approved') success_images
+        select task_id, count(*) filter (where review_status='approved' and media_type='image') success_images,
+         count(*) filter (where review_status='approved' and media_type='video') success_clips,
+         sum(round(duration_ms/1000.0)) filter (where review_status='approved' and media_type='video') video_seconds
         from generation_assets group by task_id
       )
       select coalesce(sum(cbt.revenue_cents),0) revenue_cents,
              coalesce(sum(cbt.charged_points),0) charged_points,
              coalesce(sum(abt.success_images),0) success_images,
+             coalesce(sum(abt.success_clips),0) success_clips,coalesce(sum(abt.video_seconds),0) video_seconds,
              (select count(*) from generation_tasks where status='queued') queued_tasks,
              (select count(*) from redemption_records rr where rr.redeemed_at >= ? and rr.redeemed_at < ?) redemptions,
              (select count(*) from generation_tasks where status='running') running_tasks,
@@ -73,11 +76,14 @@ public class DashboardAdminController {
           and exists (select 1 from generation_assets ga where ga.task_id=ct.task_id and ga.review_status='approved')
         group by ct.task_id
       ), asset_by_task as (
-        select task_id, count(*) filter (where review_status='approved') success_images
+        select task_id, count(*) filter (where review_status='approved' and media_type='image') success_images,
+         count(*) filter (where review_status='approved' and media_type='video') success_clips,
+         sum(round(duration_ms/1000.0)) filter (where review_status='approved' and media_type='video') video_seconds
         from generation_assets group by task_id
       )
       select gt.user_id, u.email, u.nickname,
              coalesce(sum(abt.success_images),0) success_images,
+             coalesce(sum(abt.success_clips),0) success_clips,coalesce(sum(abt.video_seconds),0) video_seconds,
              coalesce(sum(cbt.charged_points),0) charged_points
       from generation_tasks gt join users u on u.id=gt.user_id
       join charge_by_task cbt on cbt.task_id=gt.id
@@ -96,11 +102,14 @@ public class DashboardAdminController {
           and exists (select 1 from generation_assets ga where ga.task_id=ct.task_id and ga.review_status='approved')
         group by ct.task_id
       ), asset_by_task as (
-        select task_id, count(*) filter (where review_status='approved') success_images
+        select task_id, count(*) filter (where review_status='approved' and media_type='image') success_images,
+         count(*) filter (where review_status='approved' and media_type='video') success_clips,
+         sum(round(duration_ms/1000.0)) filter (where review_status='approved' and media_type='video') video_seconds
         from generation_assets group by task_id
       )
       select (cbt.charge_at at time zone 'Asia/Shanghai')::date trend_day,
              coalesce(sum(abt.success_images),0) success_images,
+             coalesce(sum(abt.success_clips),0) success_clips,coalesce(sum(abt.video_seconds),0) video_seconds,
              coalesce(sum(cbt.charged_points),0) charged_points,
              coalesce(sum(cbt.revenue_cents),0) revenue_cents
       from charge_by_task cbt left join asset_by_task abt on abt.task_id=cbt.task_id
@@ -127,10 +136,13 @@ public class DashboardAdminController {
         where ct.type='charge' and ct.created_at>=? and ct.created_at<?
           and exists(select 1 from generation_assets ga where ga.task_id=ct.task_id and ga.review_status='approved')
         group by ct.task_id
-      ), assets as (select task_id,count(*) filter(where review_status='approved') success_images from generation_assets group by task_id)
+      ), assets as (select task_id,count(*) filter (where review_status='approved' and media_type='image') success_images,
+         count(*) filter (where review_status='approved' and media_type='video') success_clips,
+         sum(round(duration_ms/1000.0)) filter (where review_status='approved' and media_type='video') video_seconds from generation_assets group by task_id)
       select coalesce(sum(c.revenue_cents),0) revenue_cents,
              coalesce(sum(c.charged_points),0) charged_points,
              coalesce(sum(a.success_images),0) success_images,
+             coalesce(sum(a.success_clips),0) success_clips,coalesce(sum(a.video_seconds),0) video_seconds,
              (select count(*) from redemption_records where redeemed_at>=? and redeemed_at<?) redemptions
       from charge_by_task c left join assets a on a.task_id=c.task_id
       """, begin, finish, begin, finish);
@@ -150,8 +162,12 @@ public class DashboardAdminController {
     OffsetDateTime begin=start.atStartOfDay(ZONE).toOffsetDateTime(), requestedFinish=end.plusDays(1).atStartOfDay(ZONE).toOffsetDateTime();
     OffsetDateTime finish=requestedFinish.isAfter(OffsetDateTime.now(ZONE))?OffsetDateTime.now(ZONE):requestedFinish;
     if(finish.isBefore(begin))finish=begin;
-    String selected=switch(metric==null?"all":metric){case "revenue","charged_points","success_images","all" -> metric==null?"all":metric; default -> throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"统计指标无效");};
-    String userFilter=user==null?"":" and gt.user_id=?";
+    String selected=switch(metric==null?"all":metric){case "revenue","charged_points","success_images","success_clips","all" -> metric==null?"all":metric; default -> throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"统计指标无效");};
+    String userFilter=(user==null?"":" and gt.user_id=?") + switch(selected) {
+      case "success_images" -> " and gt.media_type='image'";
+      case "success_clips" -> " and gt.media_type='video'";
+      default -> "";
+    };
     String chargeCte="""
       with charge_by_task as (
         select ct.task_id,min(ct.created_at) charge_at,coalesce(sum(ca.points),0) charged_points,
@@ -161,11 +177,13 @@ public class DashboardAdminController {
         where ct.type='charge' and ct.created_at>=? and ct.created_at<?
           and exists(select 1 from generation_assets ga where ga.task_id=ct.task_id and ga.review_status='approved')
         group by ct.task_id
-      ), assets as (select task_id,count(*) filter(where review_status='approved') success_images from generation_assets group by task_id)
+      ), assets as (select task_id,count(*) filter (where review_status='approved' and media_type='image') success_images,
+         count(*) filter (where review_status='approved' and media_type='video') success_clips,
+         sum(round(duration_ms/1000.0)) filter (where review_status='approved' and media_type='video') video_seconds from generation_assets group by task_id)
       """;
     String sql=chargeCte+"""
       select gt.id task_id,gt.user_id,u.email,u.nickname,cbt.charge_at,cbt.charged_points,cbt.revenue_cents,
-        coalesce(a.success_images,0) success_images,gt.status,gt.created_at task_created_at
+        coalesce(a.success_images,0) success_images,coalesce(a.success_clips,0) success_clips,coalesce(a.video_seconds,0) video_seconds,gt.status,gt.created_at task_created_at
       from charge_by_task cbt join generation_tasks gt on gt.id=cbt.task_id join users u on u.id=gt.user_id
         left join assets a on a.task_id=gt.id where true
       """ + userFilter + " order by cbt.charge_at desc,gt.id desc limit ? offset ?";

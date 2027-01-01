@@ -38,6 +38,7 @@ DEFAULTS = {
 ADMIN_SITE = {"ADMIN_BIND": "127.0.0.1", "ADMIN_PUBLIC_URL": ""}
 SHARED = ("DS_CLUSTER_ID", "ADMIN_CREDENTIAL_ENCRYPTION_KEY")
 LOCAL = ("DS_ROLE", "DS_NODE_ID")
+VIDEO_TOOLS = ("DS_FFMPEG", "DS_FFPROBE")
 QUEUE = {
     "QUEUE_STREAM": "dreamspace:generation:tasks", "QUEUE_GROUP": "generation-workers",
     "QUEUE_LEASE_SECONDS": "60", "QUEUE_BATCH_SIZE": "4", "CONCURRENCY_PER_USER": "2",
@@ -144,7 +145,12 @@ def validate(values, role):
     control = "admin-api" in ROLES[role]
     required = DEPENDENCIES + (ADMIN if control else ())
     defaults = {**DEFAULTS, **({"ADMIN_EMPLOYEE_NO": "admin", **ADMIN_SITE} if control else {})}
-    require(set(values) <= set(required) | set(defaults), "配置包含不适用于当前角色的字段")
+    optional = set(VIDEO_TOOLS) if "generation-worker" in ROLES[role] else set()
+    for name in optional.intersection(values):
+        path = values[name]
+        require(re.fullmatch(r"(/[a-zA-Z0-9_.+-]+)+", path) and not set(path.split("/")) & {".", ".."},
+                f"{name} 应为本机可执行文件的绝对路径，留空时请移除该配置行")
+    require(set(values) <= set(required) | set(defaults) | optional, "配置包含不适用于当前角色的字段")
     config = {**defaults, **values}
     for key in required:
         require(config.get(key), f"缺少 {key}，请检查连接信息")
@@ -295,6 +301,9 @@ def service_env(service, config, keys):
               "SPRING_DATA_REDIS_TIMEOUT": "8s", "SPRING_DATA_REDIS_CONNECT_TIMEOUT": "8s",
               "SPRING_LIFECYCLE_TIMEOUT_PER_SHUTDOWN_PHASE": "45s",
               "TZ": "Asia/Shanghai"}
+    if service == "generation-worker":
+        # Defaults are resolved by the JVM on the target worker, under its systemd restrictions.
+        values.update({k: config[k] for k in VIDEO_TOOLS if k in config})
     if service in ("admin-api", "user-api"):
         # One trusted callback origin for both the login UI and the OAuth server.
         values["USER_PUBLIC_URL"] = config["USER_PUBLIC_URL"]

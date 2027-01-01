@@ -82,14 +82,20 @@ sudo tar -cf /root/host-before.tar -C /etc dreamspace
 sudo tar -df /root/host-before.tar -C /etc dreamspace
 echo "PASS isolated restore of V54 ledger, administrator and host configuration archive comparison"
 
-# Fail the ledger insert after V58 SQL. The entire V55 through V58 batch must roll back.
+# Fail the ledger insert after V69 SQL. The entire V55 through V69 batch must roll back.
 psql -Xq -v ON_ERROR_STOP=1 <<'SQL'
 CREATE FUNCTION reject_test_migration() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN RAISE EXCEPTION 'CI transaction check'; END$$;
 CREATE TRIGGER reject_test_migration BEFORE INSERT ON dreamspace_schema_history
-  FOR EACH ROW WHEN (NEW.version = 58) EXECUTE FUNCTION reject_test_migration();
+  FOR EACH ROW WHEN (NEW.version = 69) EXECUTE FUNCTION reject_test_migration();
 SQL
-expect_failure "数据库迁移 V58" sudo ./install.sh update --commit "$target" --backup-confirmed
+expect_failure "数据库迁移 V69" sudo ./install.sh update --commit "$target" --backup-confirmed
+test "$(psql -XAtc "SELECT to_regclass('public.catalog_upgrade_v69') IS NULL")" = t
+test "$(psql -XAtc "SELECT count(*) FROM permissions WHERE code='models.transfer'")" = 0
+test "$(psql -XAtc "SELECT to_regclass('public.generation_task_references') IS NULL")" = t
+test "$(psql -XAtc "SELECT to_regclass('public.generation_image_receipts') IS NULL")" = t
+test "$(psql -XAtc "SELECT to_regclass('public.image_catalog') IS NULL")" = t
+test "$(psql -XAtc "SELECT to_regclass('public.model_presets') IS NULL")" = t
 test "$(psql -XAtc "SELECT count(*) FROM pg_constraint WHERE conname IN ('ai_tag_model_config_protocol_check',
   'ai_tag_model_configs_protocol_check') AND pg_get_constraintdef(oid) LIKE '%openai_responses%'")" = 0
 test "$(psql -XAtc "SELECT to_regclass('public.user_identity_audits') IS NULL")" = t
@@ -100,11 +106,37 @@ test "$(configuration)" = "$original"
 test "$(ledger)" = "$history"
 psql -Xq -v ON_ERROR_STOP=1 -c 'DROP TRIGGER reject_test_migration ON dreamspace_schema_history; DROP FUNCTION reject_test_migration()'
 sudo ./install.sh status
-sudo ./install.sh update --commit "$target" --backup-confirmed
+# Force a failed activation after the V69 ledger is committed. The original
+# release cannot process V69 catalog bindings and video visibility and must never be restarted by recovery.
+dropin=/etc/systemd/system/dreamspace-gateway.service.d
+sudo mkdir "$dropin"
+printf '[Service]\nRestart=no\nExecStartPre=/usr/bin/false\n' | sudo tee "$dropin/ci.conf" >/dev/null
+expect_failure "数据库已升级，服务切换未完成" sudo ./install.sh update --commit "$target" --backup-confirmed
+test "$(psql -XAtc 'SELECT max(version) FROM dreamspace_schema_history')" = 69
+test "$(state)" = "$before"
+sudo test -s /etc/dreamspace/switching.conf
+expect_failure "不能回退旧程序" sudo ./install.sh rollback
+sudo unlink "$dropin/ci.conf"
+sudo rmdir "$dropin"
+sudo systemctl daemon-reload
+sudo ./install.sh
+sudo test ! -f /etc/dreamspace/switching.conf
+echo "PASS V69 post-migration failure and verified same-candidate recovery"
 sudo ./install.sh status
 test "$(release)" = "$target"
 test "$(psql -XAtc 'SELECT count(*) FROM dreamspace_schema_history')" = "$(find database/migrations -name 'V*__*.sql' | wc -l)"
+test "$(psql -XAtc 'SELECT count(*) FROM catalog_upgrade_v69 WHERE completed_at IS NULL')" = 0
+test "$(psql -XAtc "SELECT r.code FROM role_permissions rp JOIN roles r ON r.id=rp.role_id
+  JOIN permissions p ON p.id=rp.permission_id WHERE p.code='models.transfer'")" = SUPER_ADMIN
 test "$(psql -XAtc 'SELECT count(*) FROM generation_tag_analyses')" = 0
+test "$(psql -XAtc 'SELECT count(*) FROM model_presets WHERE version=1')" = 44
+test "$(psql -XAtc 'SELECT count(*) FROM model_drafts')" = 0
+test "$(psql -XAtc 'SELECT count(*) FROM model_archives')" = 0
+test "$(psql -XAtc 'SELECT count(*) FROM image_publications')" = 0
+test "$(psql -XAtc 'SELECT count(*) FROM generation_task_references')" = 0
+test "$(psql -XAtc 'SELECT count(*) FROM generation_image_receipts')" = 0
+test "$(psql -XAtc 'SELECT count(*) FROM generation_reference_bindings')" = 0
+test "$(psql -XAtc 'SELECT count(*) FROM image_catalog WHERE singleton AND default_id IS NULL AND legacy_id IS NULL')" = 1
 test "$(psql -XAtc "SELECT character_maximum_length,is_nullable FROM information_schema.columns
     WHERE table_schema='public' AND table_name='generation_tag_analyses' AND column_name='title'")" = "15|YES"
 test "$(psql -XAtc "SELECT count(*) FROM pg_constraint WHERE conname IN ('ai_tag_model_config_protocol_check',

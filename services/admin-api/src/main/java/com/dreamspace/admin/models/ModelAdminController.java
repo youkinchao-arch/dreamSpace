@@ -1,6 +1,10 @@
 package com.dreamspace.admin.models;
 
+import com.dreamspace.shared.images.ImageApi;
+
 import com.dreamspace.shared.security.CredentialCipher;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.Map;
@@ -20,6 +24,8 @@ import static com.dreamspace.admin.models.ModelConfigurationValidation.*;
 public class ModelAdminController {
   private final JdbcTemplate jdbc;
   private final CredentialCipher cipher;
+  private final PublicationStore publications;
+  private static final ObjectMapper JSON = new ObjectMapper();
 
   public ModelAdminController(JdbcTemplate jdbc, String secret) {
     this(jdbc, secret, "");
@@ -31,6 +37,7 @@ public class ModelAdminController {
       @Value("${dream-space.admin.credential-encryption-key-previous:}") String previousKeys) {
     this.jdbc = jdbc;
     this.cipher = new CredentialCipher(secret, previousKeys);
+    this.publications = new PublicationStore(jdbc);
   }
 
   /** Re-encrypt all stored credentials atomically; no credential material is returned or logged. */
@@ -46,11 +53,23 @@ public class ModelAdminController {
 
     var stored = jdbc.query("select id,encrypted_secret from provider_credentials order by id for update",
         (rs, rowNum) -> new StoredCredential(rs.getObject("id", UUID.class), rs.getString("encrypted_secret")));
+    var drafts = jdbc.query("select id,encrypted_secret from model_draft_credentials order by id for update",
+        (rs, rowNum) -> new StoredCredential(rs.getObject("id", UUID.class), rs.getString("encrypted_secret")));
+    var videoNodes = jdbc.query("select id,encrypted_secret from video_publication_nodes order by id for update",
+        (rs,row) -> new StoredCredential(rs.getObject(1,UUID.class),rs.getString(2)));
+    var locators = jdbc.query("select task_id,result_secret from video_jobs where result_secret is not null order by task_id for update",
+        (rs,row) -> new StoredCredential(rs.getObject(1,UUID.class),rs.getString(2)));
     var replacements = new java.util.ArrayList<StoredCredential>(stored.size());
+    var draftReplacements = new java.util.ArrayList<StoredCredential>(drafts.size());
     try {
+      videoNodes = rewrapped(videoNodes);
+      locators = rewrapped(locators);
       // Prepare every replacement first. A single undecryptable record aborts before the first write.
       for (StoredCredential credential : stored) {
         replacements.add(new StoredCredential(credential.id(), cipher.reencrypt(credential.encryptedSecret())));
+      }
+      for (StoredCredential credential : drafts) {
+        draftReplacements.add(new StoredCredential(credential.id(), cipher.reencrypt(credential.encryptedSecret())));
       }
     } catch (IllegalStateException invalidCredential) {
       throw new ResponseStatusException(HttpStatus.CONFLICT,
@@ -62,10 +81,24 @@ public class ModelAdminController {
           ps.setString(1, credential.encryptedSecret());
           ps.setObject(2, credential.id());
         });
-    int updatedCount = replacements.size();
+    if (!draftReplacements.isEmpty()) jdbc.batchUpdate(
+        "update model_draft_credentials set encrypted_secret=? where id=?",
+        draftReplacements, 250, (ps, credential) -> {
+          ps.setString(1, credential.encryptedSecret());
+          ps.setObject(2, credential.id());
+        });
+    if (!videoNodes.isEmpty()) jdbc.batchUpdate("update video_publication_nodes set encrypted_secret=? where id=?",
+        videoNodes,250,(ps,r)->{ps.setString(1,r.encryptedSecret());ps.setObject(2,r.id());});
+    if (!locators.isEmpty()) jdbc.batchUpdate("update video_jobs set result_secret=? where task_id=?",
+        locators,250,(ps,r)->{ps.setString(1,r.encryptedSecret());ps.setObject(2,r.id());});
+    int updatedCount = replacements.size() + draftReplacements.size() + videoNodes.size() + locators.size();
     jdbc.update("insert into credential_rotation_audits(employee_no,updated_count) values(?,?)",
         employeeNo == null || employeeNo.isBlank() ? "unknown" : employeeNo, updatedCount);
     return Map.of("updatedCount", updatedCount);
+  }
+
+  private java.util.List<StoredCredential> rewrapped(java.util.List<StoredCredential> stored) {
+    return stored.stream().map(row -> new StoredCredential(row.id(),cipher.reencrypt(row.encryptedSecret()))).toList();
   }
 
   private record StoredCredential(UUID id, String encryptedSecret) {}
@@ -82,6 +115,8 @@ public class ModelAdminController {
         from models m join model_providers p on p.id=m.provider_id
         left join model_endpoints e on e.model_id=m.id
         left join provider_credentials c on c.id=e.credential_id and c.provider_id=m.provider_id
+        where not exists(select 1 from image_publications a where a.model_id=m.id and a.draft_id is not null)
+          and not exists(select from model_archives x where x.model_id=m.id)
         order by m.code,case when e.role='primary' then 0 else 1 end
         """);
   }
@@ -104,7 +139,35 @@ public class ModelAdminController {
     // Validate both nodes before any writes, and still keep all writes in the outer transaction.
     validateNode(request.primary());
     validateNode(request.backup());
-    provider(request.provider());
+    if (ImageApi.same(request.primary().baseUrl(),request.backup().baseUrl())) throw bad("主备地址不能相同");
+    var directory = publications.lock();
+    ConfigurationMutation mutation=request.mutation();
+    String actor=employeeNo==null || employeeNo.isBlank()?"unknown":employeeNo;
+    String digest=null;
+    if (mutation!=null) {
+      if (mutation.requestId()==null || mutation.expectedRevision()<1 || mutation.expectedVersion()<0)
+        throw bad("缺少配置操作标识或版本");
+      digest=PublicationStore.digest(normalizedCode+":"+json(request));
+      var prior=jdbc.queryForList("""
+          select request_digest,mutation_receipt::text receipt from model_configuration_audits
+          where changed_by=? and request_id=?
+          """,actor,mutation.requestId());
+      if (!prior.isEmpty()) {
+        if (!digest.equals(prior.getFirst().get("request_digest"))) throw PublicationStore.conflict();
+        try { return JSON.readTree((String)prior.getFirst().get("receipt")); }
+        catch (JsonProcessingException e) { throw new IllegalStateException("Invalid configuration receipt"); }
+      }
+      if (directory.revision()!=mutation.expectedRevision()) throw PublicationStore.conflict();
+    }
+    var owned = jdbc.queryForList("select id from models where code=?",UUID.class,normalizedCode);
+    UUID modelBefore = owned.isEmpty()?null:owned.getFirst();
+    var publication=modelBefore==null?null:publications.state("model",modelBefore);
+    if (mutation!=null && mutation.expectedVersion()!=(publication==null?0:publication.version()))
+      throw PublicationStore.conflict();
+    if (mutation!=null && publication!=null && publication.enabled() && !request.enabled())
+      throw bad("请通过已发布模型列表启停或指定默认接替模型");
+    if (modelBefore!=null) publications.guardLegacy(modelBefore,true);
+    saveProvider(request.provider(),modelBefore);
     String beforeState = configurationSnapshot(normalizedCode);
     if (!normalizedCode.equals(targetCode)) {
       UUID existing = findId("select id from models where code=? for update", normalizedCode, "模型不存在");
@@ -113,28 +176,47 @@ public class ModelAdminController {
       }
       jdbc.update("update models set code=? where id=?", targetCode, existing);
     }
-    Map<String, Object> saved = model(new ModelRequest(request.provider().code(), targetCode,
+    Map<String, Object> saved = saveModel(new ModelRequest(request.provider().code(), targetCode,
         request.displayName(), request.providerModelId()));
     UUID modelId = (UUID) saved.get("id");
-    if (request.enabled()) {
-      // Saving an enabled configuration also selects it as the sole active model.
-      jdbc.update("update models set status='disabled' where id<>?", modelId);
-      jdbc.update("update model_endpoints set enabled=false where model_id<>?", modelId);
-    }
     jdbc.update("update models set capabilities=?::jsonb,status=? where id=?",
         "{\"textToImage\":true,\"referenceImage\":" + request.referenceImage() + "}",
         request.enabled() ? "active" : "disabled", modelId);
     saveNode(targetCode, "primary", request.primary(), request.enabled());
     saveNode(targetCode, "backup", request.backup(), request.enabled());
-    recordConfigurationAudit(targetCode, employeeNo, beforeState, configurationSnapshot(targetCode));
-    return Map.of("id", modelId, "code", targetCode);
+    if (mutation!=null && !request.enabled())
+      jdbc.update("update image_catalog set revision=revision+1 where singleton");
+    else publications.legacy(directory,modelId,request.enabled(),true,employeeNo,mutation==null?null:mutation.requestId());
+    var receipt=Map.of("id",modelId,"code",targetCode);
+    String afterState=configurationSnapshot(targetCode);
+    if (mutation==null) recordConfigurationAudit(targetCode,employeeNo,beforeState,afterState);
+    else jdbc.update("""
+        insert into model_configuration_audits(model_code,changed_by,before_state,after_state,request_id,request_digest,mutation_receipt)
+        values(?,?,?::jsonb,?::jsonb,?,?,?::jsonb)
+        """,targetCode,actor,beforeState,afterState,mutation.requestId(),digest,json(receipt));
+    return receipt;
+  }
+
+  private static String json(Object value) {
+    try { return JSON.writeValueAsString(value); }
+    catch (JsonProcessingException ex) { throw new IllegalStateException("Cannot encode model configuration operation"); }
   }
 
   @PostMapping("/providers")
   @Transactional
   public Map<String, Object> provider(@RequestBody ProviderRequest request) {
+    publications.lock();
+    return saveProvider(request,null);
+  }
+  private Map<String,Object> saveProvider(ProviderRequest request,UUID editing) {
     if (request == null) throw bad("缺少厂商配置");
     String providerCode = code(request.code(), "厂商编码");
+    if (Boolean.TRUE.equals(jdbc.queryForObject("""
+        select exists(select 1 from model_providers p join models m on m.provider_id=p.id
+          where p.code=? and m.id is distinct from ? and (p.name<>? or p.protocol<>?
+            or exists (select 1 from image_publications a where a.model_id=m.id and a.draft_id is not null)))
+        """,Boolean.class,providerCode,editing,request.name(),request.protocol())))
+      throw bad("该厂商已被其他配置引用，请使用独立的厂商编码");
     UUID id = jdbc.queryForObject("""
         insert into model_providers(code,name,protocol) values(?,?,?)
         on conflict(code) do update set name=excluded.name,protocol=excluded.protocol returning id
@@ -145,6 +227,19 @@ public class ModelAdminController {
   @PostMapping("/models")
   @Transactional
   public Map<String, Object> model(@RequestBody ModelRequest request) {
+    publications.lock();
+    if (request!=null) {
+      var targets=jdbc.queryForList("select id from models where code=?",UUID.class,code(request.code(),"内部模型编码"));
+      if (!targets.isEmpty()) publications.guardLegacy(targets.getFirst(),false);
+      if (Boolean.TRUE.equals(jdbc.queryForObject("""
+          select exists(select 1 from model_providers p join models m on m.provider_id=p.id
+          join image_publications a on a.model_id=m.id where p.code=? and a.draft_id is not null)
+          """,Boolean.class,code(request.providerCode(),"厂商编码")))) throw bad("不可引用发布模型的专属渠道");
+    }
+    return saveModel(request);
+  }
+
+  private Map<String,Object> saveModel(ModelRequest request) {
     if (request == null) throw bad("缺少模型配置");
     String providerCode = code(request.providerCode(), "厂商编码");
     String modelCode = code(request.code(), "内部模型编码");
@@ -168,7 +263,26 @@ public class ModelAdminController {
   @Transactional
   public Map<String, Object> endpoint(@RequestBody EndpointRequest request) {
     if (request == null) throw bad("缺少节点配置");
+    publications.lock();
     return saveEndpoint(request, null);
+  }
+
+  /** Only invoked for new configurations after the whole workbook passed preview validation. */
+  UUID restore(TransferData.Legacy row,String actor) {
+    var c=row.config();
+    boolean live="发布".equals(row.stage());
+    var current=jdbc.queryForList("select id from models where code=?",UUID.class,c.code());
+    saveProvider(c.provider(),current.isEmpty()?null:current.getFirst());
+    UUID model=(UUID)saveModel(new ModelRequest(c.provider().code(),c.code(),c.displayName(),c.providerModelId())).get("id");
+    jdbc.update("""
+        update models set capabilities=jsonb_build_object('textToImage',true,'referenceImage',?::boolean),
+          status=? where id=?
+        """,c.referenceImage(),c.enabled()?"active":"disabled",model);
+    saveNode(c.code(),"primary",c.primary(),live);
+    if(c.backup()!=null)saveNode(c.code(),"backup",c.backup(),live);
+    if(live)return publications.restoreLegacy(model,c,row.preferred(),actor);
+    jdbc.update("update image_catalog set revision=revision+1 where singleton");
+    return null;
   }
 
   private void saveNode(String modelCode, String role, NodeRequest node, boolean enabled) {
@@ -185,6 +299,7 @@ public class ModelAdminController {
     String url = baseUrl(node.baseUrl());
     String key = apiKey(node.apiKey());
     UUID modelId = findId("select id from models where code=? for update", modelCode, "模型不存在");
+    if (enabled==null) publications.guardLegacy(modelId,false);
     UUID providerId = findId("select provider_id from models where id=?", modelId, "模型不存在");
     var existing = jdbc.queryForList("""
         select e.credential_id,e.base_url,e.protocol,c.provider_id,c.status credential_status
@@ -193,6 +308,13 @@ public class ModelAdminController {
         """, modelId, nodeRole);
     UUID credential = null;
     if (key != null) {
+      String fingerprint=sha(key);
+      if (Boolean.TRUE.equals(jdbc.queryForObject("""
+          select exists(select 1 from provider_credentials k join image_publication_nodes n on n.credential_id=k.id
+            where k.status='disabled' and k.fingerprint=? and (k.provider_id=? or n.endpoint_id in (
+              select id from model_endpoints where model_id=? and role=?)))
+          """,Boolean.class,fingerprint,providerId,modelId,nodeRole)))
+        throw bad("凭据已撤销，请填写新的节点密钥");
       String encrypted;
       try { encrypted = cipher.encrypt(key); }
       catch (IllegalStateException unavailable) {
@@ -200,11 +322,11 @@ public class ModelAdminController {
       }
       credential = jdbc.queryForObject("""
           insert into provider_credentials(provider_id,encrypted_secret,fingerprint) values(?,?,?) returning id
-          """, UUID.class, providerId, encrypted, sha(key));
+          """, UUID.class, providerId, encrypted, fingerprint);
     } else if (!existing.isEmpty()) {
       var previous = existing.getFirst();
       // Retaining a key must never silently send it to a newly edited host/provider/protocol.
-      if (!url.equals(previous.get("base_url")) || !node.protocol().equals(previous.get("protocol"))
+      if (!ImageApi.same(url,(String)previous.get("base_url")) || !node.protocol().equals(previous.get("protocol"))
           || !providerId.equals(previous.get("provider_id"))) throw bad("变更厂商、API 地址或协议时必须重新填写 API Key");
       if ("active".equals(previous.get("credential_status"))) credential = (UUID) previous.get("credential_id");
     }
@@ -248,14 +370,11 @@ public class ModelAdminController {
       modelCode, employeeNo, beforeState, afterState);
   }
 
-  /**
-   * Selects the single model used by the generation worker. Enabling one model
-   * atomically disables every other model; disabling is also allowed so the
-   * platform can be left without an active model while it is being configured.
-   */
   @DeleteMapping("/{id}")
   @Transactional
   public void deleteModel(@PathVariable UUID id) {
+    publications.lock();
+    publications.guardLegacy(id,false);
     var rows = jdbc.queryForList("select status from models where id=? for update", id);
     if (rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "模型不存在");
     if ("active".equals(rows.getFirst().get("status"))) throw bad("启用中的模型不能删除，请先停用");
@@ -273,6 +392,7 @@ public class ModelAdminController {
     }
   }
 
+  @Transactional
   public void toggleModel(UUID id, ToggleRequest request) { toggleModel(id, request, null); }
 
   @PatchMapping("/{id}")
@@ -280,30 +400,26 @@ public class ModelAdminController {
   public void toggleModel(@PathVariable UUID id, @RequestBody ToggleRequest request,
       @RequestAttribute(name="dreamspace.admin.employeeNo", required=false) String employeeNo) {
     if (request == null || request.enabled() == null) throw bad("必须填写启用状态");
+    var directory=publications.lock();
+    publications.guardLegacy(id,true);
     String modelCode = jdbc.query("select code from models where id=?", rs -> rs.next() ? rs.getString(1) : null, id);
     String beforeState = modelCode == null ? null : configurationSnapshot(modelCode);
-    // Lock the model rows before changing the active set so concurrent admin
-    // clicks cannot leave two models enabled. The partial unique index is the
-    // database-level last line of defence.
-    jdbc.queryForList("select id from models for update");
-    if (jdbc.queryForObject("select count(*) from models where id=?", Long.class, id) == 0L) {
-      throw new ResponseStatusException(HttpStatus.NOT_FOUND, "模型不存在");
+    if (modelCode==null) throw new ResponseStatusException(HttpStatus.NOT_FOUND,"模型不存在");
+    if (publications.state("model",id)==null) {
+      jdbc.update("update models set status=? where id=?",request.enabled()?"active":"disabled",id);
+      jdbc.update("update model_endpoints set enabled=? where model_id=?",request.enabled(),id);
     }
-    if (request.enabled()) {
-      jdbc.update("update models set status='disabled'");
-      jdbc.update("update models set status='active' where id=?", id);
-      jdbc.update("update model_endpoints set enabled=true where model_id=?", id);
-    } else {
-      jdbc.update("update models set status='disabled' where id=?", id);
-      jdbc.update("update model_endpoints set enabled=false where model_id=?", id);
-    }
-    if (modelCode != null) recordConfigurationAudit(modelCode, employeeNo, beforeState, configurationSnapshot(modelCode));
+    publications.legacy(directory,id,request.enabled(),false,employeeNo);
+    recordConfigurationAudit(modelCode, employeeNo, beforeState, configurationSnapshot(modelCode));
   }
 
   @PatchMapping("/endpoints/{id}")
   @Transactional
   public void toggle(@PathVariable UUID id, @RequestBody ToggleRequest request) {
     if (request == null || request.enabled() == null) throw bad("必须填写启用状态");
+    publications.lock();
+    var owners=jdbc.queryForList("select model_id from model_endpoints where id=?",UUID.class,id);
+    if (!owners.isEmpty()) publications.guardLegacy(owners.getFirst(),false);
     if (jdbc.update("update model_endpoints set enabled=? where id=?", request.enabled(), id) != 1) {
       throw new ResponseStatusException(HttpStatus.NOT_FOUND, "节点不存在");
     }
@@ -314,8 +430,10 @@ public class ModelAdminController {
     catch (EmptyResultDataAccessException missing) { throw new ResponseStatusException(HttpStatus.NOT_FOUND, message); }
   }
 
-  private static void validateNode(NodeRequest node) {
+  static void validateNode(NodeRequest node) {
     text(node.nodeName(), 128, "节点名称"); protocol(node.protocol()); baseUrl(node.baseUrl());
+    try { ImageApi.base(node.baseUrl()); }
+    catch (IllegalArgumentException invalid) { throw bad("请填写图片 API 基础地址，无需 /v1，勿包含完整接口路径或重复版本号"); }
     apiKey(node.apiKey()); timeout(node.timeoutMs()); retries(node.maxRetries());
   }
 
@@ -334,11 +452,16 @@ public class ModelAdminController {
     @Override public String toString() { return "NodeRequest[credentials redacted]"; }
   }
   public record ConfigurationRequest(String code, ProviderRequest provider, String displayName, String providerModelId,
-      Boolean referenceImage, Boolean enabled, NodeRequest primary, NodeRequest backup) {
+      Boolean referenceImage, Boolean enabled, NodeRequest primary, NodeRequest backup,ConfigurationMutation mutation) {
+    public ConfigurationRequest(String code,ProviderRequest provider,String displayName,String providerModelId,
+        Boolean referenceImage,Boolean enabled,NodeRequest primary,NodeRequest backup) {
+      this(code,provider,displayName,providerModelId,referenceImage,enabled,primary,backup,null);
+    }
     public ConfigurationRequest(ProviderRequest provider, String displayName, String providerModelId,
         Boolean referenceImage, Boolean enabled, NodeRequest primary, NodeRequest backup) {
       this(null, provider, displayName, providerModelId, referenceImage, enabled, primary, backup);
     }
   }
+  public record ConfigurationMutation(UUID requestId,long expectedRevision,int expectedVersion) {}
   public record ToggleRequest(Boolean enabled) {}
 }

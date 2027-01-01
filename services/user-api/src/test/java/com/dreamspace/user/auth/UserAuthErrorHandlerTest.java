@@ -62,6 +62,12 @@ class UserAuthErrorHandlerTest {
     assertEquals("errors.promptTooLong", body.messageKey());
     assertEquals(java.util.Map.of("p0", GenerationTaskService.MAX_PROMPT_LENGTH), body.params());
     assertEquals("req-long", body.requestId());
+    var limited = new UserAuthErrorHandler().promptTooLong(
+        request, new GenerationTaskService.PromptTooLongException(800)).getBody();
+    assertEquals(body.code(), limited.code());
+    assertEquals(body.messageKey(), limited.messageKey());
+    assertEquals(java.util.Map.of("p0", 800), limited.params());
+    assertEquals("提示词过长，最多支持 800 个字符", limited.message());
   }
 
   @Test void loginAndExpiredSessionUseDistinctKeysWithCompatibleFields() {

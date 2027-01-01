@@ -1,6 +1,6 @@
 # PostgreSQL 字段和外键索引
 
-以下结构来自 PostgreSQL 17 空库执行 55 个活动迁移（最高 V58）后的 public 模式。共 74 张业务与运维表、648 个字段、71 条外键。未采集行数据。非空指数据库 NOT NULL 标记，写入时还应核对默认值、索引和检查约束。安装器自己的 `dreamspace_deployment` 与 `dreamspace_schema_history` 不列入下方业务表清单。
+以下结构来自 PostgreSQL 17 空库执行 66 个活动迁移（最高 V69）后的 public 模式。共 102 张业务与运维表、887 个字段、114 条外键。另有兼容视图 `generation_reference_bindings`，不计入表和字段数。未采集行数据。非空指数据库 NOT NULL 标记，写入时还应核对默认值、索引和检查约束。安装器自己的 `dreamspace_deployment` 与 `dreamspace_schema_history` 不列入下方业务表清单。
 
 [业务含义](data-dictionary.md) · [索引和约束原文](../../database/migrations)
 
@@ -46,9 +46,21 @@
 
 </details>
 
-<details><summary>ai_tag_model_config · 12 个字段</summary>
+<details><summary>agreement_acceptances · 5 个字段</summary>
 
-V51 保留的单条标签分析配置，V52 迁移后由当前启用的多模型配置同步维护，不参与图片生成模型路由。V57 起与模型列表使用相同的协议检查约束。保留旧表并不意味着只识别 V51 的程序能通过 V52 的[安装账本核验](../operations/runbook.md#发布与回退)。
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `id` | uuid | 是 |
+| `user_id` | uuid | 是 |
+| `agreement_version` | character varying(64) | 是 |
+| `accepted_at` | timestamp with time zone | 是 |
+| `ip` | inet | 否 |
+
+- `FOREIGN KEY (user_id) REFERENCES users(id)`
+
+</details>
+
+<details><summary>ai_tag_model_config · 12 个字段</summary>
 
 | 字段 | 类型 | 非空 |
 | --- | --- | --- |
@@ -68,8 +80,6 @@ V51 保留的单条标签分析配置，V52 迁移后由当前启用的多模型
 </details>
 
 <details><summary>ai_tag_model_configs · 16 个字段</summary>
-
-V52 的多模型标签分析配置。V57 起 `protocol` 允许 `openai_chat`（默认）、`openai_responses`、`custom`。`status='active'` 通过部分唯一索引保证同时最多一条，密钥只保存加密值。
 
 | 字段 | 类型 | 非空 |
 | --- | --- | --- |
@@ -110,8 +120,6 @@ V52 的多模型标签分析配置。V57 起 `protocol` 允许 `openai_chat`（�
 
 <details><summary>ai_tag_model_configuration_audits · 5 个字段</summary>
 
-V51 的旧单条配置审计表，保留用于回退和历史核对。
-
 | 字段 | 类型 | 非空 |
 | --- | --- | --- |
 | `id` | uuid | 是 |
@@ -119,20 +127,6 @@ V51 的旧单条配置审计表，保留用于回退和历史核对。
 | `before_state` | jsonb | 否 |
 | `after_state` | jsonb | 是 |
 | `created_at` | timestamp with time zone | 是 |
-
-</details>
-
-<details><summary>agreement_acceptances · 5 个字段</summary>
-
-| 字段 | 类型 | 非空 |
-| --- | --- | --- |
-| `id` | uuid | 是 |
-| `user_id` | uuid | 是 |
-| `agreement_version` | character varying(64) | 是 |
-| `accepted_at` | timestamp with time zone | 是 |
-| `ip` | inet | 否 |
-
-- `FOREIGN KEY (user_id) REFERENCES users(id)`
 
 </details>
 
@@ -164,6 +158,19 @@ V51 的旧单条配置审计表，保留用于回退和历史核对。
 
 - `FOREIGN KEY (author_id) REFERENCES users(id)`
 - `FOREIGN KEY (follower_id) REFERENCES users(id)`
+
+</details>
+
+<details><summary>catalog_upgrade_v69 · 4 个字段</summary>
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `draft_id` | uuid | 是 |
+| `source_version` | integer | 是 |
+| `template` | character varying(16) | 是 |
+| `completed_at` | timestamp with time zone | 否 |
+
+- `FOREIGN KEY (draft_id) REFERENCES model_drafts(id)`
 
 </details>
 
@@ -268,7 +275,7 @@ V51 的旧单条配置审计表，保留用于回退和历史核对。
 
 </details>
 
-<details><summary>generation_assets · 17 个字段</summary>
+<details><summary>generation_assets · 23 个字段</summary>
 
 | 字段 | 类型 | 非空 |
 | --- | --- | --- |
@@ -289,7 +296,56 @@ V51 的旧单条配置审计表，保留用于回退和历史核对。
 | `pixel_width` | integer | 否 |
 | `pixel_height` | integer | 否 |
 | `byte_size` | bigint | 否 |
+| `media_type` | text | 是 |
+| `cover_key` | text | 否 |
+| `cover_size` | bigint | 否 |
+| `duration_ms` | integer | 否 |
+| `video_codec` | text | 否 |
+| `audio_codec` | text | 否 |
 
+- `FOREIGN KEY (task_id, media_type) REFERENCES generation_tasks(id, media_type)`
+- `FOREIGN KEY (task_id) REFERENCES generation_tasks(id)`
+
+</details>
+
+<details><summary>generation_image_receipts · 15 个字段</summary>
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `task_id` | uuid | 是 |
+| `attempt_no` | integer | 是 |
+| `encrypted_result` | text | 否 |
+| `state` | character varying(16) | 是 |
+| `failure_code` | character varying(40) | 否 |
+| `auto_tries` | smallint | 是 |
+| `manual_tries` | smallint | 是 |
+| `revision` | integer | 是 |
+| `retry_at` | timestamp with time zone | 是 |
+| `lease` | uuid | 否 |
+| `lease_until` | timestamp with time zone | 否 |
+| `requested_by` | character varying(128) | 否 |
+| `requested_at` | timestamp with time zone | 否 |
+| `received_at` | timestamp with time zone | 是 |
+| `updated_at` | timestamp with time zone | 是 |
+
+- `FOREIGN KEY (task_id, attempt_no) REFERENCES task_attempts(task_id, attempt_no)`
+
+</details>
+
+<details><summary>generation_image_units · 8 个字段</summary>
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `task_id` | uuid | 是 |
+| `unit_index` | smallint | 是 |
+| `state` | character varying(16) | 是 |
+| `lease` | uuid | 否 |
+| `attempt_no` | integer | 否 |
+| `object_key` | text | 否 |
+| `object_digest` | character(64) | 否 |
+| `updated_at` | timestamp with time zone | 是 |
+
+- `FOREIGN KEY (task_id, attempt_no) REFERENCES task_attempts(task_id, attempt_no)`
 - `FOREIGN KEY (task_id) REFERENCES generation_tasks(id)`
 
 </details>
@@ -330,7 +386,7 @@ V51 的旧单条配置审计表，保留用于回退和历史核对。
 
 </details>
 
-<details><summary>generation_reference_uploads · 15 个字段</summary>
+<details><summary>generation_reference_uploads · 16 个字段</summary>
 
 | 字段 | 类型 | 非空 |
 | --- | --- | --- |
@@ -349,6 +405,7 @@ V51 的旧单条配置审计表，保留用于回退和历史核对。
 | `cleanup_attempts` | integer | 是 |
 | `cleanup_next_attempt_at` | timestamp with time zone | 否 |
 | `cleanup_last_error` | character varying(256) | 否 |
+| `display_swap` | boolean | 否 |
 
 - `FOREIGN KEY (user_id) REFERENCES users(id)`
 
@@ -380,8 +437,6 @@ V51 的旧单条配置审计表，保留用于回退和历史核对。
 
 <details><summary>generation_tag_analyses · 13 个字段</summary>
 
-每个任务只保留一条分析记录。领取令牌隔离过期响应。成功时按相关性存储 3～5 个词，其余状态标签为空。V58 的可选标题仅在成功时有值，历史记录不回填。模型编号用于追溯，删除模型配置不删除结果。
-
 | 字段 | 类型 | 非空 |
 | --- | --- | --- |
 | `task_id` | uuid | 是 |
@@ -399,7 +454,6 @@ V51 的旧单条配置审计表，保留用于回退和历史核对。
 | `title` | character varying(15) | 否 |
 
 - `FOREIGN KEY (task_id) REFERENCES generation_tasks(id) ON DELETE CASCADE`
-- `CHECK (title IS NULL OR (status = 'succeeded' AND btrim(title) <> ''))`
 
 </details>
 
@@ -416,9 +470,22 @@ V51 的旧单条配置审计表，保留用于回退和历史核对。
 
 </details>
 
-<details><summary>generation_task_tags · 4 个字段</summary>
+<details><summary>generation_task_references · 5 个字段</summary>
 
-任务级结构化标签。标签不会拼接进原始生图提示词。
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `task_id` | uuid | 是 |
+| `user_id` | uuid | 是 |
+| `position` | smallint | 是 |
+| `reference_count` | smallint | 是 |
+| `upload_id` | uuid | 是 |
+
+- `FOREIGN KEY (task_id, user_id, reference_count) REFERENCES generation_tasks(id, user_id, reference_count)`
+- `FOREIGN KEY (upload_id, user_id) REFERENCES generation_reference_uploads(id, user_id)`
+
+</details>
+
+<details><summary>generation_task_tags · 4 个字段</summary>
 
 | 字段 | 类型 | 非空 |
 | --- | --- | --- |
@@ -427,12 +494,12 @@ V51 的旧单条配置审计表，保留用于回退和历史核对。
 | `position` | smallint | 是 |
 | `created_at` | timestamp with time zone | 是 |
 
-- `FOREIGN KEY (task_id) REFERENCES generation_tasks(id)`
 - `FOREIGN KEY (tag_id) REFERENCES inspiration_tags(id)`
+- `FOREIGN KEY (task_id) REFERENCES generation_tasks(id)`
 
 </details>
 
-<details><summary>generation_tasks · 24 个字段</summary>
+<details><summary>generation_tasks · 39 个字段</summary>
 
 | 字段 | 类型 | 非空 |
 | --- | --- | --- |
@@ -443,7 +510,7 @@ V51 的旧单条配置审计表，保留用于回退和历史核对。
 | `prompt` | text | 是 |
 | `aspect_ratio` | character varying(16) | 是 |
 | `resolution` | character varying(16) | 是 |
-| `image_count` | integer | 是 |
+| `image_count` | integer | 否 |
 | `status` | character varying(24) | 是 |
 | `reserved_points` | bigint | 是 |
 | `charged_points` | bigint | 是 |
@@ -454,15 +521,46 @@ V51 的旧单条配置审计表，保留用于回退和历史核对。
 | `claimed_at` | timestamp with time zone | 否 |
 | `deleted_at` | timestamp with time zone | 否 |
 | `failure_reason` | text | 否 |
-| `image_cost_points` | integer | 是 |
+| `image_cost_points` | integer | 否 |
 | `pending_failover_endpoint_id` | uuid | 否 |
 | `is_private` | boolean | 是 |
 | `storage_cleanup_requested_at` | timestamp with time zone | 否 |
 | `image_parameters` | jsonb | 否 |
 | `request_fingerprint` | character(64) | 否 |
+| `image_publication_id` | uuid | 否 |
+| `image_publication_version` | integer | 否 |
+| `image_model_name` | character varying(128) | 否 |
+| `image_quote_id` | uuid | 否 |
+| `image_pricing_snapshot` | jsonb | 否 |
+| `reference_count` | smallint | 否 |
+| `per_image` | boolean | 是 |
+| `media_type` | text | 是 |
+| `video_publication_id` | uuid | 否 |
+| `video_publication_version` | integer | 否 |
+| `video_quote_id` | uuid | 否 |
+| `video_model_name` | character varying(128) | 否 |
+| `video_parameters` | jsonb | 否 |
+| `clip_count` | smallint | 否 |
+| `duration_seconds` | smallint | 否 |
 
+- `FOREIGN KEY (image_publication_id, image_publication_version) REFERENCES image_publication_versions(publication_id, version) MATCH FULL`
 - `FOREIGN KEY (session_id) REFERENCES generation_sessions(id)`
 - `FOREIGN KEY (user_id) REFERENCES users(id)`
+- `FOREIGN KEY (video_publication_id, video_publication_version) REFERENCES video_publication_versions(publication_id, version) MATCH FULL`
+
+</details>
+
+<details><summary>image_catalog · 4 个字段</summary>
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `singleton` | boolean | 是 |
+| `revision` | bigint | 是 |
+| `default_id` | uuid | 否 |
+| `legacy_id` | uuid | 否 |
+
+- `FOREIGN KEY (default_id) REFERENCES image_publications(id)`
+- `FOREIGN KEY (legacy_id) REFERENCES image_publications(id)`
 
 </details>
 
@@ -480,6 +578,84 @@ V51 的旧单条配置审计表，保留用于回退和历史核对。
 | `updated_by` | character varying(64) | 否 |
 | `updated_at` | timestamp with time zone | 是 |
 | `revision` | bigint | 是 |
+
+</details>
+
+<details><summary>image_publication_audits · 9 个字段</summary>
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `id` | uuid | 是 |
+| `publication_id` | uuid | 是 |
+| `actor` | character varying(128) | 是 |
+| `request_id` | uuid | 是 |
+| `operation` | character varying(24) | 是 |
+| `request_digest` | character(64) | 是 |
+| `before_state` | jsonb | 是 |
+| `after_state` | jsonb | 是 |
+| `created_at` | timestamp with time zone | 是 |
+
+- `FOREIGN KEY (publication_id) REFERENCES image_publications(id)`
+
+</details>
+
+<details><summary>image_publication_nodes · 9 个字段</summary>
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `publication_id` | uuid | 是 |
+| `version` | integer | 是 |
+| `endpoint_id` | uuid | 是 |
+| `role` | character varying(16) | 是 |
+| `protocol` | character varying(32) | 是 |
+| `base_url` | text | 是 |
+| `credential_id` | uuid | 是 |
+| `timeout_ms` | integer | 是 |
+| `max_retries` | integer | 是 |
+
+- `FOREIGN KEY (credential_id) REFERENCES provider_credentials(id)`
+- `FOREIGN KEY (endpoint_id) REFERENCES model_endpoints(id)`
+- `FOREIGN KEY (publication_id, version) REFERENCES image_publication_versions(publication_id, version)`
+
+</details>
+
+<details><summary>image_publication_versions · 13 个字段</summary>
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `publication_id` | uuid | 是 |
+| `version` | integer | 是 |
+| `draft_id` | uuid | 否 |
+| `draft_version` | integer | 否 |
+| `display_name` | character varying(128) | 是 |
+| `adapter` | character varying(32) | 是 |
+| `provider_code` | character varying(64) | 是 |
+| `provider_model_id` | character varying(128) | 是 |
+| `reference_image` | boolean | 是 |
+| `sort_order` | integer | 是 |
+| `created_at` | timestamp with time zone | 是 |
+| `published_by` | character varying(128) | 是 |
+| `custom_template` | character varying(16) | 否 |
+
+- `FOREIGN KEY (draft_id, draft_version) REFERENCES model_draft_versions(draft_id, version) MATCH FULL`
+- `FOREIGN KEY (publication_id) REFERENCES image_publications(id)`
+
+</details>
+
+<details><summary>image_publications · 6 个字段</summary>
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `id` | uuid | 是 |
+| `model_id` | uuid | 是 |
+| `draft_id` | uuid | 否 |
+| `current_version` | integer | 是 |
+| `sale_revision` | bigint | 是 |
+| `enabled` | boolean | 是 |
+
+- `FOREIGN KEY (draft_id) REFERENCES model_drafts(id)`
+- `FOREIGN KEY (id, current_version) REFERENCES image_publication_versions(publication_id, version) DEFERRABLE INITIALLY DEFERRED`
+- `FOREIGN KEY (model_id) REFERENCES models(id)`
 
 </details>
 
@@ -585,7 +761,20 @@ V51 的旧单条配置审计表，保留用于回退和历史核对。
 
 </details>
 
-<details><summary>model_configuration_audits · 6 个字段</summary>
+<details><summary>model_archives · 4 个字段</summary>
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `model_id` | uuid | 是 |
+| `actor` | character varying(128) | 是 |
+| `reason` | character varying(240) | 是 |
+| `archived_at` | timestamp with time zone | 是 |
+
+- `FOREIGN KEY (model_id) REFERENCES models(id)`
+
+</details>
+
+<details><summary>model_configuration_audits · 9 个字段</summary>
 
 | 字段 | 类型 | 非空 |
 | --- | --- | --- |
@@ -595,6 +784,90 @@ V51 的旧单条配置审计表，保留用于回退和历史核对。
 | `before_state` | jsonb | 否 |
 | `after_state` | jsonb | 是 |
 | `created_at` | timestamp with time zone | 是 |
+| `request_id` | uuid | 否 |
+| `request_digest` | character(64) | 否 |
+| `mutation_receipt` | jsonb | 否 |
+
+</details>
+
+<details><summary>model_draft_credentials · 4 个字段</summary>
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `id` | uuid | 是 |
+| `draft_id` | uuid | 是 |
+| `role` | character varying(7) | 是 |
+| `encrypted_secret` | text | 是 |
+
+- `FOREIGN KEY (draft_id) REFERENCES model_drafts(id)`
+
+</details>
+
+<details><summary>model_draft_preset_history · 4 个字段</summary>
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `draft_id` | uuid | 是 |
+| `version` | integer | 是 |
+| `preset_code` | character varying(16) | 是 |
+| `preset_version` | integer | 是 |
+
+- `FOREIGN KEY (draft_id, version) REFERENCES model_draft_versions(draft_id, version)`
+- `FOREIGN KEY (preset_code, preset_version) REFERENCES model_presets(code, version)`
+
+</details>
+
+<details><summary>model_draft_prices · 6 个字段</summary>
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `draft_id` | uuid | 是 |
+| `version` | integer | 是 |
+| `spec` | character varying(512) | 是 |
+| `unit` | character varying(8) | 是 |
+| `points` | integer | 是 |
+| `promo` | integer | 否 |
+
+- `FOREIGN KEY (draft_id, version) REFERENCES model_draft_versions(draft_id, version)`
+
+</details>
+
+<details><summary>model_draft_versions · 16 个字段</summary>
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `draft_id` | uuid | 是 |
+| `version` | integer | 是 |
+| `configuration` | jsonb | 是 |
+| `dimensions` | text[] | 是 |
+| `price_count` | integer | 是 |
+| `missing_count` | integer | 是 |
+| `missing_config` | text[] | 是 |
+| `promo_start` | timestamp with time zone | 否 |
+| `promo_end` | timestamp with time zone | 否 |
+| `changed_by` | character varying(128) | 是 |
+| `created_at` | timestamp with time zone | 是 |
+| `changes` | text[] | 是 |
+| `request_id` | uuid | 是 |
+| `request_digest` | character(64) | 是 |
+| `price_approved_by` | character varying(128) | 否 |
+| `price_scope_digest` | character(64) | 否 |
+
+- `FOREIGN KEY (draft_id) REFERENCES model_drafts(id)`
+
+</details>
+
+<details><summary>model_drafts · 5 个字段</summary>
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `id` | uuid | 是 |
+| `preset_code` | character varying(16) | 是 |
+| `preset_version` | integer | 是 |
+| `version` | integer | 是 |
+| `updated_at` | timestamp with time zone | 是 |
+
+- `FOREIGN KEY (preset_code, preset_version) REFERENCES model_presets(code, version)`
 
 </details>
 
@@ -622,6 +895,49 @@ V51 的旧单条配置审计表，保留用于回退和历史核对。
 
 </details>
 
+<details><summary>model_preset_audits · 8 个字段</summary>
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `actor` | character varying(128) | 是 |
+| `request_id` | uuid | 是 |
+| `request_digest` | character(64) | 是 |
+| `operation` | text | 是 |
+| `code` | character varying(16) | 是 |
+| `version` | integer | 是 |
+| `revision` | integer | 是 |
+| `created_at` | timestamp with time zone | 是 |
+
+- `FOREIGN KEY (code, version) REFERENCES model_presets(code, version)`
+
+</details>
+
+<details><summary>model_preset_heads · 4 个字段</summary>
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `code` | character varying(16) | 是 |
+| `current_version` | integer | 是 |
+| `revision` | integer | 是 |
+| `archived` | boolean | 是 |
+
+- `FOREIGN KEY (code, current_version) REFERENCES model_presets(code, version)`
+
+</details>
+
+<details><summary>model_presets · 6 个字段</summary>
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `code` | character varying(16) | 是 |
+| `version` | integer | 是 |
+| `media` | character varying(8) | 是 |
+| `source_name` | character varying(128) | 是 |
+| `definition` | jsonb | 是 |
+| `binding` | jsonb | 否 |
+
+</details>
+
 <details><summary>model_providers · 6 个字段</summary>
 
 | 字段 | 类型 | 非空 |
@@ -632,6 +948,32 @@ V51 的旧单条配置审计表，保留用于回退和历史核对。
 | `protocol` | character varying(32) | 是 |
 | `status` | character varying(16) | 是 |
 | `created_at` | timestamp with time zone | 是 |
+
+</details>
+
+<details><summary>model_transfer_audits · 7 个字段</summary>
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `id` | uuid | 是 |
+| `actor` | character varying(64) | 是 |
+| `operation` | text | 是 |
+| `request_id` | uuid | 是 |
+| `file_digest` | text | 否 |
+| `summary` | jsonb | 是 |
+| `created_at` | timestamp with time zone | 是 |
+
+</details>
+
+<details><summary>model_transfer_previews · 5 个字段</summary>
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `id` | uuid | 是 |
+| `actor` | character varying(128) | 是 |
+| `file_digest` | text | 是 |
+| `target_revision` | text | 是 |
+| `expires_at` | timestamp with time zone | 是 |
 
 </details>
 
@@ -1148,8 +1490,6 @@ V51 的旧单条配置审计表，保留用于回退和历史核对。
 
 <details><summary>system_tag_analysis_settings · 5 个字段</summary>
 
-默认关闭的 AI 标签分析总开关。V56 起，配置并启用一个兼容模型后可开启。版本号与更新时间用于区分每次开启后的新任务。
-
 | 字段 | 类型 | 非空 |
 | --- | --- | --- |
 | `id` | smallint | 是 |
@@ -1176,7 +1516,7 @@ V51 的旧单条配置审计表，保留用于回退和历史核对。
 
 </details>
 
-<details><summary>task_attempts · 20 个字段</summary>
+<details><summary>task_attempts · 23 个字段</summary>
 
 | 字段 | 类型 | 非空 |
 | --- | --- | --- |
@@ -1200,7 +1540,13 @@ V51 的旧单条配置审计表，保留用于回退和历史核对。
 | `request_started_at` | timestamp with time zone | 否 |
 | `response_received_at` | timestamp with time zone | 否 |
 | `persistence_error` | text | 否 |
+| `image_publication_id` | uuid | 否 |
+| `image_publication_version` | integer | 否 |
+| `unit_index` | smallint | 否 |
 
+- `FOREIGN KEY (image_publication_id, image_publication_version, model_endpoint_id) REFERENCES image_publication_nodes(publication_id, version, endpoint_id)`
+- `FOREIGN KEY (task_id, image_publication_id, image_publication_version) REFERENCES generation_tasks(id, image_publication_id, image_publication_version)`
+- `FOREIGN KEY (task_id, unit_index) REFERENCES generation_image_units(task_id, unit_index)`
 - `FOREIGN KEY (model_endpoint_id) REFERENCES model_endpoints(id)`
 - `FOREIGN KEY (task_id) REFERENCES generation_tasks(id)`
 
@@ -1265,6 +1611,69 @@ V51 的旧单条配置审计表，保留用于回退和历史核对。
 
 </details>
 
+<details><summary>video_catalog · 3 个字段</summary>
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `singleton` | boolean | 是 |
+| `default_id` | uuid | 否 |
+| `revision` | bigint | 是 |
+
+- `FOREIGN KEY (default_id) REFERENCES video_publications(id)`
+
+</details>
+
+<details><summary>video_job_events · 9 个字段</summary>
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `id` | bigint | 是 |
+| `task_id` | uuid | 是 |
+| `node_id` | uuid | 是 |
+| `stage` | text | 是 |
+| `action` | character varying(64) | 是 |
+| `actor` | character varying(128) | 是 |
+| `reason` | character varying(300) | 否 |
+| `evidence` | character varying(300) | 否 |
+| `created_at` | timestamp with time zone | 是 |
+
+- `FOREIGN KEY (node_id) REFERENCES video_publication_nodes(id)`
+- `FOREIGN KEY (task_id) REFERENCES video_jobs(task_id)`
+
+</details>
+
+<details><summary>video_jobs · 22 个字段</summary>
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `task_id` | uuid | 是 |
+| `publication_id` | uuid | 是 |
+| `version` | integer | 是 |
+| `node_id` | uuid | 是 |
+| `stage` | text | 是 |
+| `attempt` | smallint | 是 |
+| `lease` | uuid | 否 |
+| `lease_until` | timestamp with time zone | 否 |
+| `next_run_at` | timestamp with time zone | 否 |
+| `channel_digest` | character(64) | 否 |
+| `upstream_id` | character varying(160) | 否 |
+| `submitted_at` | timestamp with time zone | 否 |
+| `accepted_at` | timestamp with time zone | 否 |
+| `last_polled_at` | timestamp with time zone | 否 |
+| `check_until` | timestamp with time zone | 否 |
+| `poll_count` | integer | 是 |
+| `storage_attempts` | integer | 是 |
+| `result_secret` | text | 否 |
+| `result_expires_at` | timestamp with time zone | 否 |
+| `receipt` | jsonb | 否 |
+| `issue` | character varying(120) | 否 |
+| `updated_at` | timestamp with time zone | 是 |
+
+- `FOREIGN KEY (node_id, publication_id, version) REFERENCES video_publication_nodes(id, publication_id, version)`
+- `FOREIGN KEY (task_id, publication_id, version) REFERENCES generation_tasks(id, video_publication_id, video_publication_version)`
+
+</details>
+
 <details><summary>video_pricing_config · 8 个字段</summary>
 
 | 字段 | 类型 | 非空 |
@@ -1279,6 +1688,87 @@ V51 的旧单条配置审计表，保留用于回退和历史核对。
 | `updated_at` | timestamp with time zone | 否 |
 
 </details>
+
+<details><summary>video_publication_audits · 10 个字段</summary>
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `actor` | character varying(128) | 是 |
+| `request_id` | uuid | 是 |
+| `request_digest` | character(64) | 是 |
+| `publication_id` | uuid | 是 |
+| `operation` | text | 是 |
+| `role` | text | 否 |
+| `before_default` | uuid | 否 |
+| `after_state` | jsonb | 是 |
+| `previous_version` | integer | 是 |
+| `created_at` | timestamp with time zone | 是 |
+
+- `FOREIGN KEY (publication_id) REFERENCES video_publications(id)`
+
+</details>
+
+<details><summary>video_publication_nodes · 8 个字段</summary>
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `id` | uuid | 是 |
+| `publication_id` | uuid | 是 |
+| `version` | integer | 是 |
+| `role` | text | 是 |
+| `base_url` | text | 是 |
+| `timeout_ms` | integer | 是 |
+| `encrypted_secret` | text | 是 |
+| `revoked_at` | timestamp with time zone | 否 |
+
+- `FOREIGN KEY (publication_id, version) REFERENCES video_publication_versions(publication_id, version)`
+
+</details>
+
+<details><summary>video_publication_versions · 7 个字段</summary>
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `publication_id` | uuid | 是 |
+| `version` | integer | 是 |
+| `draft_id` | uuid | 是 |
+| `draft_version` | integer | 是 |
+| `protocol` | text | 是 |
+| `published_by` | character varying(128) | 是 |
+| `created_at` | timestamp with time zone | 是 |
+
+- `FOREIGN KEY (draft_id, draft_version) REFERENCES model_draft_versions(draft_id, version)`
+- `FOREIGN KEY (publication_id, draft_id) REFERENCES video_publications(id, draft_id)`
+
+</details>
+
+<details><summary>video_publications · 6 个字段</summary>
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `id` | uuid | 是 |
+| `draft_id` | uuid | 是 |
+| `current_version` | integer | 是 |
+| `enabled` | boolean | 是 |
+| `sale_revision` | bigint | 是 |
+| `archived_at` | timestamp with time zone | 否 |
+
+- `FOREIGN KEY (id, current_version) REFERENCES video_publication_versions(publication_id, version) DEFERRABLE INITIALLY DEFERRED`
+- `FOREIGN KEY (draft_id) REFERENCES model_drafts(id)`
+
+</details>
+
+<details><summary>video_worker_capabilities · 4 个字段</summary>
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `instance_id` | uuid | 是 |
+| `ready` | boolean | 是 |
+| `detail` | character varying(96) | 是 |
+| `checked_at` | timestamp with time zone | 是 |
+
+</details>
+
 <details><summary>wechat_login_setting_audits · 8 个字段</summary>
 
 | 字段 | 类型 | 非空 |

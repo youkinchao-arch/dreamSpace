@@ -55,7 +55,9 @@ jobs:
           packages=(postgresql postgresql-contrib redis-server iproute2 openssl)
           if [[ $TARGET == update ]]; then
             echo "DS_TEST_UPDATE=1" >> "$GITHUB_ENV"
-          elif [[ $TARGET != native ]]; then
+          elif [[ $TARGET == native ]]; then
+            packages+=(ffmpeg)
+          else
             packages+=(qemu-system-x86 qemu-utils cloud-image-utils genisoimage acl)
             echo "DS_GUEST=$TARGET" >> "$GITHUB_ENV"
           fi

@@ -1,4 +1,5 @@
 import { errorText, t, h, bindText, bindAttr, formatNumber, displayValue, UiError } from './i18n.js';
+import { clipTrigger, publicClipUrl } from './video-player.js';
 import { artworkTitle } from './work-image.js';
 import { creationPreviewLayout, galleryCountText } from './personal-home.js';
 
@@ -15,10 +16,14 @@ export function pixelDimensions(width, height) {
 export function publicInspiration(item, author = null) {
   return {
     id: item.id, image: item.image_url ?? item.imageUrl, title: artworkTitle(item),
+    mediaType: item.media_type ?? item.mediaType ?? 'image',
+    videoUrl: publicClipUrl(item.id,item.video_url ?? item.videoUrl),
+    durationSeconds: item.duration_seconds ?? item.durationSeconds, videoMode:item.video_mode ?? item.videoMode,
     authorId: author?.id ?? item.author_id, author: author?.nickname ?? item.author_nickname ?? t("profile.creator"),
     authorIsDefault: !(author?.nickname ?? item.author_nickname),
     authorAvatar: author?.avatarUrl ?? item.author_avatar_url ?? null,
-    source: t("explore.selection"), model: '平台自动分配',
+    source: t("explore.selection"),
+    modelId: item.model_id ?? item.modelId ?? null, modelName: item.model_name ?? item.modelName ?? null,
     ratio: item.aspect_ratio ?? item.aspectRatio ?? '—', resolution: item.resolution || '—',
     quality: item.quality ?? null, outputFormat: item.output_format ?? item.outputFormat ?? null,
     contentType: item.content_type ?? item.contentType ?? null,
@@ -37,7 +42,7 @@ export function publicInspiration(item, author = null) {
   };
 }
 
-export function mountPublicAuthor({ request, signal, onOpenWork, onBack, getAuthToken, onRequireLogin, showToast }) {
+export function mountPublicAuthor({ clips, request, signal, onOpenWork, onBack, getAuthToken, onRequireLogin, showToast }) {
   const byId = id => document.getElementById(id), gallery = byId('authorGallery');
   let authorId = null, author = null, items = [], cursor = null, version = 0, loading = false, pendingFocus = null;
   const fit = () => gallery.style.setProperty('--work-scale', String(Math.max(.8, Math.min(1, (gallery.clientWidth - 42) / 656))));
@@ -56,15 +61,18 @@ export function mountPublicAuthor({ request, signal, onOpenWork, onBack, getAuth
   }
   function renderCards(added) {
     for (const item of added) {
-      const layout = creationPreviewLayout(item.ratio), card = document.createElement('button');
-      card.type = 'button'; card.className = 'home-work author-work'; card.dataset.inspirationId = item.id;
+      const layout = creationPreviewLayout(item.ratio), clip = item.mediaType==='video';
+      const card = document.createElement(clip ? 'div' : 'button');
+      if (!clip) card.type = 'button';
+      card.className = 'home-work author-work'; card.dataset.inspirationId = item.id;
       card.classList.toggle('home-work-wide', layout.ratio > 1.2);
       card.style.setProperty('--work-width', `${layout.width}px`); card.style.setProperty('--work-ratio', String(layout.ratio));
-      bindAttr(card, 'aria-label', () => t("profile.viewPublishedWork", {p0: item.title || t('generation.generatedImage')}));
       const media = document.createElement('span'); media.className = 'home-work-media';
       const image = document.createElement('img'); image.src = item.image; image.alt = item.title; image.loading = 'lazy'; image.decoding = 'async';
       image.addEventListener('error', () => { image.remove(); const message = document.createElement('span'); message.className = 'home-image-message'; bindText(message, () => t("common.imageUnavailable")); media.append(message); }, { once: true });
       media.append(image); card.append(media);
+      bindAttr(clip ? clipTrigger(media,item,clips) : card, 'aria-label',
+        () => t("profile.viewPublishedWork", {p0:item.title || t(clip ? 'video.type' : 'generation.generatedImage')}));
       if (item.title) {
         const title = document.createElement('span');
         title.className = 'home-work-prompt'; title.textContent = item.title;
@@ -73,7 +81,7 @@ export function mountPublicAuthor({ request, signal, onOpenWork, onBack, getAuth
       const meta = document.createElement('span'); meta.className = 'home-work-meta'; bindText(meta, () => displayValue(item.ratio) + " · " + item.resolution);
       card.append(meta); gallery.append(card);
     }
-    if (pendingFocus) { const target = [...gallery.children].find(card => card.dataset.inspirationId === pendingFocus); if (target) { target.focus(); pendingFocus = null; } }
+    if (pendingFocus) { const target = [...gallery.children].find(card => card.dataset.inspirationId === pendingFocus); if (target) { (target.querySelector('.clip-trigger') || target).focus(); pendingFocus = null; } }
   }
   async function loadWorks(more = false) {
     if (loading || !author) return;

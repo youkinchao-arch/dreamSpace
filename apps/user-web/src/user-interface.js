@@ -1,3 +1,5 @@
+import { mountVideoPlayer, clipTrigger } from './video-player.js';
+import { isVideo, selectVideo, videoDraft, videoInput, videoOptions, videoRatio } from './video-selection.js';
 import { renderArtworkTags } from './artwork-tags.js';
 import { artworkTitle, draftFromWork, workSettings, fileDescription, imageMime, imageExtension, downloadWork } from './work-image.js';
 import { dateHtml, errorText, t, h, bindText, bindAttr, getLocale, onLocaleChange, refreshMessages, formatDate, displayValue, apiError, UiError } from './i18n.js';
@@ -14,16 +16,19 @@ import { mountCreditHistory } from './credit-history.js';
 import { accountSection, accountRoute, mountAccountCenter, mountAccountPicker } from './account-center.js';
 import { mountDateRangePicker } from '../../../packages/ui/date-range-picker.js';
 import { IMAGE_RATIOS, IMAGE_RESOLUTIONS, IMAGE_COUNTS, IMAGE_QUALITIES, IMAGE_FORMATS,
-  newGenerationDraft, newGenerationId, draftFromTask, normalizedSettings, estimatedPoints } from './generation-parameters.js';
+  newGenerationDraft, newGenerationId, draftFromTask } from './generation-parameters.js';
 import { mountGenerationPicker } from './generation-picker.js';
+import { mountModelPicker, modelName } from './model-picker.js';
+import { modeFor, offeredChoices, fitsReference, referenceKeys, setReferences, reconcileSelection, settingsForModel, quoteInput, selectionKeys, promptUsage } from './generation-selection.js';
 import { mountMobileWorkspace } from './mobile-workspace.js';
 import { legacyGroups, tasksByConversation } from './conversation-history.js';
 import * as submissionCard from './submission-card.js';
 import { pastedImages } from './reference-image.js';
-import { createReferenceUpload, referenceUploadHint } from './reference-upload.js';
+import { uploadStatus, referenceUploadHint } from './reference-upload.js';
+import './reference-panel.css';
+import { referenceBatch, totalBytes } from './reference-batch.js';
+import { renderReferenceStrip, referencePanel } from './reference-panel.js';
 import { addGenerationTag, generationTagIds, tagQueryAt } from './generation-tags.js';
-
-const MAX_PROMPT_LENGTH = 8000;
 
 function observeComposerSpace(timeline, composer, signal) {
   // A reflow can move the end before ResizeObserver fires. Remember the actual
@@ -323,7 +328,7 @@ const demoArtworks = [
       openDetail(Math.max(0,index), group, context.author, context.standalone || index < 0);
       if (context.action === 'download') { void downloadCurrentArtwork(); return; }
       if (context.action) {
-        const button = document.getElementById(context.action === 'reference' ? 'useReference' : 'makeSame');
+        const button = document.getElementById(context.action === 'reference' && item.mediaType!=='video' ? 'useReference' : 'makeSame');
         button.focus({ preventScroll: true });
         button.closest('.detail-actions').scrollIntoView({ block: 'nearest' });
       }
@@ -333,7 +338,17 @@ const demoArtworks = [
         showToast(() => t('errors.loadUnavailableShort'));
       } else showDetailState('errors.loadUnavailableShort', true);
     });
+    function stopDetailVideo() {
+      const player=document.getElementById('detailVideo');
+      if (!player) return;
+      player.onerror=null;
+      player.pause();
+      player.removeAttribute('src');
+      player.load();
+      player.remove();
+    }
     function leaveSharedWork() {
+      stopDetailVideo();
       clearActionCheck();
       requestWork.cancel();
       artworkShare.close();
@@ -341,6 +356,7 @@ const demoArtworks = [
       sharedId = resumeFocus = null;
     }
     function showDetailState(key, retry = false) {
+      stopDetailVideo();
       requestWork.cancel();
       artworkShare.close();
       shareButton.removeAttribute('aria-busy');
@@ -385,6 +401,7 @@ const demoArtworks = [
     let historyReady = false, historyRequest = null;
     const taskPolls = new Map();
     const taskRequests = new Map();
+    const clips=mountVideoPlayer(state,lifecycle.signal);
     const assetUrls = new Map();
     const assetTypes = new Map();
     const discovery = createInspirationDiscovery({
@@ -559,6 +576,7 @@ const demoArtworks = [
         state.creditsRemaining = state.creditsTotal = state.frozenPoints = null;
         updateQuota();
       }
+      if (['generate', 'detail'].includes(state.page)) renderParameterOptions();
       if (refreshHistory) {
         historyPanel.invalidate();
         if (state.page === 'billing') void historyPanel.open();
@@ -670,6 +688,7 @@ const demoArtworks = [
     }
 
     function route(page, options = {}) {
+      clips.close();
       if (protectedRoutes.has(page) && !state.loggedIn) {
         if (state.authToken) return recoverSession(page);
         state.pendingIntent = { type: 'route', page };
@@ -695,6 +714,7 @@ const demoArtworks = [
         closeQuickComposer(page === 'generate' || state.pendingIntent?.type === 'transfer');
       }
       const previous = state.page;
+      if (previous === 'generate' && page !== 'generate') changeDraftContext({keepUpload: true});
       const section = accountSection(page);
       if (previous === 'redeem' && page !== 'redeem') rechargeRedeem.close();
       if (previous === 'recharge' && page !== 'recharge') paymentUi.stopPolling();
@@ -804,6 +824,7 @@ const demoArtworks = [
         const index = start + offset, safe = escapePublicText;
         const author = safe(item.authorIsDefault ? t('profile.creator') : item.author);
         const size = safe(item.pixelSize || '—');
+        if (item.mediaType==='video') return `<div class="art-card" data-art-index="${index}"><img src="${safe(item.image)}" alt="${author} · ${size}"><span class="art-overlay"><span class="art-meta"><span class="art-author">${author}</span><span class="art-size">${size}</span></span></span></div>`;
         return `<button class="art-card" type="button" data-art-index="${index}" aria-label="${t("explore.openArtwork")}：${author} · ${size}"><img src="${safe(item.image)}" alt="${author} · ${size}"><span class="art-overlay"><span class="art-meta"><span class="art-author">${author}</span><span class="art-size">${size}</span></span><span class="same-chip">${h("explore.recreate")}</span></span></button>`;
       }).join('');
       grid.insertAdjacentHTML('beforeend', cards);
@@ -814,6 +835,11 @@ const demoArtworks = [
           image.height = artwork.pixelHeight;
         }
         card.addEventListener('click', () => openDetail(index, discovery.feed.items, null));
+        if(artwork.mediaType==='video') {
+          const trigger=clipTrigger(card,artwork,clips);
+          bindAttr(trigger,'aria-label',()=>t('video.play')+' · '+artwork.author+' · '+t('video.seconds',{p0:artwork.durationSeconds}));
+          continue;
+        }
         const updateSize = () => {
           artwork.pixelSize = pixelDimensions(image.naturalWidth, image.naturalHeight);
           const author = artwork.authorIsDefault ? t('profile.creator') : artwork.author;
@@ -855,6 +881,9 @@ const demoArtworks = [
       closeQuickComposer(false);
       document.querySelector('.detail-panel').scrollTop = 0;
       const image = document.getElementById('detailImage');
+      const clip=item.mediaType==='video';
+      image.classList.toggle('hidden',clip);
+      document.getElementById('useReference').classList.toggle('hidden',clip);
       const renderFile = (width, height) => bindText(document.getElementById('detailFile'), () =>
         t('generation.fileInfo') + '   ' + fileDescription(width, height, item.contentType));
       renderFile(item.pixelWidth, item.pixelHeight);
@@ -864,7 +893,20 @@ const demoArtworks = [
         if (standaloneDetail) showDetailState('errors.imageDisplay', true);
         else bindText(document.getElementById('detailFile'), () => t('errors.imageDisplay'));
       };
-      image.src = item.image;
+      if (clip) {
+        image.onerror=image.onload=null;
+        image.removeAttribute('src');
+        const player=document.createElement('video');
+        player.id='detailVideo';
+        player.className='detail-image';
+        player.controls=player.playsInline=true;
+        player.preload='metadata';
+        player.poster=item.image;
+        player.setAttribute('aria-label',item.title || t('video.play'));
+        player.onerror=()=>bindText(document.getElementById('detailFile'),()=>t('video.error'));
+        if(item.videoUrl)player.src=item.videoUrl;
+        image.after(player);
+      } else image.src = item.image;
       const title = artworkTitle(item);
       image.alt = title;
       bindText(document.getElementById('detailAuthor'),()=>item.authorIsDefault?t('profile.creator'):item.author);
@@ -884,13 +926,17 @@ const demoArtworks = [
       const chips = document.getElementById('detailSpecs');
       chips.replaceChildren();
       const type = document.createElement('strong');
-      bindText(type, () => t('generation.imageGeneration'));
+      bindText(type, () => item.modelName || t('generation.historicModel'));
       chips.append(type);
-      for (const key of Object.keys(workSettings(item))) {
+      const specs=()=>clip ? {
+        mode:t('video.mode.'+item.videoMode),ratio:item.ratio,resolution:item.resolution,
+        duration:t('video.seconds',{p0:item.durationSeconds}),outputFormat:'MP4'
+      } : workSettings(item);
+      for (const key of Object.keys(specs())) {
         const chip = document.createElement('span');
         const label = document.createElement('span'), value = document.createElement('strong');
-        bindText(label, () => t('generation.short.' + key));
-        bindText(value, () => workSettings(item)[key]);
+        bindText(label, () => t(({mode:'video.modeLabel',duration:'video.duration'})[key] || 'generation.short.' + key));
+        bindText(value, () => specs()[key]);
         chip.append(label, value);
         chips.append(chip);
       }
@@ -920,14 +966,15 @@ const demoArtworks = [
 
     function transferToGenerate(withReference, checked = false) {
       const item = detailArtworks[state.selected];
-      if (!item || submitting || checkingAction) return;
+      if (!item || submitting || checkingAction || (withReference && item.mediaType==='video')) return;
       // A session may have expired while the visitor was reading the public work.
       if (state.authToken && !checked) {
         void resumeDetailAction(item, withReference);
         return;
       }
-      if (!state.loggedIn) {
-        state.pendingIntent = { type: 'artwork', id: item.id, action: withReference ? 'reference' : 'recreate' };
+      // Text can be edited in memory before sign-in. Importing an image needs an authenticated owner.
+      if (!state.loggedIn && withReference) {
+        state.pendingIntent = { type: 'artwork', id: item.id, action: 'reference' };
         setAuthMode('register');
         route('login');
         document.getElementById('usernameInput').focus({ preventScroll: true });
@@ -939,15 +986,20 @@ const demoArtworks = [
       }
       changeDraftContext();
       previousDraft ??= state.draft;
-      const { draft, missing } = draftFromWork(item, choices);
-      state.draft = draft;
+      const { draft, missing } = item.mediaType==='video'
+        ? {draft:videoDraft({prompt:item.prompt,modelId:item.modelId,modelName:item.modelName,
+            aspectRatio:item.ratio,resolution:item.resolution,videoParameters:{mode:item.videoMode,durationSeconds:item.durationSeconds}}),missing:[]}
+        : draftFromWork(item, supported);
+      if (withReference && !video() && referenceKeys(state.draft).length) {
+        // Append only the chosen public result to this user's own draft.
+        state.draft = {...state.draft};
+      } else state.draft = draft;
       const composer = document.getElementById('generateComposer');
       document.getElementById('detailPage').append(composer);
       composer.classList.add('detail-composer');
       document.querySelector('.detail-layout').classList.add('has-detail-composer');
       applyDraft();
       document.getElementById('generatePrompt').focus({ preventScroll: true });
-      if (state.loggedIn) void loadGenerationOptions();
       if (withReference) void importPublicReference(item.image);
       if (missing.length) showToast(() => t('generation.useDefaults'));
       else if (!withReference) showToast(() => t('generation.promptApplied'));
@@ -986,6 +1038,7 @@ const demoArtworks = [
       const item = detailArtworks[state.selected];
       const button = document.getElementById('downloadArtwork');
       if (!item || button.disabled) return;
+      if(item.mediaType==='video')return clips.open(item.id,null,true,item.videoUrl);
       button.disabled = true;
       try {
         const response = await fetch(item.image, { cache: 'no-store' });
@@ -1040,102 +1093,100 @@ const demoArtworks = [
 
     const referencePreviewUrls = new Map();
     const referencePreviewRequests = new Map();
-    function renderReferenceStrip(strip, reference) {
-      strip.replaceChildren();
-      strip.classList.toggle('hidden', !reference);
-      if (!reference) return;
-      const item = document.createElement('div'); item.className = 'ref-item';
-      const image = document.createElement('img');
-      image.className = 'ref-thumb';
-      bindAttr(image, 'alt', () => t('generation.addedReference'));
-      const remove = document.createElement('button');
-      remove.className = 'ref-remove';
-      remove.type = 'button';
-      remove.dataset.removeReference = '';
-      bindAttr(remove, 'aria-label', () => t('generation.removeReference'));
-      remove.textContent = '×';
-      item.append(image, remove);
-      strip.append(item);
-      function unavailable() {
-        if (!image.isConnected) return;
-        document.getElementById('referenceReady').classList.add('hidden');
-        const warning = document.createElement('span');
-        warning.className = 'ref-preview-error';
-        warning.textContent = '!';
-        bindAttr(warning, 'title', () => t('generation.refPreviewUnavailable'));
-        bindAttr(warning, 'aria-label', () => t('generation.refPreviewUnavailable'));
-        image.replaceWith(warning);
-      }
-      image.onload = () => {
-        if (image.isConnected && !upload.pending && state.draft.reference === reference) {
-          document.getElementById('referenceReady').classList.remove('hidden');
-        }
-      };
-      image.onerror = unavailable;
-      const cached = referencePreviewUrls.get(reference);
-      if (cached || reference.startsWith('blob:')) { image.src = cached || reference; return; }
-      if (!reference.startsWith('reference/')) return unavailable();
-      const id = reference.slice('reference/'.length);
-      if (!referencePreviewRequests.has(reference)) {
-        const token = state.authToken;
-        const pending = fetch('/api/user/generation/reference-images/' + encodeURIComponent(id), {
-          headers: { Authorization: 'Bearer ' + token }
-        }).then(response => {
-          if (!response.ok) throw new Error('reference preview');
-          return response.blob();
-        }).then(blob => {
-          if (state.authToken !== token || state.draft.reference !== reference || lifecycle.signal.aborted) return;
-          const url = URL.createObjectURL(blob);
-          referencePreviewUrls.set(reference, url);
-          return url;
-        }).finally(() => referencePreviewRequests.delete(reference));
-        referencePreviewRequests.set(reference, pending);
-      }
-      referencePreviewRequests.get(reference).then(url => { if (url) image.src = url; }).catch(unavailable);
-    }
-
+    const expiredReferences = new Set();
+    const temporaryReferences = new Set();
+    const video=()=>isVideo(state.draft);
+    const pairedDrafts = new WeakMap();
+    const requiredReference = () => video()?Boolean(currentMode?.reference):!selectedOptions?.modes.some(mode => mode.id === 'text');
     function disposePreview(reference) {
       if (referencePreviewUrls.has(reference)) URL.revokeObjectURL(referencePreviewUrls.get(reference));
       referencePreviewUrls.delete(reference);
     }
 
-    function removeReferenceImage() {
-      if (upload.pending) {
-        upload.reset();
-      } else {
-        const removed = state.draft.reference;
-        state.draft.reference = null;
-        // Detaching a historical image only edits this draft, never its source task.
-        if (removed?.startsWith('reference/') && !state.draft.sourceTaskId && !submitting) {
-          const id = encodeURIComponent(removed.slice('reference/'.length));
-          void fetch('/api/user/generation/reference-images/' + id, {
-            method: 'DELETE', headers: { Authorization: 'Bearer ' + state.authToken }
-          }).catch(() => {});
+    async function previewReference(key) {
+      if (referencePreviewUrls.has(key)) return referencePreviewUrls.get(key);
+      if (!key?.startsWith('reference/') || !state.authToken || expiredReferences.has(key)) throw Error();
+      if (referencePreviewRequests.has(key)) return referencePreviewRequests.get(key);
+      const token=state.authToken;
+      const pending = (async()=>{
+        const response=await fetch('/api/user/generation/reference-images/'+encodeURIComponent(key.slice(10)),{
+          headers:{Authorization:'Bearer '+token}, signal:lifecycle.signal, cache:'no-store'
+        });
+        if (token!==state.authToken || lifecycle.signal.aborted) return;
+        if (!response.ok) {
+          if (response.status===404 || response.status===410) {
+            expiredReferences.add(key);
+            if (referenceKeys(state.draft).includes(key)) { clearQuote(); refreshReferences(); }
+          }
+          throw Error();
         }
-        disposePreview(removed);
-      }
+        const blob=await response.blob();
+        if (token!==state.authToken || lifecycle.signal.aborted || !upload.rows.some(r=>r.key===key)) return;
+        const url=URL.createObjectURL(blob);
+        referencePreviewUrls.set(key,url);
+        const row=upload.rows.find(r=>r.key===key);
+        if (row && !row.bytes) row.bytes=blob.size;
+        return url;
+      })();
+      referencePreviewRequests.set(key,pending);
+      try { return await pending; }
+      finally { if (referencePreviewRequests.get(key)===pending) referencePreviewRequests.delete(key); }
+    }
+
+    function releaseReference(key) {
+      if (!key || [state.draft,previousDraft,...phoneDrafts.values()].some(draft=>referenceKeys(draft).includes(key)||referenceKeys(pairedDrafts.get(draft)).includes(key))) return;
+      disposePreview(key);
+      // Only discard an unsubmitted temporary upload from this editor.
+      if (!temporaryReferences.has(key) || submitting || !state.authToken ||
+          [...unconfirmedSubmissions.values()].some(({body})=>body.referenceObjectKey===key || body.referenceObjectKeys?.includes(key))) return;
+      temporaryReferences.delete(key);
+      referenceMetadata.delete(key);
+      void fetch('/api/user/generation/reference-images/'+encodeURIComponent(key.slice(10)),{
+        method:'DELETE', headers:{ Authorization:'Bearer '+state.authToken }
+      }).catch(()=>{});
+    }
+
+    function removeReferenceImage() {
+      const row=upload.original[0];
+      if (!row || submitting || switchingModel) return;
+      if(video() && !currentMode?.reference && !confirm(t('video.remove')))return;
+      upload.remove(row.id);
+      syncSelection();
       refreshReferences();
       document.getElementById('generatePrompt').focus();
-      showToast(() => t('generation.referenceRemoved'));
+      if (!video()) showToast(()=>t(requiredReference()?'generation.referenceRequired':'generation.referencesToText'));
     }
 
     function refreshReferences() {
-      const reference = upload.pending ? upload.preview : state.draft.reference;
-      renderReferenceStrip(document.getElementById('generateRefStrip'), reference);
-      document.getElementById('referenceReady').classList.toggle('hidden',
-        upload.pending || !referencePreviewUrls.has(reference));
+      upload.sync();
+      if (upload.editing) { organizer.refresh(); return; }
+      const rows=upload.original;
+      const ready=document.getElementById('referenceReady');
+      const complete=rows.filter(r=>r.phase==='ready' && !expiredReferences.has(r.key)).length;
+      ready.classList.toggle('hidden',!rows.length || complete!==rows.length);
+      ready.textContent=rows.length<=1?t('generation.refUploadSuccess'):t('generation.referencesReady',{p0:complete});
+      renderReferenceStrip(document.getElementById('generateRefStrip'),rows,{
+        max:referenceLimits()?.max??rows.length, preview:previewReference, organize:organizeReferences, remove:removeReferenceImage
+      });
+      updateUploadStatus();
+      syncSelection();
       renderParameterOptions();
     }
 
     function applyDraft() {
-      for (const key of referencePreviewUrls.keys()) if (key !== state.draft.reference) disposePreview(key);
+      for (const key of referencePreviewUrls.keys()) if (!referenceKeys(state.draft).includes(key)) disposePreview(key);
       const prompt = document.getElementById('generatePrompt');
       if (prompt.value !== state.draft.prompt) prompt.value = state.draft.prompt;
       const privacyHint = document.getElementById('draftPrivacyHint');
       privacyHint.classList.toggle('hidden', !state.draft.privateContent);
-      bindText(privacyHint, () => t("generation.inheritedPrivacy"));
-      updatePromptLengthHint();
+      bindText(privacyHint, () => t('generation.inheritedPrivacy'));
+      if(directory && directory.media!==video()) {
+        directory=null;modelOptions.clear();pricingFailed=false;clearQuote();
+      }
+      if(video())closeTagMenu();
+      syncSelection();
       refreshReferences();
+      if (state.loggedIn && ['generate', 'detail'].includes(state.page)) void loadGenerationOptions();
       if (typeof renderGenerationTags === 'function') renderGenerationTags();
       updateQuota();
     }
@@ -1143,13 +1194,37 @@ const demoArtworks = [
     const supported = { ratio: IMAGE_RATIOS, resolution: IMAGE_RESOLUTIONS, count: IMAGE_COUNTS,
       quality: IMAGE_QUALITIES, outputFormat: IMAGE_FORMATS };
     let choices = supported;
-    let pointsByResolution = {};
-    let pricingVersion = null;
+    let directory = null;
+    let videoCatalog=null, videoCatalogError=false, catalogEpoch=0;
+    const modelOptions = new Map();
+    const boundModel = new WeakMap();
+    const rememberedSettings = new WeakMap();
+    const activeSettings = new WeakMap();
+    function parkSettings(draft, key) {
+      const parking = rememberedSettings.get(draft) || new Map();
+      if (key) parking.set(key, Object.fromEntries([...selectionKeys, 'outputCompression', 'background'].map(name => [name, draft[name]])));
+      rememberedSettings.set(draft, parking);
+      return parking;
+    }
+    const referenceMetadata = new Map();
+    const unconfirmedSubmissions = new Map();
+    let selectedOptions = null;
+    let currentMode = null;
     let generationOptionsRequest = null;
+    let modelSelectionRevision = 0;
+    let promptComposing = false;
     let generationOptionsLoaded = false;
     let pricingFailed = false;
     let generationAvailable = false;
     let referenceImageAvailable = false;
+    let modelUnavailable = false;
+    let switchingModel = null;
+    let quoteRefreshAttempt = null;
+    let pricingNotice = null;
+    let selectionNotice = null;
+    let quoteState = null;
+    let quoteTimer = null;
+    let quoteExpiry = null;
     let referenceImportRequest = null;
     let draftContextVersion = 0;
     let submitting = false;
@@ -1211,6 +1286,7 @@ const demoArtworks = [
       }catch{if(sequence===tagQuerySequence)renderTagMenu([],true);}
     }
     function scheduleTagSearch() {
+      if(video())return closeTagMenu();
       const prompt=document.getElementById('generatePrompt');
       if(tagQueryAt(prompt.value,prompt.selectionStart)===null){closeTagMenu();return;}
       if(tagQueryTimer)clearTimeout(tagQueryTimer);
@@ -1224,113 +1300,449 @@ const demoArtworks = [
     }
     const workspace = mountMobileWorkspace(lifecycle.signal);
     observeComposerSpace(document.getElementById('timeline'), document.getElementById('generateComposer'), lifecycle.signal);
+    const modelPicker = mountModelPicker({
+      list: (query, offset) => fetchCatalog(state.authToken, query, offset),
+      lookup: id => readOptions(state.authToken, id),
+      choose: chooseModel, signal: lifecycle.signal,
+    });
     const picker = mountGenerationPicker(document.getElementById('parameterBar'), (key, value) => {
-      if (!choices[key].includes(value) || submitting) return;
+      if (key==='type')return switchMedia(value);
+      if (!choices[key]?.includes(value) || submitting || switchingModel) return;
+      if (key==='mode')return switchVideoMode(value);
       state.draft[key] = value;
-      if (key === 'outputFormat') Object.assign(state.draft, normalizedSettings(state.draft));
+      if (key === 'outputFormat') {
+        const { background, outputCompression } = reconcileSelection(state.draft, currentMode).settings;
+        Object.assign(state.draft, {background, outputCompression});
+      }
+      selectionNotice = null;
+      scheduleQuote();
       renderParameterOptions();
-      updateQuota();
-    }, lifecycle.signal);
-    const upload = createReferenceUpload({
-      session: () => state.authToken,
-      canUpload: () => generationOptionsLoaded && generationAvailable && referenceImageAvailable && !submitting,
-      unavailableHint: referenceHint,
+    }, button => modelPicker.open(displayedModel(), button, video()), lifecycle.signal);
+    const referenceLimits = () => video()?currentMode?.reference:selectedOptions?.modes.find(mode => mode.reference)?.reference;
+    function referenceDescription(limits) {
+      return t('generation.modelReferenceLimit', {
+        p0: limits.formats.map(format => format.split('/').at(-1).toUpperCase()).join('/'),
+        p1: limits.maxBytes / 1_000_000,
+      })+' · '+t('generation.referencesLimit',{p0:limits.max,p1:(limits.maxTotalBytes??limits.maxBytes)/1_000_000});
+    }
+
+    const upload = referenceBatch({
+      session: () => state.authToken, draft: () => state.draft, required:requiredReference,
+      canUpload: () => generationOptionsLoaded && generationAvailable && referenceImageAvailable && !submitting && !switchingModel,
+      limits: referenceLimits, describeLimits: referenceDescription,
+      selection: () => selectedOptions && { modelId: selectedOptions.model.id, modelVersion: selectedOptions.model.version, mode: video()?currentMode.id:'reference' },
+      unavailableHint: referenceHint, metadata:key=>referenceMetadata.get(key), release:releaseReference,
       refresh: refreshReferences, notify: showToast,
-      accept: (reference, url) => {
-        disposePreview(state.draft.reference);
+      progress: row=>{ organizer.progress(row); if (!upload.editing) updateUploadStatus(); },
+      remember: (reference, url, metadata) => {
         referencePreviewUrls.set(reference, url);
+        referenceMetadata.set(reference, metadata);
+        temporaryReferences.add(reference);
         delete state.draft.importFailed;
-        state.draft.reference = reference;
-        refreshReferences();
       }
     });
+    const organizer=referencePanel({
+      batch:upload, preview:previewReference, limits:referenceLimits, required:requiredReference,
+      unavailable:row=>expiredReferences.has(row.key), incompatible:row=>incompatibleReference(row.key), signal:lifecycle.signal,
+      choose:id=>{
+        const field=document.createElement('input');
+        field.type='file';
+        field.accept=document.getElementById('referenceFileInput').accept;
+        const draft=state.draft;
+        field.onchange=()=>{
+          if (draft===state.draft && upload.editing && field.files?.length) upload.upload(field.files[0],id);
+        };
+        field.click();
+      },
+      changed:(original,keys,moved)=>{
+        if (!keys.length) showToast(()=>t(requiredReference()?'generation.referenceRequired':'generation.referencesToText'));
+        else if (moved) showToast(()=>t('generation.referencesChanged'));
+      },
+    });
+    function organizeReferences() {
+      if (!submitting && !switchingModel && !organizer.active) void organizer.open();
+    }
+    const failedRow=()=>upload.original.find(row=>row.phase==='failed' || row.phase==='expired' || expiredReferences.has(row.key));
+    const statusUpload=uploadStatus({
+      cancel:()=>{ if(upload.original.length>1) organizeReferences(); else removeReferenceImage(); },
+      retry:()=>{ const row=failedRow(); if (row) upload.retry(row.id); },
+      choose:organizeReferences
+    });
+    function updateUploadStatus() {
+      const rows=upload.original;
+      const error=failedRow();
+      const pending=rows.find(row=>row.phase!=='ready');
+      const multiple=rows.length>1;
+      document.getElementById('referenceUploadCancel').textContent=multiple?t('generation.referencesOpen'):t('common.cancel');
+      if (error) {
+        const ratioProblem=video() && currentMode?.reference && error.action==='choose';
+        statusUpload({phase:'failed',action:error.action==='retry'?'retry':multiple?null:'choose',
+          message:ratioProblem?()=>t('video.notFit')+' '+videoRequirement(currentMode):()=>t('generation.referencesFailed',{p0:rows.indexOf(error)+1,p1:error.message?.()||t('generation.referencesExpired')})});
+      } else if (!pending) statusUpload({phase:'idle'});
+      else if(!multiple && pending.message) statusUpload(pending);
+      else statusUpload({phase:'uploading',message:()=>t('generation.referencesProgress',{
+        p0:rows.filter(row=>row.phase==='ready').length,p1:rows.length
+      })});
+    }
+    function incompatibleReference(key) {
+      const meta = referenceMetadata.get(key);
+      if (!selectedOptions || !key) return false;
+      if (!currentMode?.reference) return true;
+      return video() ? Boolean(meta && !videoRatio(meta, currentMode.reference)) : !fitsReference(currentMode, meta);
+    }
+    function invalidReferences() {
+      const keys = referenceKeys(state.draft), limit = referenceLimits();
+      return keys.some(key => !key || expiredReferences.has(key) || incompatibleReference(key))
+        || Boolean(limit && (keys.length > limit.max || totalBytes(upload.original) > limit.maxTotalBytes));
+    }
 
-    function changeDraftContext() {
+    function changeDraftContext({keepUpload = false} = {}) {
       draftContextVersion++;
+      organizer.close();
+      promptComposing = false;
+      switchingModel?.abort();
+      switchingModel = null;
       picker.close();
-      referenceImportRequest = null;
-      if (upload.pending) {
-        upload.reset();
-        refreshReferences();
+      modelPicker.close();
+      clearQuote();
+      quoteRefreshAttempt = null;
+      pricingNotice = selectionNotice = null;
+      if (!keepUpload) {
+        referenceImportRequest = null;
+        if (upload.pending) {
+          upload.reset();
+          refreshReferences();
+          clearQuote();
+        }
       }
+    }
+
+    async function generationRequest(token, path, input) {
+      const response = await fetch('/api/user/generation' + path, {
+        cache: 'no-store', signal: lifecycle.signal,
+        headers: { Authorization: 'Bearer ' + token, ...(input === undefined ? {} : {'Content-Type': 'application/json'}) },
+        ...(input === undefined ? {} : { method: 'POST', body: JSON.stringify(input) }),
+      });
+      const result = await response.json().catch(() => null);
+      if (!response.ok || !result) {
+        const error = apiError(result, path === '/quote' ? 'generation.pricingUnavailable' : 'errors.parametersLoad', {status: response.status});
+        error.code = result?.code;
+        throw error;
+      }
+      return result;
+    }
+
+    function fetchCatalog(token, query = '', offset = 0, clip=video()) {
+      return generationRequest(token, '/models?' + new URLSearchParams({mediaType:clip?'video':'image', q:query, offset}));
+    }
+
+    async function readOptions(token, id) {
+      const clip=video();
+      const result=await generationRequest(token,'/options?'+new URLSearchParams({modelId:id,...(clip?{mediaType:'video'}:{})}));
+      return clip?videoOptions(result):result;
+    }
+
+    function switchMedia(kind) {
+      if ((kind==='video')===video() || state.page!=='generate' || submitting || switchingModel)return;
+      if(kind==='video' && videoCatalogError) {
+        videoCatalogError=false;renderParameterOptions();
+        void loadGenerationOptions();
+        return;
+      }
+      if (upload.pending || referenceImportRequest || promptComposing || organizer.active)
+        return showToast(()=>t('generation.waitForUploadBeforeSwitch'));
+      const before=state.draft, after=pairedDrafts.get(before) || (kind==='video'?videoDraft():newGenerationDraft());
+      pairedDrafts.set(before,after);pairedDrafts.set(after,before);
+      changeDraftContext();
+      state.draft=after;
+      applyDraft();
+    }
+
+    function switchVideoMode(mode) {
+      const draft=state.draft;
+      if(!video() || mode===draft.mode)return;
+      if(upload.pending || organizer.active)return showToast(()=>t('generation.waitForUploadBeforeSwitch'));
+      if(mode==='text' && draft.reference){
+        if(!confirm(t('video.remove')))return;
+        const old=draft.reference;
+        setReferences(draft,[]);releaseReference(old);
+      }
+      draft.mode=mode;
+      selectionNotice=pricingNotice=null;
+      refreshReferences();
+    }
+
+
+    function requestedModel(draft = state.draft) {
+      return draft.modelId || boundModel.get(draft) || null;
+    }
+
+    function displayedModel() {
+      const id = requestedModel();
+      if (modelUnavailable || !id) return null;
+      const model = selectedOptions?.model || directory?.items.find(candidate => candidate.id === id);
+      return model ? {...model, defaultModel: directory?.defaultId === id} : null;
+    }
+
+    function syncSelection({fresh = false, update = true} = {}) {
+      const draft = state.draft;
+      const id = requestedModel() || (!draft.requiresModelSelection && directory?.defaultId);
+      const options = modelOptions.get(id);
+      selectedOptions = options || null;
+      updatePromptLengthHint();
+      generationOptionsLoaded = Boolean(options || directory);
+      generationAvailable = Boolean(options);
+      modelUnavailable = Boolean(requestedModel() && directory && !options);
+      if(video()) {
+        const old=draft.mode && [draft.mode,draft.resolution,draft.duration,draft.ratio].join('/');
+        const next=selectVideo(draft,options,referenceMetadata.get(draft.reference));
+        choices=next.choices;currentMode=next.mode;
+        referenceImageAvailable=Boolean(next.mode?.reference);
+        if(options && !requestedModel())boundModel.set(draft,id);
+        if(options && old && old!==[draft.mode,draft.resolution,draft.duration,draft.ratio].join('/') && !draft.reference)
+          selectionNotice={key:'video.changed'};
+        scheduleQuote();
+        return;
+      }
+      const mode = modeFor(options, draft);
+      referenceImageAvailable = Boolean(options?.modes.some(mode => mode.reference));
+      choices = options ? offeredChoices(mode) : supported;
+      const oldKey = activeSettings.get(draft);
+      const key = mode && id + ':' + mode.id;
+      const changedMode = oldKey !== key;
+      const remembered = changedMode && oldKey && key && update && !fresh
+        ? parkSettings(draft,oldKey).get(key) : null;
+      if (key) activeSettings.set(draft,key);
+      currentMode = mode;
+      if (mode && update) {
+        const isNew = !requestedModel() && !draft.sourceTaskId && draft.ratio === '智能' && draft.resolution === '2K'
+          && draft.count === 1 && draft.quality === 'medium' && draft.outputFormat === 'jpeg';
+        const {settings,changes} = reconcileSelection(draft, mode, remembered, fresh || isNew);
+        // Preserve unresolved upgrades between rerenders until a value is manually selected.
+        for (const key of ['count','resolution']) {
+          if (requestedModel() && draft[key] == null && !fresh) settings[key] = null;
+        }
+        Object.assign(draft, settings);
+        if (!requestedModel()) boundModel.set(draft, id);
+        if (!fresh && !isNew && changedMode && changes.length) selectionNotice = {key: 'generation.reviewUpdatedSettings'};
+      }
+      scheduleQuote();
+    }
+
+    async function loadGenerationOptions({reprice = false} = {}) {
+      const token = state.authToken;
+      if (!token || !['generate', 'detail'].includes(state.page)) return false;
+      const draft = state.draft;
+      const context = draftContextVersion, selection = modelSelectionRevision;
+      if (generationOptionsRequest?.draft === draft && generationOptionsRequest.context === context
+          && generationOptionsRequest.selection === selection) {
+        generationOptionsRequest.reprice ||= reprice;
+        return generationOptionsRequest.promise;
+      }
+      const isCurrent = () => token === state.authToken && state.draft === draft && context === draftContextVersion && selection === modelSelectionRevision && !lifecycle.signal.aborted;
+      if (pricingFailed) { pricingFailed = false; renderParameterOptions(); }
+      const catalogTicket=++catalogEpoch;
+      if(!video() && state.page==='generate'){
+        const accept=()=>isCurrent() && catalogTicket===catalogEpoch;
+        void fetchCatalog(token,'',0,true).then(response=>{
+          if(!accept())return;
+          videoCatalog=response;videoCatalogError=false;renderParameterOptions();
+        }).catch(()=>{if(accept()){videoCatalog=null;videoCatalogError=true;renderParameterOptions();}});
+      }
+      const request = {draft, context, selection, reprice};
+      request.promise = (async () => {
+        try {
+          const next = await fetchCatalog(token);
+          if (!isCurrent()) return false;
+          const id = requestedModel(draft) || (!draft.requiresModelSelection && next.defaultId);
+          let options = null;
+          if (id) {
+            try { options = await readOptions(token, id); }
+            catch (error) { if (error.code !== 'MODEL_UNAVAILABLE') throw error; }
+          }
+          if (!isCurrent()) return false;
+          if (directory?.revision !== next.revision) modelOptions.clear();
+          directory = {...next,media:video()};
+          if(video()){videoCatalog=next;videoCatalogError=false;}
+          if (options) modelOptions.set(id, options);
+          else if (id) modelOptions.delete(id);
+          syncSelection();
+          if (request.reprice || quoteState?.result) scheduleQuote({force: true, delay: 0});
+          renderParameterOptions();
+          return Boolean(options);
+        } catch (error) {
+          if (!isCurrent()) return false;
+          pricingFailed = true;
+          clearQuote();
+          renderParameterOptions();
+          return false;
+        } finally {
+          if (generationOptionsRequest === request) generationOptionsRequest = null;
+        }
+      })();
+      generationOptionsRequest = request;
+      return request.promise;
+    }
+
+    function clearQuote() {
+      clearTimeout(quoteTimer); clearTimeout(quoteExpiry);
+      quoteTimer = quoteExpiry = null;
+      quoteState = null;
+    }
+
+    function scheduleQuote({force = false, delay = 360} = {}) {
+      if (!state.loggedIn || !['generate', 'detail'].includes(state.page) || !selectedOptions || pricingFailed || upload?.pending || invalidReferences() || referenceImportRequest || state.draft.importFailed || promptComposing
+          || (currentUnconfirmed() && state.page === 'generate')) { clearQuote(); return; }
+      const draft = state.draft;
+      const input = quoteInput(draft, selectedOptions, currentMode, t('generation.referencePrompt'));
+      if (!input) { clearQuote(); pricingNotice = null; return; }
+      const signature = JSON.stringify(input);
+      // A publication refresh may reprice the same selection. A user edit is a new estimate.
+      const selection = JSON.stringify({...input, modelVersion: undefined});
+      const token = state.authToken, session = state.currentSessionId, context = draftContextVersion;
+      if (!force && quoteState?.signature === signature && quoteState.draft === draft && quoteState.session === session) return;
+      if (pricingNotice?.selection && pricingNotice.selection !== selection) pricingNotice = null;
+      if (pricingNotice) pricingNotice.selection = selection;
+      const lastPrice = quoteState?.draft === draft && quoteState.session === session && quoteState.selection === selection
+        ? quoteState.result?.price ?? quoteState.lastPrice : null;
+      clearQuote();
+      const pending = quoteState = {signature, selection, lastPrice, draft, session, input, pending: true};
+      const current = () => quoteState === pending && state.authToken === token && state.draft === draft
+        && draftContextVersion === context && state.currentSessionId === session && !lifecycle.signal.aborted;
+      quoteTimer = setTimeout(async () => {
+        if (!current()) return;
+        try {
+          const result = await generationRequest(token, '/quote', input);
+          if (!current() || result.modelVersion !== input.modelVersion) return;
+          if(result.videoParameters)result.price=result.videoParameters;
+          quoteRefreshAttempt = null;
+          if (lastPrice && lastPrice.total !== result.price.total) {
+            pricingNotice = { key: 'errors.pricingChanged', previousTotal: lastPrice.total, selection };
+          }
+          pending.result = result;
+          const wait = Date.parse(result.expiresAt) - Date.now();
+          if (result.quoteId && wait > 0) quoteExpiry = setTimeout(() => {
+            if (!current()) return;
+            pricingNotice = { key: 'errors.quoteExpired', previousTotal: result.price.total, selection };
+            scheduleQuote({force: true, delay: 0});
+            renderParameterOptions();
+          }, wait + 50);
+        } catch (error) {
+          if (!current()) return;
+          pending.error = error;
+          if (['MODEL_UNAVAILABLE', 'MODEL_CHANGED', 'PRICING_CHANGED'].includes(error.code)
+              && quoteRefreshAttempt !== signature) {
+            quoteRefreshAttempt = signature;
+            void loadGenerationOptions({reprice: true});
+          }
+        } finally {
+          if (current()) { pending.pending = false; renderParameterOptions(); }
+        }
+      }, delay);
+    }
+
+    function videoRequirement(mode) {
+      const ref=mode.reference;
+      return t('video.required',{p0:t(mode.id==='first'?'video.first':'video.image'),p1:ref.ratios.join(' / '),p2:ref.maxBytes/1000000});
     }
 
     function estimatedCostLabel() {
-      if (!generationOptionsLoaded) return t(pricingFailed ? 'generation.pricingUnavailable' : 'generation.pricingLoading');
-      const points = estimatedPoints(state.draft, pointsByResolution);
-      return points === null ? t('generation.pricingUnavailable') : t('credits.estimate', {p0: points});
+      if(video() && !pricingFailed) {
+        if(modelUnavailable)return t('video.unavailable');
+        if(generationOptionsLoaded && !generationAvailable)return t('video.off');
+        if(quoteState?.error?.code==='MODEL_UNAVAILABLE')return t('video.unavailable');
+      }
+      if (pricingFailed) return t('generation.pricingUnavailable');
+      if (modelUnavailable) return t('errors.imageModelUnavailable');
+      if (state.draft.requiresModelSelection && directory?.total) return t('generation.chooseImageModel');
+      if (generationOptionsLoaded && !generationAvailable) return t('generation.noModelRoute');
+      if (quoteState?.error) return errorText(quoteState.error, 'generation.pricingUnavailable');
+      if (quoteState?.result) return t('credits.estimate', {p0: quoteState.result.price.total});
+      if (promptUsage(state.draft, selectedOptions).over) return t('generation.shortenPrompt');
+      if (generationAvailable && !quoteState) return t('generation.chooseNewParameters');
+      return t('generation.pricingLoading');
     }
 
-    async function loadGenerationOptions() {
-      if (!state.authToken) return false;
-      if (generationOptionsRequest) return generationOptionsRequest;
-      const token = state.authToken;
-      if (pricingFailed) {
-        pricingFailed = false;
-        renderParameterOptions();
+    async function chooseModel(model) {
+      if (submitting || switchingModel || upload.pending || referenceImportRequest) {
+        showToast(() => t('generation.waitForUploadBeforeSwitch')); return;
       }
-      const pending = (async () => {
-        try {
-          const response = await fetch('/api/user/generation/options', {
-            headers: { Authorization: `Bearer ${token}` }, cache: 'no-store'
-          });
-          if (!response.ok) throw new UiError("errors.parametersLoad");
-          const options = await response.json();
-          if (token !== state.authToken) return false;
-          const offered = { ratio: options.aspectRatios, resolution: options.resolutions,
-            count: options.imageCounts, quality: options.qualities, outputFormat: options.outputFormats };
-          const available = {};
-          for (const [key, allowed] of Object.entries(supported)) {
-            available[key] = allowed.filter(value => Array.isArray(offered[key]) && offered[key].includes(value));
-            if (key === 'ratio' && !available[key].length) available[key] = ['智能'];
-            if (!available[key].length) throw new UiError('errors.invalidPricing');
+      const draft = state.draft, token = state.authToken, context = draftContextVersion;
+      const controller = new AbortController();
+      const current = () => switchingModel === controller && draft === state.draft && token === state.authToken && context === draftContextVersion && !lifecycle.signal.aborted;
+      switchingModel = controller;
+      renderParameterOptions();
+      try {
+        const options = await readOptions(token, model.id);
+        if (!current()) return;
+        // Read old private references if necessary, but never delete, reorder or
+        // silently omit a reference on a model change.
+        for (const row of upload.original) {
+          if (!row.key || expiredReferences.has(row.key) || referenceMetadata.has(row.key)) continue;
+          try {
+            const meta = await generationRequest(token, '/reference-images/'+encodeURIComponent(row.key.slice(10))+'/metadata');
+            if (!current()) return;
+            referenceMetadata.set(row.key, meta);
+            row.bytes = meta.byteSize;
+          } catch (error) {
+            if (!current()) return;
+            if (error.code !== 'REFERENCE_NOT_FOUND') throw error;
+            expiredReferences.add(row.key);
           }
-          if (!options.pricingVersion || !available.resolution.every(key =>
-            Number.isInteger(options.pointsByResolution?.[key]) && options.pointsByResolution[key] > 0))
-            throw new UiError('errors.invalidPricing');
-          choices = available;
-          pointsByResolution = options.pointsByResolution;
-          generationAvailable = options.generationAvailable === true;
-          referenceImageAvailable = generationAvailable && options.referenceImageAvailable === true;
-          pricingVersion = options.pricingVersion;
-          generationOptionsLoaded = true;
-          pricingFailed = false;
-          for (const [key, allowed] of Object.entries(choices)) {
-            if (!allowed.includes(state.draft[key])) {
-              state.draft[key] = allowed[0];
-              if (key === 'outputFormat') Object.assign(state.draft, normalizedSettings(state.draft));
-              if (key !== 'ratio') showToast(() => t('generation.useDefaults'));
-            }
-          }
-          renderParameterOptions();
-          updateQuota();
-          return true;
-        } catch (error) {
-          if (token !== state.authToken) return false;
-          generationOptionsLoaded = false;
-          generationAvailable = false;
-          pricingFailed = true;
-          referenceImageAvailable = false;
-          renderParameterOptions();
-          showToast(() => t("errors.pricingLoad"));
-          return false;
         }
-      })();
-      generationOptionsRequest = pending;
-      try { return await pending; }
-      finally { if (generationOptionsRequest === pending) generationOptionsRequest = null; }
+        selectionNotice = pricingNotice = null;
+        if (video()) {
+          const before = [draft.mode, draft.resolution, draft.duration, draft.ratio].join('/');
+          if (draft.reference) draft.mode = options.modes.find(m => m.reference)?.id;
+          selectVideo(draft, options, referenceMetadata.get(draft.reference));
+          if (before !== [draft.mode, draft.resolution, draft.duration, draft.ratio].join('/'))
+            selectionNotice = {key: 'generation.modelDefaults', automatic: true};
+        } else {
+          parkSettings(draft, activeSettings.get(draft));
+          const mode = modeFor(options, draft);
+          const {settings, changes} = settingsForModel(draft, mode);
+          Object.assign(draft, settings);
+          activeSettings.set(draft, model.id + ':' + mode.id);
+          if (changes.length) selectionNotice = {key: 'generation.modelDefaults', automatic: true};
+        }
+        modelSelectionRevision++;
+        Object.assign(draft, {modelId: model.id, modelName: options.model.name});
+        delete draft.requiresModelSelection;
+        modelOptions.set(model.id, options);
+        pricingFailed = false;
+        refreshReferences();
+      } catch (error) { if (current()) showToast(() => errorText(error, 'errors.parametersLoad')); }
+      finally {
+        if (switchingModel === controller) {
+          const restoreFocus = current();
+          switchingModel = null;
+          renderParameterOptions();
+          if (restoreFocus) document.querySelector('[data-parameter="model"]')?.focus({preventScroll: true});
+        }
+      }
     }
-    window.addEventListener('focus', () => { if (state.loggedIn && window.location.hash === '#generate') loadGenerationOptions(); }, {signal: lifecycle.signal});
-    listenDocument('visibilitychange', () => { if (!document.hidden && state.loggedIn && window.location.hash === '#generate') loadGenerationOptions(); });
+
+    window.addEventListener('focus', () => { if (state.loggedIn && ['generate', 'detail'].includes(state.page)) void loadGenerationOptions(); }, {signal: lifecycle.signal});
+    listenDocument('visibilitychange', () => { if (!document.hidden && state.loggedIn && ['generate', 'detail'].includes(state.page)) void loadGenerationOptions(); });
 
     function taskPromptMeta(task) {
-      const points = task.reservedPoints;
-      const spec = workSettings({ ...task, ...(task.hasImageParameters === false ? {} : task.imageParameters) });
-      const quality = t('generation.short.quality') + ' ' + spec.quality;
-      const format = t('generation.short.outputFormat') + ' ' + spec.outputFormat;
-      const parts = [spec.ratio, spec.resolution, spec.count, quality, format];
-      if (Number.isFinite(points) && !['failed','rejected','cancelled','reconciliation_required'].includes(task.status))
-        parts.push(t('credits.estimate', { p0: points }));
+      if(task.mediaType==='video') {
+        const p=task.videoParameters;
+        return [task.modelName || t('video.model'),t('video.spec',{p0:t('video.mode.'+p.mode),
+          p1:task.aspectRatio,p2:task.resolution,p3:p.durationSeconds}),
+          p.points?t('video.'+p.unit,{p0:p.points,p1:p.durationSeconds}):null,
+          task.reservedPoints>0 && !['failed','rejected','cancelled','succeeded'].includes(task.status)
+            ? t(task.status==='submitting'?'credits.estimate':'generation.reservedAmount',{p0:task.reservedPoints}):null
+        ].filter(Boolean).join(' · ');
+      }
+      const params = { ...task, ...(task.hasImageParameters === false ? {} : task.imageParameters) };
+      const spec = workSettings(params);
+      const parts = [task.modelName || t('generation.historicModel'), spec.ratio, spec.resolution, spec.count];
+      if (params.quality) parts.push(t('generation.short.quality') + ' ' + spec.quality);
+      if (params.outputFormat) parts.push(t('generation.short.outputFormat') + ' ' + spec.outputFormat);
+      if (Number.isFinite(task.reservedPoints) && task.reservedPoints > 0) {
+        parts.push(t(task.status === 'submitting' ? 'credits.estimate' : 'generation.reservedAmount', {p0: task.reservedPoints}));
+      }
       return parts.join(' · ');
     }
 
@@ -1362,36 +1774,123 @@ const demoArtworks = [
       if (text?.dataset.fullPrompt) text.title = text.dataset.fullPrompt;
     }
 
+    function currentUnconfirmed() {
+      return [...unconfirmedSubmissions.values()].find(pending => pending.body.sessionId === state.currentSessionId) || null;
+    }
+
     function updateSubmitState() {
-      document.getElementById('generateSubmit').disabled = submitting || Boolean(upload.pending || referenceImportRequest || state.draft.importFailed)
-        || (!generationOptionsLoaded && !guestQuickDraft()) || (!state.draft.prompt.trim() && !state.draft.reference);
+      const content = Boolean(state.draft.prompt.trim() || state.draft.reference);
+      const price = quoteState?.result?.price?.total;
+      const short = Number.isSafeInteger(state.creditsRemaining) && Number.isSafeInteger(price) && state.creditsRemaining < price;
+      const canTransfer = state.page === 'detail' && content;
+      const quoteReady = quoteState?.result?.quoteId && Date.parse(quoteState.result.expiresAt) > Date.now();
+      const blocked = Boolean(upload.pending || referenceImportRequest || state.draft.importFailed || switchingModel
+        || promptComposing || promptUsage(state.draft, selectedOptions).over);
+      document.getElementById('generateSubmit').disabled = submitting || (state.page !== 'detail' && (currentUnconfirmed() || !quoteReady || short))
+        || blocked || (!content && !canTransfer);
     }
 
     function guestQuickDraft() { return state.page === 'detail' && !state.loggedIn; }
 
     function referenceHint() {
+      if(video() && generationAvailable && !currentMode?.reference)return 'video.material';
       return referenceUploadHint({
         loaded: generationOptionsLoaded, failed: pricingFailed, generation: generationAvailable,
-        reference: referenceImageAvailable, submitting, busy: upload.busy || Boolean(referenceImportRequest)
+        reference: referenceImageAvailable, submitting: submitting || switchingModel,
+        busy: upload.busy || Boolean(referenceImportRequest),
       });
     }
 
     function renderParameterOptions() {
-      picker.update(state.draft, choices, submitting || (!generationOptionsLoaded && !guestQuickDraft()));
-      document.getElementById('costLabel').textContent = guestQuickDraft() ? t('generation.signInToEstimate') : estimatedCostLabel();
+      const control=document.querySelector('#generateRefStrip .reference-tally');
+      if (control && !upload.editing) control.textContent=upload.original.length+'/'+(referenceLimits()?.max??upload.original.length);
+      const sequential=currentMode?.execution==='sequential'?t('generation.sequential',{p0:state.draft.count}):'';
+      const clip=video();
+      const composer=document.getElementById('generateComposer');
+      composer.classList.toggle('video-composer',clip);
+      const amount=quoteState?.result?.price;
+      const videoUnit=clip && amount?t('video.'+amount.unit,{p0:amount.points,p1:amount.durationSeconds}):'';
+      const reuse=document.getElementById('videoReuse');
+      reuse.classList.toggle('hidden',!clip||!currentMode?.reference||Boolean(state.draft.reference)||!pairedDrafts.get(state.draft)?.reference||upload.pending);
+      reuse.disabled=Boolean(submitting||switchingModel);
+      document.getElementById('generationTagPicker').classList.toggle('hidden',clip);
+      document.getElementById('generatePrompt').placeholder=t(clip?'video.placeholder':'generation.promptPlaceholder');
+      picker.update(state.draft, choices, {
+        typeDisabled:submitting||switchingModel||!state.loggedIn,allowVideo:state.page==='generate' && Boolean(videoCatalog?.total),
+        videoRetry:state.page==='generate'&&!clip&&videoCatalogError,videoHint:t(state.page==='detail'?'video.switch':videoCatalogError?'video.noVideo':videoCatalog?'video.off':'common.loading'),
+        followRatio:clip && Boolean(currentMode?.reference),
+        pixels:quoteState?.result?.imageParameters?.size, actualRatio:quoteState?.result?.aspectRatio,
+        unit:clip?videoUnit:quoteState?.result?.price ? t('generation.unitTimesCount',{p0:quoteState.result.price.points,p1:quoteState.result.price.count}) : '',
+        limits:[referenceLimits()?(clip?videoRequirement(currentMode):referenceDescription(referenceLimits())):'',sequential].filter(Boolean).join(' · '),
+        disabled: submitting || switchingModel || !generationAvailable,
+        model: guestQuickDraft() && state.draft.modelName ? {name:state.draft.modelName} : displayedModel(),
+        modelDisabled: submitting || switchingModel || upload.pending || referenceImportRequest || !generationOptionsLoaded || !directory?.total,
+      });
+      const label = document.getElementById('costLabel');
+      const cost = guestQuickDraft() ? t('generation.signInToEstimate') : estimatedCostLabel();
+      if (label.textContent !== cost) label.textContent = cost;
+      const result = quoteState?.result;
+      const details = document.getElementById('generationQuoteDetails');
+      const detailText = clip && amount ? [videoUnit,t('credits.estimate',{p0:amount.total}),
+        amount.promotion?t('generation.promotionApplied'):null,
+        currentMode?.reference?videoRequirement(currentMode):null].filter(Boolean).join(' · ') : result?.price ? [sequential,
+        t('generation.referencesReview',{p0:result.referenceCount??referenceKeys(state.draft).length,p1:result.price.count}),
+        result.imageParameters?.size && result.imageParameters.size!=='auto'?result.imageParameters.size.replace('x',' × ')+' px':null,
+        t('generation.unitTimesCount', {p0: result.price.points, p1: result.price.count}),
+        result.price.promotion ? t('generation.promotionApplied') : null,
+        result.ratioSource==='first_reference'?t('generation.referencesQuoteSource',{p0:result.aspectRatio}):t('generation.effectiveRatio', {p0: displayValue(result.aspectRatio)})
+      ].filter(Boolean).join(' · ') : '';
+      details.classList.toggle('hidden', !detailText);
+      if (!detailText) details.open = false;
+      details.querySelector('p').textContent = detailText;
+      const short = Number.isSafeInteger(state.creditsRemaining) && result?.price && state.creditsRemaining < result.price.total;
+      const notice = document.getElementById('generationSelectionNotice');
+      let message = '';
+      if (state.page !== 'detail' && currentUnconfirmed()) message = t('errors.submissionUncertain');
+      else if (clip && modelUnavailable)message=t('video.unavailable');
+      else if (modelUnavailable) message = t('generation.chooseAnotherModel');
+      else if (state.draft.requiresModelSelection && directory?.total) message = t('generation.historicChooseModel');
+      else if(clip && selectedOptions && state.draft.reference && !currentMode?.reference)message=t('video.detach');
+      else if(clip && currentMode?.reference && !state.draft.reference && !upload.pending)message=videoRequirement(currentMode);
+      else if(clip && state.draft.reference && (invalidReferences() || !currentMode?.reference || quoteState?.error?.code==='INVALID_TASK'))message=t('video.notFit');
+      else if (state.draft.reference && !currentMode?.reference && selectedOptions) message = t('generation.currentReferenceUnsupported');
+      else if (invalidReferences() && !upload.pending) message=t('generation.referencesCheck');
+      else if (['REFERENCE_NOT_FOUND', 'REFERENCE_INCOMPATIBLE'].includes(quoteState?.error?.code)) message = errorText(quoteState.error);
+      else if (pricingNotice) message = result && pricingNotice.previousTotal != null && pricingNotice.previousTotal !== result.price.total
+        ? t('generation.repriced', {p0: pricingNotice.previousTotal, p1: result.price.total}) : t(pricingNotice.key);
+      else if (short) message = t('errors.insufficientCredits');
+      else if(clip && result?.missing?.includes('prompt'))message=t('video.prompt');
+      else if (result?.missing?.includes('reference')) message = t('generation.referenceRequired');
+      else if (result?.missing?.includes('ratio')) message=t('generation.chooseShape');
+      else if (result?.ratioFromPrompt) message = t('generation.ratioFromPrompt', {p0: displayValue(result.aspectRatio)});
+      else if (result?.ratioNotice) message = t(result.ratioNotice === 'conflicting' ? 'generation.ratioConflict' : 'generation.ratioUnsupported', {p0: displayValue(result.aspectRatio)});
+      else if (selectionNotice) message = t(selectionNotice.key);
+      else if (result?.ratioSource==='model') message=t('generation.modelShape');
+      if (sequential && result?.price && !message) message=sequential;
+      notice.classList.toggle('hidden', !message);
+      if (notice.textContent !== message) notice.textContent = message;
       const submit = document.getElementById('generateSubmit');
-      const submitLabel = t(state.page === 'detail' ? 'generation.toStudio' : 'generation.submit');
+      const submitLabel = t(state.page === 'detail' ? 'generation.toStudio' : clip?'video.submit':'generation.submit');
+      if(!submit.querySelector('span'))submit.appendChild(document.createElement('span'));
+      submit.querySelector('span').textContent=clip?submitLabel:'';
       submit.title = submitLabel;
       submit.setAttribute('aria-label', submitLabel);
       document.getElementById('referenceImportError').classList.toggle('hidden', !state.draft.importFailed || upload.pending);
-      document.getElementById('pricingRetry').classList.toggle('hidden', !pricingFailed);
+      document.getElementById('pricingRetry').classList.toggle('hidden', !pricingFailed && !quoteState?.error && !modelUnavailable);
       const button = document.getElementById('referenceUploadButton');
       const hint = guestQuickDraft() ? 'auth.signIn' : referenceHint();
       const unavailable = !guestQuickDraft() && hint !== 'generation.addReference';
       button.setAttribute('aria-disabled', String(unavailable));
-      button.title = t(hint);
-      button.setAttribute('aria-label', t('generation.addReference'));
-      document.getElementById('referenceFileInput').disabled = unavailable;
+      button.title = hint === 'generation.addReference' && referenceLimits()
+        ? t(hint) + ' · ' + referenceDescription(referenceLimits()) : t(hint);
+      if(clip && currentMode?.reference && !unavailable)button.title=videoRequirement(currentMode);
+      button.classList.toggle('hidden',clip && !currentMode?.reference);
+      button.setAttribute('aria-label', button.title);
+      const field=document.getElementById('referenceFileInput');
+      field.dataset.originalAccept??=field.accept;
+      field.accept=clip ? (referenceLimits()?.formats||[]).join(',') : field.dataset.originalAccept;
+      field.multiple=!clip;
+      field.disabled=unavailable;
       updateSubmitState();
     }
 
@@ -1403,12 +1902,14 @@ const demoArtworks = [
       const textarea = document.getElementById('generatePrompt');
       const hint = document.getElementById('promptLengthHint');
       if (!textarea || !hint) return;
-      const length = textarea.value.length;
-      hint.classList.toggle('visible', length > 0);
-      hint.classList.toggle('over-limit', length > MAX_PROMPT_LENGTH);
-      hint.textContent = length > MAX_PROMPT_LENGTH
-        ? t('generation.promptTooLong', { p0: MAX_PROMPT_LENGTH })
-        : t('generation.promptLength', { p0: length, p1: MAX_PROMPT_LENGTH });
+      const { length, limit, limited, over } = promptUsage(state.draft, selectedOptions);
+      textarea.setAttribute('aria-invalid', String(over));
+      hint.classList.toggle('visible', limited || length > 0);
+      hint.classList.toggle('model-limit', limited);
+      hint.classList.toggle('over-limit', over);
+      hint.textContent = over
+        ? t('generation.promptTooLong', { p0: length, p1: limit, p2: length - limit })
+        : t('generation.promptLength', { p0: length, p1: limit });
     }
 
     const generationFilterOptions = {
@@ -1664,6 +2165,7 @@ const demoArtworks = [
 
     function clearGenerationHistory() {
       conversations.close(false);
+      clips.close();
       phoneDrafts.clear();
       phoneTaskChanges.clear();
       // A detail draft can only restore the previous composer within the same signed-in session.
@@ -1671,8 +2173,22 @@ const demoArtworks = [
       upload.reset();
       generationOptionsRequest = null;
       generationOptionsLoaded = pricingFailed = referenceImageAvailable = generationAvailable = false;
-      pricingVersion = null;
+      directory = selectedOptions = currentMode = videoCatalog = null;
+      videoCatalogError=false;catalogEpoch++;
+      modelOptions.clear();
+      referenceMetadata.clear();
+      organizer.close();
+      expiredReferences.clear();
+      temporaryReferences.clear();
+      referencePreviewRequests.clear();
+      for (const key of referencePreviewUrls.keys()) disposePreview(key);
+      unconfirmedSubmissions.clear();
+      switchingModel?.abort();
+      switchingModel = null;
+      modelUnavailable = false;
+      clearQuote();
       if (state.pendingIntent?.type !== 'transfer') state.draft = newGenerationDraft();
+      else if (referenceKeys(state.draft).length) setReferences(state.draft,[],true);
       applyDraft();
       personalHome?.reset();
       closeProfile(false);
@@ -1751,6 +2267,7 @@ const demoArtworks = [
         addDateHeadings(timeline);
         sessionTimelines.set(session.id, timeline.innerHTML);
       }
+      restoreUnconfirmedCards();
       historyReady = true;
       sortSessionRows();
       persistSessions();
@@ -1984,7 +2501,8 @@ const demoArtworks = [
         if (checking) {
           const until = Date.parse(task.reconciliationDeadline);
           params = { p0: task.reservedPoints };
-          if (!Number.isFinite(until)) message = 'generation.checkManually';
+          if (task.units?.length) message='generation.checkUnit';
+          else if (!Number.isFinite(until)) message = 'generation.checkManually';
           else if (until <= Date.now()) message = 'generation.checkDelayed';
           else {
             message = 'generation.checkDue';
@@ -2000,17 +2518,47 @@ const demoArtworks = [
           message = 'generation.partialAmounts';
           params.p1 = task.releasedPoints;
         }
+        const clip=task.mediaType==='video';
+        if(clip) {
+          if(checking){message='video.checking'; params={p0:task.reservedPoints,p1:task.id};}
+          else if(failed && Number.isSafeInteger(task.releasedPoints)){
+            message=stateKey==='rejected'?'video.rejected':'video.failed';
+            params={p0:task.releasedPoints};
+          } else if(stateKey==='queued')message='video.queued';
+          else if(stateKey==='running')message=task.videoStage==='saving'?'video.saving':'video.making';
+          else if(stateKey==='reviewing')message='video.review';
+          else if(succeeded)message='video.done';
+        }
         const restoreFocus = article.contains?.(document.activeElement) && document.activeElement?.dataset?.taskAction === 'check';
         status.innerHTML = `<i data-lucide="${icon}" aria-hidden="true"></i>${h(message, params)}`
           + (checking ? `<button type="button" class="task-check" data-task-action="check">${h('common.refresh')}</button>` : '');
+        article.querySelector('.image-units')?.remove();
+        if (task.units?.length) {
+          const units=document.createElement('div');
+          units.className='image-units';
+          units.setAttribute('aria-label',t('generation.unitProgress'));
+          task.units.forEach((stage,index)=>{
+            const item=document.createElement('span');
+            item.textContent=(index+1)+' · '+t('generation.unit.'+stage);
+            item.dataset.state=stage;
+            units.append(item);
+          });
+          status.after(units);
+        }
         status.classList.toggle('processing', processing);
         status.classList.toggle('error', failed);
         status.classList.toggle('uncertain', uncertain);
         article.dataset.status = stateKey;
         article.dataset.operation = processing ? '生成中' : succeeded ? '已完成' : failed ? '失败' : '待核对';
         article.querySelector('.task-actions')?.remove();
-        if (!processing) {
+        if (!processing || clip) {
           article.querySelectorAll('.progress-bar,.progress-meta,.progress-percent,.generation-placeholders').forEach(node => node.remove());
+        }
+        if (clip) {
+          const active=stateKey==='running' || stateKey==='queued';
+          status.classList.toggle('processing', active);
+          if (!active) article.querySelector('.clip-progress')?.remove();
+          else updateClipProgress(article,task.aspectRatio,message);
         }
         // An unconfirmed result must not imply a refund, a completed task or a safe retry.
         if (uncertain) {
@@ -2021,6 +2569,7 @@ const demoArtworks = [
           const actions = document.createElement('div');
           actions.className = 'task-actions';
           actions.innerHTML = `<button type="button" data-task-action="edit"><i data-lucide="square-pen" aria-hidden="true"></i><span>${h("generation.editAgain")}</span></button><button type="button" data-task-action="retry"><i data-lucide="refresh-cw" aria-hidden="true"></i><span>${h("generation.retry")}</span></button><button type="button" data-task-action="delete"><i data-lucide="trash-2" aria-hidden="true"></i><span>${h("common.delete")}</span></button>`;
+          if(clip)actions.querySelector('[data-task-action="retry"]').remove();
           if (succeeded) {
             const privacy = document.createElement('button');
             privacy.type = 'button'; privacy.dataset.taskAction = 'privacy';
@@ -2034,7 +2583,7 @@ const demoArtworks = [
           }
           article.append(actions);
           if (restoreFocus) actions.querySelector('button')?.focus({ preventScroll: true });
-        } else {
+        } else if(!clip) {
           // The provider does not report per-image progress. Cap the activity indicator while waiting.
           const percent = Math.min(75, Math.max(8, Math.floor((Date.now() - new Date(task.createdAt).getTime()) / 12000)));
           const progress = article.querySelector('.progress-bar');
@@ -2050,6 +2599,20 @@ const demoArtworks = [
           placeholders.innerHTML = Array.from({ length: count }, (_, index) => `<div class="generation-placeholder" style="--delay:${index * 120}ms"><span>${percent}%</span></div>`).join('');
         }
         return processing;
+    }
+
+    function updateClipProgress(article, ratio, message) {
+      let frame=article.querySelector('.clip-progress');
+      if (!frame) {
+        frame=document.createElement('div');
+        frame.className='clip-progress';
+        frame.setAttribute('aria-hidden','true');
+        frame.innerHTML='<span><i data-lucide="clapperboard"></i><strong></strong></span>';
+        article.append(frame);
+      }
+      frame.style.aspectRatio=cssAspectRatio(ratio);
+      frame.classList.toggle('portrait',ratio==='9:16');
+      frame.querySelector('strong').textContent=t(message);
     }
 
     async function renderTaskAssets(taskId, article, generationSessionId) {
@@ -2070,6 +2633,42 @@ const demoArtworks = [
         const card = document.createElement('div');
         card.className = 'generated-asset';
         card.innerHTML = '';
+        if(asset.media_type==='video') {
+          if(!asset.downloadable)continue;
+          panel.classList.add('clip-assets');
+          const play=document.createElement('button');
+          play.type='button';
+          play.className='clip-preview';
+          play.innerHTML='<span class="clip-overlay"><i data-lucide="play" aria-hidden="true"></i>'+h('video.play')+'</span>';
+          const download=document.createElement('button');
+          download.className='action-btn clip-download';
+          download.type='button';
+          download.innerHTML='<i data-lucide="download" aria-hidden="true"></i>'+h('video.download');
+          play.onclick=()=>clips.open(asset.id,asset.byte_size);
+          download.onclick=()=>clips.open(asset.id,asset.byte_size,true);
+          const frame=document.createElement('div');
+          frame.className='clip-frame';
+          frame.append(play);
+          card.append(frame,download);
+          clips.attach(frame,{assetId:asset.id,byteSize:asset.byte_size});
+          panel.append(card);
+          let cover=assetUrls.get(asset.id);
+          if(!cover) {
+            try {
+              const r=await fetch('/api/user/generation/assets/'+encodeURIComponent(asset.id)+'/cover',
+                {cache:'no-store',headers:{Authorization:'Bearer '+token}});
+              if(!r.ok)continue;
+              const blob=await r.blob();
+              if(token!==state.authToken || lifecycle.signal.aborted)return;
+              cover=assetUrls.get(asset.id) || URL.createObjectURL(blob);
+              assetUrls.set(asset.id,cover);
+            } catch {continue;}
+          }
+          const poster=document.createElement('img');
+          poster.alt='';poster.src=cover;
+          play.prepend(poster);
+          continue;
+        }
         if (asset.downloadable) {
           let url = assetUrls.get(asset.id);
           if (!url) {
@@ -2110,7 +2709,8 @@ const demoArtworks = [
       delete draft.importFailed;
       const current = () => context === draftContextVersion && draft === state.draft;
       const pending = (async () => {
-        if (!generationOptionsLoaded && !await loadGenerationOptions()) throw new Error('Options unavailable');
+        // Wait for this work's model, not the previous composer's cached capabilities.
+        if (!await loadGenerationOptions()) throw new Error('Options unavailable');
         if (!current()) return;
         if (!referenceImageAvailable) throw new UiError('generation.referenceCapabilityUnavailable');
         const response = await window.fetch(source);
@@ -2118,7 +2718,8 @@ const demoArtworks = [
         const blob = await response.blob();
         const type = await imageMime(blob);
         if (!current()) return;
-        upload.upload(new File([blob], 'inspiration-reference.' + imageExtension(type), { type }));
+        const added=upload.upload(new File([blob], 'inspiration-reference.' + imageExtension(type), { type }));
+        if (added===false) throw new UiError('generation.referencesCheck');
         if (!upload.pending && !draft.reference) throw new Error('Image not imported');
       })();
       referenceImportRequest = pending;
@@ -2132,179 +2733,231 @@ const demoArtworks = [
       } finally {
         if (referenceImportRequest === pending) {
           referenceImportRequest = null;
+          scheduleQuote();
           renderParameterOptions();
         }
       }
     }
-    async function submitGeneration(retryTask = null) {
-      if (submitting) return;
-      if (upload.busy || referenceImportRequest) { showToast(()=>t('generation.referenceUploadInProgress')); return; }
+    function pendingStorageKey() {
+      return state.userId ? 'dream-space-pending-submissions:' + state.userId : null;
+    }
+
+    function storeUnconfirmed() {
+      const key = pendingStorageKey();
+      if (!key) return;
+      try {
+        if (!unconfirmedSubmissions.size) sessionStorage.removeItem(key);
+        else sessionStorage.setItem(key, JSON.stringify([...unconfirmedSubmissions.values()]));
+      } catch { /* A tab without storage can still retry while open. */ }
+    }
+
+    function readUnconfirmed() {
+      try {
+        const values = JSON.parse(sessionStorage.getItem(pendingStorageKey()) || '[]');
+        for (const pending of values) {
+          if (/^pending-[0-9a-f-]{36}$/i.test(pending.localTaskId) && /^[0-9a-f-]{36}$/i.test(pending.idempotencyKey)
+            && /^[0-9a-f-]{36}$/i.test(pending.body?.sessionId) && typeof pending.body.prompt === 'string'
+            && !unconfirmedSubmissions.has(pending.localTaskId)) unconfirmedSubmissions.set(pending.localTaskId, pending);
+        }
+      } catch { /* Ignore invalid or unavailable tab storage. */ }
+    }
+
+    function pendingCard(pending) {
+      const { localTaskId, body, draft, createdAt } = pending;
+      const article = document.createElement('article');
+      article.className = 'task';
+      article.dataset.taskId = localTaskId;
+      article.dataset.time = 'today';
+      article.dataset.createdAt = createdAt;
+      article.dataset.mode = '通用模型';
+      article.dataset.operation = '生成中';
+      article.innerHTML = '<div class="task-prompt"><span class="task-prompt-text"></span><span class="task-params"></span></div>'
+        + '<div class="status-line processing" role="status"></div><div class="progress-bar"><span></span></div>';
+      if(body.mediaType==='video'){
+        article.querySelector('.progress-bar')?.remove();
+        updateClipProgress(article,body.aspectRatio,'video.submitting');
+      }
+      const promptNode = article.querySelector('.task-prompt-text');
+      promptNode.dataset.fullPrompt = body.prompt;
+      promptNode.textContent = body.prompt;
+      bindText(article.querySelector('.task-params'), () => taskPromptMeta({
+        aspectRatio: draft.ratio, resolution: draft.resolution, imageCount: draft.count,
+        modelId: body.modelId, modelName: draft.modelName, imageParameters: draft,
+        mediaType:body.mediaType,videoParameters:{mode:body.mode,durationSeconds:body.durationSeconds},
+        reservedPoints: draft.quotedPoints, status: 'submitting',
+      }));
+      bindText(article.querySelector('.status-line'), () => t(body.mediaType==='video'?'video.submitting':'generation.submitting'));
+      updateTaskPromptLayout(article.querySelector('.task-prompt'));
+      return article;
+    }
+
+    function restoreUnconfirmedCards() {
+      readUnconfirmed();
+      const accepted = new Set([...serverTasks.values()].map(task => task.quoteId).filter(Boolean));
+      for (const pending of unconfirmedSubmissions.values()) {
+        if (accepted.has(pending.body.quoteId)) {
+          unconfirmedSubmissions.delete(pending.localTaskId);
+          continue;
+        }
+        const id = pending.body.sessionId;
+        if (!sessionTimelines.has(id)) {
+          const row = createSessionRow(pending.body.prompt, id);
+          row.dataset.localOnly = 'true';
+          sessionTimelines.set(id, '');
+        }
+        const host = document.createElement('div');
+        host.innerHTML = sessionTimelines.get(id);
+        if (host.querySelector('[data-task-id="' + pending.localTaskId + '"]')) continue;
+        const article = pendingCard(pending);
+        host.append(article);
+        submissionCard.showIssue(article, pending.draft, null, taskPromptMeta);
+        sessionTimelines.set(id, host.innerHTML);
+      }
+      storeUnconfirmed();
+    }
+
+    async function submitGeneration() {
+      if (submitting || switchingModel) return;
+      // Resolve an unacknowledged POST using the exact original payload and key.
+      const previous = currentUnconfirmed();
+      if (previous) return sendSubmission(previous);
+      if (upload.busy || referenceImportRequest) { showToast(() => t('generation.referenceUploadInProgress')); return; }
+      if (!upload.pending && invalidReferences()) return showToast(() => t('generation.referencesCheck'));
       if (upload.pending || state.draft.importFailed) { showToast(() => t('generation.refUploadFailed')); return; }
       if (!historyReady) {
-        const hint = workspace.compact
-          ? (historyRequest ? 'common.loading' : 'generation.reopenConversations')
-          : 'errors.historyNotReady';
+        const hint = workspace.compact ? (historyRequest ? 'common.loading' : 'generation.reopenConversations') : 'errors.historyNotReady';
         showToast(() => t(hint));
         return;
       }
-      const displayedPricingVersion = pricingVersion;
-      const pricingToken = state.authToken;
-      const context = draftContextVersion;
-      const draft = retryTask ? draftFromTask(retryTask) : { ...state.draft };
+      const quote = quoteState?.result;
+      const input = quoteInput(state.draft, selectedOptions, currentMode, t('generation.referencePrompt'));
+      if (!input || !quote?.quoteId || quoteState.signature !== JSON.stringify(input) || Date.parse(quote.expiresAt) <= Date.now()) {
+        scheduleQuote({force: true, delay: 0}); renderParameterOptions(); return;
+      }
+      if (Number.isSafeInteger(state.creditsRemaining) && state.creditsRemaining < quote.price.total) return;
+      const draft = state.draft;
+      if(input.mediaType==='video' && (pricingNotice || (selectionNotice && !selectionNotice.automatic))) {
+        const message=pricingNotice?.previousTotal!=null && pricingNotice.previousTotal!==quote.price.total
+          ?t('generation.repriced',{p0:pricingNotice.previousTotal,p1:quote.price.total}):t(pricingNotice?.key||selectionNotice.key);
+        const spec=t('video.spec',{p0:t('video.mode.'+input.mode),p1:input.aspectRatio,p2:input.resolution,p3:input.durationSeconds});
+        if(!confirm(t('video.reconfirm',{p0:message,p1:spec,p2:quote.price.total})))return;
+        selectionNotice=null;
+      }
       if (workspace.compact && draft.sourceTaskId) {
         if (phoneTaskChanges.has(draft.sourceTaskId)) return showToast(() => t('generation.updatingTask'));
         if (!serverTasks.has(draft.sourceTaskId)) return showToast(() => t('generation.sourceDeleted'));
       }
-      const finishEditing = retryTask ? null : workspace.onAccepted();
-      submitting = true;
-      renderParameterOptions();
-      let pricingReady;
-      try { pricingReady = await loadGenerationOptions(); }
-      finally { submitting = false; renderParameterOptions(); }
-      if (!pricingReady || pricingToken !== state.authToken || context !== draftContextVersion) return;
-      if (!retryTask && (draft.reference !== state.draft.reference || draft.prompt !== state.draft.prompt)) return;
-      // A restored draft or a retry can predate the current presets. Ratios don't affect the price.
-      if (!choices.ratio.includes(draft.ratio)) draft.ratio = choices.ratio[0];
-      if (displayedPricingVersion !== pricingVersion ||
-          Object.keys(choices).some(key => !choices[key].includes(draft[key]))) {
-        showToast(() => t("errors.pricingChanged"));
-        return;
-      }
-      const acceptedPricingVersion = pricingVersion;
-      const token = state.authToken;
-      const enteredPrompt = draft.prompt.trim();
-      if (!enteredPrompt && !draft.reference) return;
-      if (typeof generationAvailable !== 'undefined' && !generationAvailable) { showToast(()=>t('generation.noModelRoute')); return; }
-      if (draft.reference && !referenceImageAvailable) { showToast(()=>t('errors.referenceUnavailable')); return; }
-      if (enteredPrompt.length > 8000) {
-        updatePromptLengthHint();
-        showToast(() => t('generation.promptTooLong', { p0: 8000 }));
-        document.getElementById('generatePrompt').focus();
-        return;
-      }
-      const prompt = enteredPrompt || (t("generation.referencePrompt"));
-      const existingSession = retryTask?.sessionId || state.currentSessionId;
+      const existingSession = state.currentSessionId;
       const generationSessionId = existingSession || newGenerationId();
       const idempotencyKey = newGenerationId();
-      if (!generationSessionId || !idempotencyKey) {
-        showToast(() => t('generation.browserUnavailable'));
-        return;
-      }
-      if (!existingSession) createSessionFromPrompt(prompt, generationSessionId);
-      if (state.currentSessionId !== generationSessionId) loadSession(generationSessionId);
-      const taskCount = draft.count;
-      const generationRatio = draft.ratio;
-      const localTaskId = `pending-${Date.now()}`;
-      const article = document.createElement('article');
-      article.className = 'task';
-      article.dataset.taskId = localTaskId;
-        article.dataset.time = 'today';
-        article.dataset.createdAt = new Date().toISOString();
-      article.dataset.mode = state.draft.model;
-      article.dataset.operation = '生成中';
-      article.innerHTML = `<div class="task-prompt"></div><div class="status-line processing"><i data-lucide="loader-circle" aria-hidden="true"></i>${h("generation.submitting")}</div><div class="progress-bar"><span></span></div>`;
-      const promptNode = article.querySelector('.task-prompt');
-      promptNode.innerHTML = `<span class="task-prompt-text"></span><span class="task-params"></span>`;
-      promptNode.querySelector('.task-prompt-text').dataset.fullPrompt = prompt;
-      promptNode.querySelector('.task-prompt-text').textContent = prompt;
-      const reservedPoints = estimatedPoints(draft, pointsByResolution);
-      bindText(promptNode.querySelector('.task-params'), () => taskPromptMeta({
-        aspectRatio: draft.ratio, resolution: draft.resolution, imageCount: taskCount, reservedPoints, imageParameters: draft
-      }));
+      if (!generationSessionId || !idempotencyKey) return showToast(() => t('generation.browserUnavailable'));
+      const finishEditing = workspace.onAccepted();
+      if (!existingSession) createSessionFromPrompt(input.prompt, generationSessionId);
+      const tags = generationTagIds(draft.tags || []);
+      const body = input.mediaType==='video'?{...input,sessionId:generationSessionId,quoteId:quote.quoteId,
+        privateContent:Boolean(draft.privateContent), sourceTaskId:draft.sourceTaskId || null}:{ ...input, sessionId: generationSessionId, quoteId: quote.quoteId,
+        privateContent: Boolean(draft.privateContent), sourceTaskId: draft.sourceTaskId || null,
+        ...(tags.length ? {tagIds: tags} : {}),
+      };
+      const pending = {localTaskId: 'pending-' + idempotencyKey, idempotencyKey, body, createdAt: new Date().toISOString(),
+        draft: {mediaType:input.mediaType,mode:input.mode,duration:input.durationSeconds,videoParameters:quote.videoParameters,ratio: quote.aspectRatio, resolution: quote.resolution, count: input.imageCount, quality: input.quality,
+          outputFormat: quote.imageParameters?.outputFormat ?? input.outputFormat, modelId: body.modelId, modelName: selectedOptions.model.name, quotedPoints: quote.price.total}};
+      const article = pendingCard(pending);
       document.getElementById('timeline').appendChild(article);
-      updateTaskPromptLayout(promptNode);
-      if (window.lucide) lucide.createIcons();
       persistCurrentSession();
-      article.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      article.scrollIntoView({behavior: 'smooth', block: 'center'});
+      unconfirmedSubmissions.set(pending.localTaskId, pending);
+      storeUnconfirmed();
+      pricingNotice = null;
+      const edit = JSON.stringify(draft);
+      await sendSubmission(pending, {draft, edit, context: draftContextVersion, finishEditing});
+    }
+
+    async function sendSubmission(pending, edit = null) {
+      const {localTaskId, idempotencyKey, body, draft} = pending;
+      const generationSessionId = body.sessionId;
+      const token = state.authToken;
+      if (!token || submitting || !unconfirmedSubmissions.has(localTaskId)) return;
+      const present = () => token === state.authToken && sessionTimelines.has(generationSessionId);
+      const currentSession = () => state.page === 'generate' && state.currentSessionId === generationSessionId;
+      const sameEdit = () => currentSession() && edit?.draft === state.draft && edit.context === draftContextVersion
+        && edit.edit === JSON.stringify(state.draft);
+      const hostFor = () => {
+        if (state.currentSessionId === generationSessionId) return document.getElementById('timeline');
+        const host = document.createElement('div'); host.innerHTML = sessionTimelines.get(generationSessionId) || ''; return host;
+      };
+      const host = hostFor();
+      const target = host.querySelector('[data-task-id="' + localTaskId + '"]');
+      const check = target?.querySelector('[data-submission-action="check"]');
+      if (check) check.disabled = true;
       submitting = true;
       renderParameterOptions();
       let acceptedId;
       function reportIssue(reason) {
-        if (token !== state.authToken || !sessionTimelines.has(generationSessionId)) return;
-        // A switch can detach the original card and leave its copy in another timeline.
-        const active = state.currentSessionId === generationSessionId;
-        const host = active ? document.getElementById('timeline') : document.createElement('div');
-        if (!active) host.innerHTML = sessionTimelines.get(generationSessionId) || '';
-        const target = host.querySelector(`[data-task-id="${localTaskId}"]`) || article;
-        submissionCard.showIssue(target, draft, reason, taskPromptMeta);
-        if (!active) sessionTimelines.set(generationSessionId, host.innerHTML);
+        if (!present()) return;
+        const host = hostFor();
+        const target = host.querySelector('[data-task-id="' + localTaskId + '"]');
+        if (target) submissionCard.showIssue(target, draft, reason, taskPromptMeta);
+        if (state.currentSessionId !== generationSessionId) sessionTimelines.set(generationSessionId, host.innerHTML);
         showToast(() => t(reason ? 'generation.noReservation' : 'errors.submissionUncertain'));
-        if (active) window.lucide?.createIcons();
+        if (target?.isConnected) window.lucide?.createIcons();
       }
       try {
         const response = await fetch('/api/user/generation/tasks', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Content-Type': 'application/json',
-            'Idempotency-Key': idempotencyKey
-          },
-          body: JSON.stringify({
-            prompt,
-            aspectRatio: generationRatio,
-            resolution: draft.resolution,
-            imageCount: taskCount,
-            referenceObjectKey: draft.reference,
-            sessionId: generationSessionId,
-            pricingVersion: acceptedPricingVersion,
-            privateContent: Boolean(draft.privateContent),
-            sourceTaskId: draft.sourceTaskId || null,
-            quality: draft.quality || 'auto', outputFormat: draft.outputFormat || 'png',
-            outputCompression: draft.outputFormat === 'png' ? null : draft.outputCompression,
-            background: draft.background || 'opaque',
-            ...(Array.isArray(draft.tags) && draft.tags.length ? {
-              tagIds: [...new Set(draft.tags.map(tag => tag?.id).filter(id => typeof id === 'string' && id))].sort()
-            } : {})
-          })
+          method: 'POST', signal: lifecycle.signal,
+          headers: {Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey},
+          body: JSON.stringify(body),
         });
-        const result = await response.json();
-        if (token !== state.authToken || !sessionTimelines.has(generationSessionId)) return;
+        const result = await response.json().catch(() => null);
+        if (!present()) return;
         if (!response.ok || typeof result?.id !== 'string' || !result.id.trim()) {
-          if (result?.code === 'PRICING_CHANGED') await loadGenerationOptions();
-          reportIssue(submissionCard.rejection(response.status, result));
+          const reason = submissionCard.rejection(response.status, result);
+          if (reason && (edit || response.status !== 401)) {
+            unconfirmedSubmissions.delete(localTaskId);
+            storeUnconfirmed();
+            if (['PRICING_CHANGED', 'MODEL_CHANGED', 'MODEL_UNAVAILABLE', 'QUOTE_EXPIRED', 'QUOTE_MISMATCH', 'QUOTE_USED', 'REFERENCE_NOT_FOUND', 'REFERENCE_INCOMPATIBLE'].includes(result.code)
+                && currentSession()) {
+              if (sameEdit()) pricingNotice = {key: reason.messageKey, previousTotal: draft.quotedPoints};
+              clearQuote();
+              void loadGenerationOptions({reprice: true});
+            }
+            reportIssue(reason);
+          } else reportIssue(null);
           return;
         }
         acceptedId = result.id;
-        // The user may switch conversations while the POST is in flight.
-        const host = state.currentSessionId === generationSessionId ? document.getElementById('timeline') : document.createElement('div');
-        if (state.currentSessionId !== generationSessionId) host.innerHTML = sessionTimelines.get(generationSessionId) || '';
-        const target = host.querySelector(`[data-task-id="${localTaskId}"]`) || article;
-        target.dataset.taskId = result.id;
-        updateTaskStatus(result, target);
-        if (target.isConnected) window.lucide?.createIcons();
+        if (quoteState?.result?.quoteId === body.quoteId) clearQuote();
+        unconfirmedSubmissions.delete(localTaskId);
+        storeUnconfirmed();
+        const host = hostFor();
+        const target = host.querySelector('[data-task-id="' + localTaskId + '"]');
+        const existing = host.querySelector('[data-task-id="' + result.id + '"]');
+        let article = existing || target;
+        if (existing && target) target.remove();
+        if (!article) { article = pendingCard(pending); host.append(article); }
+        article.dataset.taskId = result.id;
+        delete article.dataset.submission;
+        updateTaskStatus(result, article);
+        if (article.isConnected) window.lucide?.createIcons();
         addDateHeadings(host);
         sessionTimelines.set(generationSessionId, host.innerHTML);
-        const row = document.querySelector(`[data-session-id="${generationSessionId}"]`);
-        if (row) {
-          delete row.dataset.localOnly;
-          row.dataset.latestAt = result.createdAt;
-        }
+        const row = document.querySelector('[data-session-id="' + generationSessionId + '"]');
+        if (row) { delete row.dataset.localOnly; row.dataset.latestAt = result.createdAt; }
         sortSessionRows();
-        const reserved = result.reservedPoints;
-        state.creditsRemaining = Number.isSafeInteger(state.creditsRemaining) && Number.isSafeInteger(reserved)
-          && reserved >= 0 && reserved <= state.creditsRemaining ? state.creditsRemaining - reserved : null;
-        state.frozenPoints = null;
-        updateQuota();
-        if (accountSection(state.page)) void refreshBalance();
+        void refreshBalance();
         persistCurrentSession();
-        showToast(() => t("generation.taskQueued"));
-        if (state.page === 'generate' && state.currentSessionId === generationSessionId &&
-            draft.prompt === state.draft.prompt && draft.reference === state.draft.reference) finishEditing?.();
-        await pollGenerationTask(result.id, generationSessionId);
+        showToast(() => t('generation.taskQueued'));
+        if (sameEdit()) edit.finishEditing?.();
+        void pollGenerationTask(result.id, generationSessionId);
       } catch {
-        if (token !== state.authToken || !sessionTimelines.has(generationSessionId)) return;
-        // A local rendering error after acceptance cannot turn a real task into a refusal.
-        if (acceptedId) {
-          showToast(() => t('generation.statusUnknown'));
-          void pollGenerationTask(acceptedId, generationSessionId);
-        } else reportIssue(null);
+        if (!present()) return;
+        if (acceptedId) { showToast(() => t('generation.statusUnknown')); void pollGenerationTask(acceptedId, generationSessionId); }
+        else reportIssue(null);
       } finally {
         submitting = false;
+        scheduleQuote();
         renderParameterOptions();
-        if (token === state.authToken) {
-          persistCurrentSession();
-          applyGenerationFilters();
-        }
+        if (token === state.authToken) { persistCurrentSession(); applyGenerationFilters(); }
       }
     }
 
@@ -2414,10 +3067,15 @@ const demoArtworks = [
     document.getElementById('copyPrompt').addEventListener('click', () => { navigator.clipboard?.writeText(detailArtworks[state.selected].prompt); showToast(() => t("generation.promptCopied")); });
     document.getElementById('downloadArtwork').addEventListener('click', () => state.loggedIn ? downloadCurrentArtwork() : (state.pendingIntent = { type: 'download' }, route('login', { skipAuth: true })));
     const promptField = document.getElementById('generatePrompt');
-    promptField.addEventListener('input', () => {
+    promptField.addEventListener('compositionstart', () => { promptComposing = true; clearQuote(); renderParameterOptions(); });
+    promptField.addEventListener('compositionend', () => {
+      promptComposing = false; state.draft.prompt = promptField.value; updatePromptLengthHint(); scheduleTagSearch(); scheduleQuote(); renderParameterOptions();
+    });
+    promptField.addEventListener('input', event => {
       state.draft.prompt = promptField.value;
-      scheduleTagSearch();
-      updateSubmitState();
+      if (!event.isComposing && !promptComposing) scheduleTagSearch();
+      scheduleQuote();
+      renderParameterOptions();
       updatePromptLengthHint();
     });
     promptField.addEventListener('click', scheduleTagSearch);
@@ -2425,6 +3083,7 @@ const demoArtworks = [
       if (['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) scheduleTagSearch();
     });
     promptField.addEventListener('keydown', event => {
+      if (event.isComposing || promptComposing) return;
       if (event.key === 'Escape' && !tagMenu.classList.contains('hidden')) { event.preventDefault(); closeTagMenu(); return; }
       if (event.key === 'ArrowDown' && !tagMenu.classList.contains('hidden')) {
         const first = tagMenu.querySelector('.generation-tag-option:not(:disabled)');
@@ -2435,11 +3094,9 @@ const demoArtworks = [
       const images = pastedImages(event.clipboardData);
       if (!images.length) return; // Preserve native text editing, selection and undo.
       event.preventDefault();
-      if (images.length > 1) return showToast(() => t('generation.refOneAtATime'));
-      if (canSelectReference()) void upload.upload(images[0]);
+      if (canSelectReference()) upload.upload(images);
     });
     document.getElementById('generateComposer').addEventListener('click', event => {
-      if (event.target.closest('[data-remove-reference]')) removeReferenceImage();
       const removeTag = event.target.closest('[data-remove-tag]');
       if (removeTag && !submitting) {
         state.draft.tags = (state.draft.tags || []).filter(tag => tag.id !== removeTag.dataset.removeTag);
@@ -2454,10 +3111,28 @@ const demoArtworks = [
     });
     document.getElementById('importCancel').addEventListener('click', () => {
       delete state.draft.importFailed;
+      scheduleQuote();
       renderParameterOptions();
       document.getElementById('generatePrompt').focus();
     });
-    document.getElementById('pricingRetry').addEventListener('click', () => loadGenerationOptions());
+    document.getElementById('pricingRetry').addEventListener('click', () => {
+      quoteRefreshAttempt = null;
+      if (pricingFailed || modelUnavailable || ['MODEL_CHANGED','MODEL_UNAVAILABLE'].includes(quoteState?.error?.code)) void loadGenerationOptions({reprice: true});
+      else { scheduleQuote({force: true, delay: 0}); renderParameterOptions(); }
+    });
+    document.getElementById('videoReuse').addEventListener('click',async()=>{
+      const draft=state.draft, key=pairedDrafts.get(draft)?.reference;
+      const mode=currentMode;
+      if(!video() || !key || !mode?.reference || draft.reference || upload.pending || !confirm(t('video.confirmReuse')))return;
+      try {
+        const meta=await generationRequest(state.authToken,'/reference-images/'+encodeURIComponent(key.slice(10))+'/metadata?mediaType=video');
+        if(draft!==state.draft || mode!==currentMode || draft.reference || upload.pending || submitting)return;
+        if(!videoRatio(meta,mode.reference))return showToast(()=>t('video.notFit'));
+        referenceMetadata.set(key,meta);
+        setReferences(draft,[key]);
+        refreshReferences();
+      } catch {if(draft===state.draft)showToast(()=>t('generation.referencesExpired'));}
+    });
     function canSelectReference() {
       if (guestQuickDraft()) {
         state.pendingIntent = { type: 'transfer', withReference: false };
@@ -2473,11 +3148,27 @@ const demoArtworks = [
       if (canSelectReference()) document.getElementById('referenceFileInput').click();
     });
     document.getElementById('referenceFileInput').addEventListener('change', event => {
-      const file = event.target.files?.[0];
+      const files = Array.from(event.target.files || []);
       event.target.value = '';
-      if (file && canSelectReference()) void upload.upload(file);
+      if (files.length && canSelectReference()) upload.upload(files);
+    });
+    const dropZone=document.getElementById('generateComposer');
+    dropZone.addEventListener('dragover',event=>{
+      if (!event.dataTransfer?.types.includes('Files')) return;
+      event.preventDefault();
+      dropZone.classList.add('reference-drop');
+    });
+    dropZone.addEventListener('dragleave',event=>{
+      if (!dropZone.contains(event.relatedTarget)) dropZone.classList.remove('reference-drop');
+    });
+    dropZone.addEventListener('drop',event=>{
+      dropZone.classList.remove('reference-drop');
+      if (!event.dataTransfer?.types.includes('Files')) return;
+      event.preventDefault();
+      if (canSelectReference()) upload.upload(Array.from(event.dataTransfer.files));
     });
     document.getElementById('newSession').addEventListener('click', () => {
+      changeDraftContext();
       persistCurrentSession();
       state.draft = newGenerationDraft();
       applyDraft();
@@ -2638,6 +3329,7 @@ const demoArtworks = [
       }
     };
     personalHome = mountPersonalHome({
+      clips,
       state, request: (url, options) => window.fetch(url, { signal: lifecycle.signal, ...options }),
       signal: lifecycle.signal, showToast, refreshBalance,
       onEditProfile: openProfile, onUnauthorized: expireAccount,
@@ -2659,7 +3351,7 @@ const demoArtworks = [
         document.querySelector(`#timeline [data-task-id="${item.taskId}"]`)?.scrollIntoView({ block: 'center' });
       }
     });
-    publicAuthor = mountPublicAuthor({ request: fetch, signal: lifecycle.signal,
+    publicAuthor = mountPublicAuthor({ clips, request: fetch, signal: lifecycle.signal,
       onBack: () => route('inspiration', { skipAuth: true }),
       getAuthToken: key => key === 'userId' ? state.userId : state.authToken,
       onRequireLogin: () => {
@@ -3196,6 +3888,9 @@ const demoArtworks = [
       }
       if (deleteButton) {
         if (deleteButton.disabled) return;
+        if ([...unconfirmedSubmissions.values()].some(pending => pending.body.sessionId === row.dataset.sessionId)) {
+          return showToast(() => t('generation.checkBeforeDelete'));
+        }
         if (!confirm(t("common.confirmDelete"))) return;
         if (row.classList.contains('active')) persistCurrentSession();
         const wasActive = row.classList.contains('active');
@@ -3259,6 +3954,9 @@ const demoArtworks = [
         sessionTimelines.delete(state.currentSessionId);
         row.remove();
         renderNewConversationState({ keepEditor: true });
+        clearQuote();
+        scheduleQuote();
+        renderParameterOptions();
         persistSessions();
       } else {
         addDateHeadings(timeline);
@@ -3275,6 +3973,11 @@ const demoArtworks = [
       if (!button || button.disabled) return;
       const article = button.closest('[data-task-id]');
       if (button.dataset.submissionAction) {
+        if (button.dataset.submissionAction === 'check' && article?.dataset.submission === 'uncertain') {
+          const pending = unconfirmedSubmissions.get(article.dataset.taskId);
+          if (pending) await sendSubmission(pending);
+          return;
+        }
         if (article?.dataset.submission !== 'declined' || !article.dataset.taskId.startsWith('pending-')) return;
         if (button.dataset.submissionAction === 'copy') {
           const key = await submissionCard.copyPrompt(article.querySelector('.task-prompt-text'));
@@ -3294,17 +3997,15 @@ const demoArtworks = [
         finally { button.removeAttribute('aria-busy'); }
         return;
       }
-      if (button.dataset.taskAction === 'edit') {
+      if (['edit', 'retry'].includes(button.dataset.taskAction)) {
         if (workspace.compact && !canSwitchConversation()) return;
         changeDraftContext();
-        state.draft = draftFromTask(task);
+        const next=draftFromTask(task);
+        const other=isVideo(next)===video()?pairedDrafts.get(state.draft):state.draft;
+        if(other){pairedDrafts.set(next,other);pairedDrafts.set(other,next);}
+        state.draft=next;
         applyDraft();
         workspace.open();
-        return;
-      }
-      if (button.dataset.taskAction === 'retry') {
-        button.disabled = true;
-        try { await submitGeneration(task); } finally { button.disabled = false; }
         return;
       }
       if (button.dataset.taskAction === 'privacy') {
@@ -3390,6 +4091,7 @@ const demoArtworks = [
       if (state.page !== 'detail' || event.defaultPrevented || document.querySelector('dialog[open]')
           || event.target.closest?.('dialog, #generateComposer, .parameter-menu')) return;
       if (event.key === 'Escape') closePublicDetail();
+      if (event.target?.tagName==='VIDEO')return;
       if (event.key === 'ArrowUp' && state.selected > 0) openDetail(state.selected - 1);
       if (event.key === 'ArrowDown' && state.selected < detailArtworks.length - 1) openDetail(state.selected + 1);
     });
@@ -3552,9 +4254,8 @@ const demoArtworks = [
       }
     }, { signal: lifecycle.signal });
     onLocaleChange(() => {
-      personalHome.syncNavigation(); updateQuota(); updateGenerationFilterLabels(); updatePromptLengthHint(); renderParameterOptions();
+      personalHome.syncNavigation(); updateQuota(); updateGenerationFilterLabels(); updatePromptLengthHint(); refreshReferences();
       renderMasonry(); renderSearchHistory(); addDateHeadings(document.getElementById('timeline'));
-      bindText(document.getElementById('costLabel'), () => guestQuickDraft() ? t('generation.signInToEstimate') : estimatedCostLabel());
       for(const node of document.querySelectorAll('#timeline [data-task-id]')) { const task=serverTasks.get(node.dataset.taskId); if(task)updateTaskStatus(task,node); }
       if(window.lucide)lucide.createIcons();
     }, lifecycle.signal);
@@ -3564,6 +4265,8 @@ const demoArtworks = [
     leaveSharedWork();
     slider.cancel();
     lifecycle.abort();
+    switchingModel?.abort();
+    clearQuote();
     upload.reset();
     for (const key of referencePreviewUrls.keys()) disposePreview(key);
     paymentUi.stopPolling();

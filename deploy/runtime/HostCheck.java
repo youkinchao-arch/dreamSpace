@@ -47,6 +47,7 @@ public final class HostCheck {
         case "worker" -> {
           stage = "Worker 消费心跳";
           redis(true);
+          videoCapability();
         }
         case "init", "upgrade", "bootstrap", "verify" -> {
           stage = "PostgreSQL 连接与账本";
@@ -61,6 +62,27 @@ public final class HostCheck {
       System.err.println(stage + "未通过，" + safe + "。请检查 /etc/dreamspace/settings.env 与依赖服务的连接和权限。");
       System.exit(1);
     }
+  }
+
+  // Check the actual service account and PrivateTmp via its own probe, never execute configured binaries as root.
+  private static void videoCapability() {
+    try (var db = java.sql.DriverManager.getConnection(env("DATABASE_URL"), env("DATABASE_USERNAME"), env("DATABASE_PASSWORD"));
+         var query = db.prepareStatement("""
+             select ready from video_worker_capabilities
+             where instance_id=? and checked_at>now()-interval '90 seconds'
+             """)) {
+      query.setObject(1, UUID.fromString(env("DS_NODE_ID")));
+      query.setQueryTimeout(3);
+      try (var rows = query.executeQuery()) {
+        if (rows.next() && rows.getBoolean(1)) {
+          System.out.println("本机视频工具、编解码与临时空间检查通过。");
+          return;
+        }
+      }
+    } catch (SQLException ignored) {
+      // Video is optional; a missing capability cannot block an image-only host.
+    }
+    System.out.println("本机视频处理未就绪，图片服务可继续使用。请检查 DS_FFMPEG、DS_FFPROBE、权限及临时空间，稍后重新执行 status。");
   }
 
   private static void redis(boolean worker) throws Exception {

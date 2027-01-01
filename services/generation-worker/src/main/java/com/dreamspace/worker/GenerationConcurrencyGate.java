@@ -2,11 +2,12 @@ package com.dreamspace.worker;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
  * PostgreSQL-backed execution admission shared by every worker instance.
- * Call only inside the transaction which claims a task or starts an attempt.
+ * Admission requires a claim or attempt transaction. Renewal is a separate fenced write.
  */
 final class GenerationConcurrencyGate {
   private final JdbcTemplate jdbc;
@@ -19,6 +20,13 @@ final class GenerationConcurrencyGate {
     this.perUserLimit = Math.max(0, perUserLimit);
     this.perNodeLimit = Math.max(0, perNodeLimit);
     this.platformLimit = Math.max(0, platformLimit);
+  }
+
+  boolean renewClaim(UUID task, UUID token) {
+    return jdbc.update("""
+        update generation_tasks set claimed_at=now()
+        where id=? and status='running' and claim_token=? and claimed_at>=now()-interval '15 minutes'
+        """,task,token)==1;
   }
 
   boolean tryAdmitTask(Object userId, Object endpointId) {
@@ -35,6 +43,14 @@ final class GenerationConcurrencyGate {
       return false;
     }
     return perNodeLimit == 0 || endpointId == null || activeOnEndpoint(endpointId) < perNodeLimit;
+  }
+
+  boolean tryAdmitVideo(Object userId,Object nodeId) {
+    if (!tryAdmitTask(userId,nodeId)) return false;
+    return perNodeLimit==0 || count("""
+        select count(*) from video_jobs j join generation_tasks t on t.id=j.task_id
+        where t.status='running' and j.node_id=?
+        """,nodeId)<perNodeLimit;
   }
 
   boolean tryAdmitEndpoint(Object endpointId) {

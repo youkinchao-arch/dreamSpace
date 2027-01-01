@@ -1,0 +1,71 @@
+.reference-drop { outline:2px dashed var(--primary); outline-offset:4px; }
+#generateComposer .prompt-row { container: reference-row / inline-size; }
+#generateComposer .ref-strip { position:relative; align-self:center; }
+.reference-organize { display:flex; align-items:center; gap:6px; border:0; background:none; padding:0; cursor:pointer; position:relative; }
+.reference-organize:focus-visible, .reference-sheet :is(button,input,.reference-row):focus-visible { outline:2px solid var(--primary); outline-offset:2px; }
+.reference-picture { display:block; flex:none; position:relative; width:56px; height:56px; overflow:hidden; border-radius:10px; background:var(--surface-strong); }
+.reference-picture .ref-thumb { display:block; width:100%; height:100%; }
+.reference-picture.missing .ref-thumb { display:none; }
+.reference-picture.missing::after { content:"!"; position:absolute; top:50%; left:50%; translate:-50% -50%; color:var(--danger); }
+.reference-number,.reference-more,.reference-tally { background:rgb(14 16 22 / .74); color:white; position:absolute; font:600 11px/1.4 system-ui; }
+.reference-number { top:3px; left:3px; min-width:17px; border-radius:6px; padding:1px 3px; text-align:center; }
+.reference-more { inset:0; display:grid; place-items:center; font-size:14px; }
+.ref-strip:not(.multi-ref) .reference-number { display:none; }
+.reference-tally { padding:3px 5px; border-radius:6px; right:3px; bottom:3px; }
+.reference-organize:has(.reference-more) .reference-tally { display:none; }
+@container reference-row (min-width:586px) {
+  .reference-tally { position:static; padding:0; background:none; color:var(--muted); }
+}
+.reference-dialog {
+  width:min(460px,100%); max-width:none; height:min(760px,calc(100dvh - 40px)); max-height:none;
+  margin:auto 24px auto auto; padding:0; border:1px solid var(--border); border-radius:20px;
+  background:var(--surface); color:var(--text); box-shadow:0 24px 80px #11182730;
+}
+.reference-dialog::backdrop { background:rgb(12 16 27 / .43); }
+.reference-sheet { display:flex; flex-direction:column; height:100%; min-height:0; font-size:14px; }
+.reference-sheet header { padding:22px 20px 12px; }
+.reference-sheet h2 { font-size:19px; margin:0; line-height:1.35; outline:none; }
+.reference-sheet p { color:var(--muted); font-size:13px; line-height:1.55; margin:5px 0 0; overflow-wrap:anywhere; }
+.reference-sheet .reference-summary { margin:0; padding:8px 20px; background:var(--surface-strong); font-variant-numeric:tabular-nums; }
+.reference-list { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; margin:0; padding:0 18px; list-style:none; }
+.reference-row { display:grid; grid-template-columns:56px minmax(0,1fr); gap:8px 12px; align-items:center; border-bottom:1px solid var(--border); padding:14px 2px; }
+.reference-row.selecting { grid-template-columns:24px 56px minmax(0,1fr); }
+.reference-row input { height:20px; width:20px; margin:0; accent-color:var(--primary); }
+.reference-info { min-width:0; }
+.reference-info strong { font-size:14px; font-weight:600; display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.reference-info small { display:block; font-size:12px; margin-top:5px; color:var(--muted); overflow-wrap:anywhere; }
+.reference-info .reference-error { color:var(--danger); }
+.reference-tools { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:6px; grid-column:1/-1; }
+.reference-tools .action-btn { padding:4px 10px; font-size:13px; min-height:34px; }
+.reference-sheet :disabled { cursor:not-allowed; opacity:.48; }
+.reference-sheet .reference-hint { padding:8px 18px; color:var(--text); }
+.reference-sheet .reference-hint:empty { padding:0; margin:0; }
+.reference-sheet footer { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; padding:14px 18px max(14px,env(safe-area-inset-bottom)); border-top:1px solid var(--border); }
+.reference-sheet footer .action-btn { min-height:40px; }
+.reference-sheet footer .reference-done { background:var(--primary); color:white; border-color:transparent; min-width:82px; }
+@container reference-row (max-width:550px) {
+  .multi-ref .reference-picture:not(:first-child) { display:none; }
+  .multi-ref .reference-organize:has(.reference-more) .reference-tally { display:block; }
+  .multi-ref .reference-picture:first-child { box-shadow:3px -3px var(--border); }
+}
+@media (max-width:767px), (max-height:520px) {
+  .reference-dialog { width:min(100%,580px); height:min(86dvh,780px); margin:auto auto 0; border-radius:18px 18px 0 0; }
+  .reference-sheet header { padding:16px 16px 10px; }
+  .reference-tools .action-btn, .reference-sheet footer .action-btn { min-height:44px; min-width:44px; }
+  .reference-sheet footer { padding-inline:12px; }
+  .reference-list { padding-inline:12px; }
+}
+@media (max-height:520px) {
+  .reference-dialog { height:100dvh; border-radius:0; }
+  .reference-sheet header,.reference-sheet footer { padding-block:6px; }
+  .reference-sheet header p { max-height:38px; overflow:auto; margin:0; }
+  .reference-sheet h2 { font-size:16px; }
+  .reference-row { padding-block:8px; }
+}
+@media (max-width:390px), (max-height:520px) {
+  #generateComposer .reference-picture, #generateComposer .reference-picture .ref-thumb { width:44px; height:44px; }
+  .reference-tally { padding:1px 4px; font-size:10px; }
+}
+.reference-open-label { font-size:12px; line-height:1.5; background:var(--primary-soft); color:var(--account-accent); padding:5px 8px; border-radius:8px; }
+@container reference-row (max-width:585px) { .reference-open-label { display:none; } }
+.parameter-detail { font-size:12px; line-height:1.55; overflow-wrap:anywhere; color:var(--muted); }

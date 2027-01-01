@@ -40,9 +40,10 @@ final class ModelConfigurationValidation {
       URI uri = URI.create(url);
       // Credentials belong only in the encrypted API Key field, never the URL or query string.
       if (!("https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme())) || uri.getHost() == null
-          || uri.getPort() == 0 || uri.getPort() > 65535) throw new IllegalArgumentException();
+          || uri.getPort() == 0 || uri.getPort() > 65535 || uri.getRawUserInfo()!=null
+          || uri.getRawQuery()!=null || uri.getRawFragment()!=null) throw new IllegalArgumentException();
     } catch (IllegalArgumentException malformed) {
-      throw bad("API 地址必须是合法的 HTTP 或 HTTPS Base URL");
+      throw bad("API 地址必须是合法的 HTTP 或 HTTPS Base URL，不能包含账号、查询参数或片段");
     }
     return url.replaceAll("/+$", "");
   }

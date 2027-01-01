@@ -18,7 +18,7 @@ export function t(key,params={}) {const values=Object.fromEntries(Object.entries
 export const formatNumber=(value,options={})=>new Intl.NumberFormat(getLocale(),{numberingSystem:'latn',...options}).format(Number(value)||0);
 export function formatDate(value,options={}) {const date=new Date(value);return Number.isFinite(date.getTime())?new Intl.DateTimeFormat(getLocale(),{calendar:'gregory',numberingSystem:'latn',year:'numeric',month:'2-digit',day:'2-digit',...options}).format(date):'—';}
 export const formatMoney=value=>new Intl.NumberFormat(getLocale(),{style:'currency',currency:'CNY',currencyDisplay:getLocale()==='zh-CN'?'symbol':'code'}).format(Number(value)/100);
-const escape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+export const escape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const listeners=new Set(),bindings=new Set(),current=new WeakMap();let revision=0;
 export function bindText(node,read) {return bind(node,'textContent',read);}
 export function bindAttr(node,name,read) {return bind(node,name,read);}
@@ -105,5 +105,5 @@ export function apiError(body, fallback = 'errors.operationFailed', {status, unc
   return new UiError(key);
 }
 export const apiMessage=(body,fallback)=>apiError(body,fallback).message;
-const values={'智能':'generation.auto','推荐':'explore.recommended','人像':'explore.portrait','摄影':'explore.photography','动漫':'explore.anime','插画':'explore.illustration','设计':'explore.design','通用模型':'generation.generalModel','写实模型':'generation.realisticModel','动漫模型':'generation.animeModel'};
+const values={'默认':'generation.defaultModel','自动':'generation.qualityOption.auto','智能':'generation.auto','推荐':'explore.recommended','人像':'explore.portrait','摄影':'explore.photography','动漫':'explore.anime','插画':'explore.illustration','设计':'explore.design','通用模型':'generation.generalModel','写实模型':'generation.realisticModel','动漫模型':'generation.animeModel'};
 export const displayValue=value=>values[value]?t(values[value]):value;

@@ -58,9 +58,21 @@ public class GenerationSettlementService {
     settle(taskId, task, 0, "failed");
   }
 
+  /** Must be called in the operator's transaction, after checking storage and recording evidence. */
+  public void releaseVideo(UUID id) {
+    if (!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()
+        || !Boolean.TRUE.equals(jdbc.queryForObject("""
+          select exists(select from video_jobs j join video_job_events e on e.task_id=j.task_id
+            where j.task_id=? and j.stage='manual' and e.action='confirm_failed'
+              and nullif(trim(e.evidence),'') is not null and nullif(trim(e.reason),'') is not null)
+          """,Boolean.class,id))) throw new IllegalStateException("Missing manual review");
+    releaseUnconfirmed(id);
+  }
+
   private Task lock(UUID id) {
     return jdbc.queryForObject("""
-        select user_id,status,image_count,reserved_points,image_cost_points from generation_tasks where id=? for update
+        select user_id,status,coalesce(image_count,clip_count),reserved_points,coalesce(image_cost_points,reserved_points)
+        from generation_tasks where id=? for update
         """, (rs, row) -> new Task(rs.getObject(1, UUID.class), rs.getString(2), rs.getInt(3), rs.getLong(4), rs.getInt(5)), id);
   }
 

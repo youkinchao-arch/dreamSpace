@@ -107,10 +107,11 @@ public class SocialService {
     String page = query.page(sortTime, sortId, args);
     var rows = jdbc.query("""
         select i.id,i.public_prompt,i.aspect_ratio,i.resolution,i.image_count,
+               coalesce(t.video_publication_id,t.image_publication_id) as image_publication_id,coalesce(t.video_model_name,t.image_model_name) as image_model_name,
                t.image_parameters->>'quality' as quality,t.image_parameters->>'outputFormat' as output_format,
                a.pixel_width,a.pixel_height,a.content_type,
                coalesce(i.published_at,i.created_at) as published_at,
-               '/api/user/inspirations/' || i.asset_id || '/image' as image_url,
+        """ + com.dreamspace.user.profile.PublicMedia.COLUMNS + """
                u.id as author_id,coalesce(u.nickname,'用户'||right(replace(u.id::text,'-',''),8)) as author_nickname,
                case when u.avatar_object_key is not null then '/api/user/authors/' || u.id || '/avatar' end as author_avatar_url,
                (select count(*) from inspiration_likes x where x.inspiration_id=i.id) as like_count,
@@ -123,7 +124,9 @@ public class SocialService {
             rs.getLong("like_count"), rs.getLong("favorite_count"), rs.getBoolean("liked"), rs.getBoolean("favorited"),
             rs.getString("quality"), rs.getString("output_format"), rs.getObject("pixel_width", Integer.class),
             rs.getObject("pixel_height", Integer.class), rs.getString("content_type"),
-            ArtworkTags.manual(rs.getString("tags_json")), ArtworkTags.analyzed(rs.getString("ai_tags_json"))), rs.getTimestamp("sort_time").toInstant()),
+            ArtworkTags.manual(rs.getString("tags_json")), ArtworkTags.analyzed(rs.getString("ai_tags_json")),
+            rs.getObject("image_publication_id",UUID.class),rs.getString("image_model_name"),rs.getString("media_type"),rs.getString("video_url"),
+            rs.getObject("duration_seconds",Integer.class),rs.getString("video_mode")), rs.getTimestamp("sort_time").toInstant()),
         args.toArray());
     var items = rows.stream().limit(query.limit()).map(WorkRow::work).toList();
     String next = null;
@@ -162,7 +165,8 @@ public class SocialService {
   public record FollowStatus(UUID authorId,long followerCount,long followingCount,boolean following) {}
   public record SavedWork(UUID id,String title,String publicPrompt,String aspectRatio,String resolution,Integer imageCount,Instant publishedAt,String imageUrl,UUID authorId,String authorNickname,String authorAvatarUrl,long likeCount,long favoriteCount,boolean liked,boolean favorited,
       String quality, String outputFormat, Integer pixelWidth, Integer pixelHeight, String contentType,
-      List<Map<String,Object>> tags, List<String> aiTags) {}
+      List<Map<String,Object>> tags, List<String> aiTags, UUID modelId, String modelName,
+                     String mediaType, String videoUrl, Integer durationSeconds, String videoMode) {}
   public record SavedPage(List<SavedWork> items, String nextCursor, long total) {}
   public record FollowedAuthor(UUID id,String nickname,String biography,String avatarUrl,Instant followedAt) {}
   public record FollowPage(List<FollowedAuthor> items,String nextCursor) {}

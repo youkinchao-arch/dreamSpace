@@ -13,6 +13,12 @@ import java.net.http.HttpHeaders;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
+import org.apache.hc.core5.http.ClassicHttpRequest;
+import org.apache.hc.core5.http.message.BasicClassicHttpResponse;
+import org.apache.hc.core5.http.io.entity.ByteArrayEntity;
+import org.apache.hc.core5.http.ContentType;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -25,13 +31,19 @@ class HttpImageProviderTest {
   private static final String VALID_PNG_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/pXcAAAAASUVORK5CYII=";
   private static final byte[] VALID_PNG = Base64.getDecoder().decode(VALID_PNG_B64);
   private final HttpClient client = mock(HttpClient.class);
-  private final HttpImageProvider provider = new HttpImageProvider(new ObjectMapper(), client);
+  private Exception downloadFailure;
+  private final CloseableHttpClient transport = mock(CloseableHttpClient.class);
+  private final PublicImageDownloader downloads = new PublicImageDownloader(transport);
+  private final HttpImageProvider provider = new HttpImageProvider(new ObjectMapper(), client, client, (uri,timeout) -> {
+    if (downloadFailure != null) throw downloadFailure;
+    return downloads.download(uri,timeout);
+  });
+  private final List<ClassicHttpRequest> fetched = new java.util.concurrent.CopyOnWriteArrayList<>();
   private final ImageProvider.Request request = new ImageProvider.Request("test prompt", "1:1", "2K", 2);
   private final List<HttpRequest> sent = new ArrayList<>();
   private String body = "{\"data\":[{\"b64_json\":\"" + VALID_PNG_B64 + "\"}]}";
   private int status = 200, downloadStatus = 200;
   private byte[] download = VALID_PNG.clone();
-  private Exception downloadFailure;
   private int downloadRedirects;
   private HttpHeaders generationHeaders = HttpHeaders.of(java.util.Map.of(), (name, value) -> true);
 
@@ -39,15 +51,26 @@ class HttpImageProviderTest {
     when(client.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenAnswer(call -> {
       HttpRequest req = call.getArgument(0);
       sent.add(req);
-      if (req.method().equals("POST")) return response(status, body, generationHeaders);
-      if (downloadFailure != null) throw downloadFailure;
+      assertEquals("POST", req.method());
+      return response(status, body, generationHeaders);
+    });
+    when(transport.executeOpen(isNull(),any(ClassicHttpRequest.class),isNull())).thenAnswer(call -> {
+      ClassicHttpRequest req = call.getArgument(1);
+      fetched.add(req);
       if (downloadRedirects > 0) {
         downloadRedirects--;
-        return response(302, download, HttpHeaders.of(java.util.Map.of("Location", List.of("/signed/result.png")), (name, value) -> true));
+        var redirect = new BasicClassicHttpResponse(302);
+        redirect.addHeader("Location",redirectTo);
+        return redirect;
       }
-      return response(downloadStatus, download);
+      var result = new BasicClassicHttpResponse(downloadStatus);
+      result.setEntity(new ByteArrayEntity(download, ContentType.IMAGE_PNG));
+      return result;
     });
   }
+
+  private String redirectTo="/signed/result.png";
+  @AfterEach void close() throws IOException { downloads.close(); }
 
   @Test void onlyRecognizableHtmlIsImmediatelyEligibleAndBodyIsNeverExposed() throws Exception {
     generationHeaders = HttpHeaders.of(java.util.Map.of("Content-Type",List.of("Text/HTML; charset=utf-8")), (k,v)->true);
@@ -118,9 +141,10 @@ class HttpImageProviderTest {
     body = "{\"data\":[{\"url\":\"https://images.example/result.png?signature=private\"}]}";
     var result = provider.generate(endpoint("openai_images", "test-secret"), request);
     assertArrayEquals(download, result.images().getFirst().bytes());
-    assertEquals(2, sent.size());
-    assertEquals("GET", sent.getLast().method());
-    assertTrue(sent.getLast().headers().firstValue("Authorization").isEmpty());
+    assertEquals(1, sent.size());
+    assertEquals(1, fetched.size());
+    assertEquals("GET", fetched.getFirst().getMethod());
+    assertFalse(fetched.getFirst().containsHeader("Authorization"));
   }
 
   @ParameterizedTest @NullSource @ValueSource(strings = {"", "custom", "unknown"})
@@ -136,9 +160,10 @@ class HttpImageProviderTest {
     var result = provider.generate(endpoint("openai_images", "test-secret"), request);
     assertArrayEquals(download, result.images().getFirst().bytes());
     assertEquals(200, result.httpStatus());
-    assertEquals(2, sent.size());
-    assertEquals("GET", sent.getLast().method());
-    assertTrue(sent.getLast().headers().firstValue("Authorization").isEmpty());
+    assertEquals(1, sent.size());
+    assertEquals(1, fetched.size());
+    assertEquals("GET", fetched.getFirst().getMethod());
+    assertFalse(fetched.getFirst().containsHeader("Authorization"));
   }
 
   @Test void signedImageDownloadFollowsGatewayRedirectWithoutProviderCredential() throws Exception {
@@ -146,11 +171,23 @@ class HttpImageProviderTest {
     downloadRedirects = 1;
     var result = provider.generate(endpoint("openai_images", "test-secret"), request);
     assertArrayEquals(download, result.images().getFirst().bytes());
-    assertEquals(3, sent.size());
-    assertEquals("https://images.example/redirect", sent.get(1).uri().toString());
-    assertEquals("https://images.example/signed/result.png", sent.get(2).uri().toString());
-    assertTrue(sent.get(1).headers().firstValue("Authorization").isEmpty());
-    assertTrue(sent.get(2).headers().firstValue("Authorization").isEmpty());
+    assertEquals(1, sent.size());
+    assertEquals(2, fetched.size());
+    assertEquals("https://images.example/redirect", fetched.getFirst().getUri().toString());
+    assertEquals("https://images.example/signed/result.png", fetched.getLast().getUri().toString());
+    assertTrue(fetched.stream().allMatch(req -> "GET".equals(req.getMethod()) && !req.containsHeader("Authorization")));
+  }
+
+  @ParameterizedTest @ValueSource(strings={"http://images.example/file","https://127.0.0.1/file","https://user@images.example/file"})
+  void redirectsToNonPublicOrInsecureLocationsStopBeforeTheNextRequest(String location) {
+    body = "{\"data\":[{\"url\":\"https://images.example/redirect\"}]}";
+    downloadRedirects=1;
+    redirectTo=location;
+    var error=assertThrows(HttpImageProvider.ResultRetrievalException.class,
+        ()->provider.generate(endpoint("openai_images","test-secret"), request));
+    assertFalse(GenerationTaskConsumer.canFailOver(error));
+    assertEquals(1,sent.size());
+    assertEquals(1,fetched.size());
   }
 
   @Test void emptyBase64FallsBackToInlineImageWithoutAnotherRequest() throws Exception {
@@ -362,9 +399,304 @@ class HttpImageProviderTest {
     assertTrue(GenerationTaskConsumer.canFailOver(error));
   }
 
+  private HttpImageProvider qwen(HttpImageProvider.Download downloader) {
+    var qwen = mock(HttpClient.class);
+    when(qwen.sendAsync(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenAnswer(call -> {
+      sent.add(call.getArgument(0));
+      return java.util.concurrent.CompletableFuture.completedFuture(response(status,
+          body.getBytes(java.nio.charset.StandardCharsets.UTF_8),generationHeaders));
+    });
+    return new HttpImageProvider(new ObjectMapper(), client, qwen, downloader);
+  }
+
+  private final ImageProvider.Endpoint qwenEndpoint = new ImageProvider.Endpoint("i25","primary","test-provider",
+      "bailian_images","https://provider.example/compatible-mode/v1", "test-secret","qwen-image-3.0-pro",1000,"qwen_image_3");
+
+  @ParameterizedTest @ValueSource(booleans={false,true})
+  void qwenUsesJsonForTextAndReferenceWithExplicitDimensionsAndValidatesDownloadedFile(boolean reference) throws Exception {
+    body="{\"data\":[{\"url\":\"https://result.example/a.png?sig=signed\"}]}";
+    var downloader=mock(HttpImageProvider.Download.class);
+    var uri=java.net.URI.create("https://result.example/a.png?sig=signed");
+    when(downloader.get(uri,1000)).thenReturn(VALID_PNG);
+    var result=qwen(downloader).generate(qwenEndpoint,new ImageProvider.Request("青色雪山","3:2","1K",2,"task-key",
+        "1056x704",null,null,null,null,reference?new ImageProvider.ReferenceImage(VALID_PNG,"image/png"):null));
+    assertEquals(1,sent.size());
+    var http=sent.getFirst();
+    assertEquals("https://provider.example/compatible-mode/v1/images/generations",http.uri().toString());
+    assertEquals("application/json",http.headers().firstValue("Content-Type").orElseThrow());
+    assertEquals("Bearer test-secret",http.headers().firstValue("Authorization").orElseThrow());
+    assertEquals("task-key",http.headers().firstValue("Idempotency-Key").orElseThrow());
+    var request=new ObjectMapper().readTree(sentBody());
+    assertEquals("qwen-image-3.0-pro", request.path("model").asText());
+    assertEquals("青色雪山", request.path("prompt").asText());
+    assertEquals("1056x704", request.path("size").asText());
+    assertEquals("url",request.path("response_format").asText());
+    assertTrue(request.path("n").isInt()); assertEquals(2,request.path("n").asInt());
+    assertFalse(request.has("quality")); assertFalse(request.has("output_format"));
+    assertEquals(reference,request.has("image"));
+    if (reference) assertEquals("data:image/png;base64,"+VALID_PNG_B64,request.path("image").asText());
+    verify(downloader).get(uri,1000);
+    assertEquals(1,result.upstreamImageCount()); assertEquals(1,result.images().size());
+    assertTrue(result.retrievalDiagnostic().contains("failed_items=none"));
+    assertEquals("image/png",result.images().getFirst().contentType());
+    assertArrayEquals(VALID_PNG,result.images().getFirst().bytes());
+  }
+
+  @Test void qwenMissingOrUnretrievableRowNeverBecomesAPartialResultOrRetry() throws Exception {
+    var endpointRequest=new ImageProvider.Request("画面","1:1","2K",2,"key","2048x2048",null,null,null,null,null);
+    body="{\"data\":[{\"url\":\"https://result.example/a\"},{\"url\":\"https://result.example/b?sig=private\"}]}";
+    var http=qwen((uri,timeout) -> {if (uri.getPath().equals("/b")) throw new IOException(uri.toString()); return VALID_PNG;});
+    var failure=assertThrows(HttpImageProvider.ResultRetrievalException.class,()->http.generate(qwenEndpoint,endpointRequest));
+    assertEquals("qwen_result_download_or_format",failure.diagnostic());
+    assertFalse(failure.toString().contains("private"));
+    assertFalse(GenerationTaskConsumer.canFailOver(failure));
+    body="{\"data\":[{},{}]}";
+    assertEquals("qwen_result_url_missing",assertThrows(HttpImageProvider.ResultRetrievalException.class,
+        ()->http.generate(qwenEndpoint,endpointRequest)).diagnostic());
+  }
+
+  @ParameterizedTest @CsvSource({"429,Throttling.RateQuota,true", "401,invalid_api_key,true",
+      "400,InvalidParameter,false", "403,InputDataInspectionFailed,false", "502,ServiceUnavailable,false",
+      "429,unknown,false"})
+  void onlyExplicitTemporaryQwenRejectionCanFailOver(int status,String code,boolean retryable) {
+    this.status=status;
+    body="{\"error\":{\"code\":\""+code+"\",\"message\":\"user prompt and other private data\"}}";
+    var request=new ImageProvider.Request("画面","1:1","2K",2,"key","2048x2048",null,null,null,null,null);
+    Exception failure=assertThrows(Exception.class,()->qwen((u,t)->VALID_PNG).generate(qwenEndpoint,request));
+    assertEquals(retryable,GenerationTaskConsumer.canFailOver(failure));
+    assertFalse(failure.toString().contains("private data"));
+    if (status==502 || code.equals("unknown")) assertInstanceOf(HttpImageProvider.ResultRetrievalException.class,failure);
+    else assertInstanceOf(HttpImageProvider.PublishedRejection.class,failure);
+  }
+
+  private static byte[] samplePng(int edge) throws IOException {
+    var image=new java.awt.image.BufferedImage(edge,edge,java.awt.image.BufferedImage.TYPE_INT_RGB);
+    var random=new java.util.Random(61);
+    for (int y=0;y<edge;y++) for (int x=0;x<edge;x++) image.setRGB(x,y,random.nextInt());
+    var out=new java.io.ByteArrayOutputStream();
+    javax.imageio.ImageIO.write(image,"PNG",out);
+    return out.toByteArray();
+  }
+
+  private HttpImageProvider gpt26() {
+    var transport=mock(HttpClient.class);
+    when(transport.sendAsync(any(HttpRequest.class),any(HttpResponse.BodyHandler.class))).thenAnswer(call -> {
+      sent.add(call.getArgument(0));
+      var content=new java.io.ByteArrayInputStream(body.getBytes(java.nio.charset.StandardCharsets.UTF_8)) {
+        @Override public synchronized int read(byte[] b,int off,int len) { return super.read(b,off,Math.min(len,19)); }
+      };
+      return java.util.concurrent.CompletableFuture.completedFuture(response(status,content,generationHeaders));
+    });
+    return new HttpImageProvider(new ObjectMapper(),client,transport,(uri,timeout)->samplePng(14));
+  }
+
+  @ParameterizedTest @CsvSource({
+      "https://provider.example,/v1/images/generations",
+      "https://provider.example/proxy///,/proxy/v1/images/generations",
+      "https://provider.example/proxy/v1/,/proxy/v1/images/generations",
+      "https://provider.example/v1beta,/v1beta/images/generations"
+  })
+  void sendsToExactlyOneVersionedPath(String base,String path) throws Exception {
+    var endpoint=new ImageProvider.Endpoint("i01","backup","test","openai_images",base,
+        "test-secret","gpt-image-2.6-flare",3000,"gpt_image_26");
+    body="{\"data\":[{\"b64_json\":\""+Base64.getEncoder().encodeToString(samplePng(90))+"\"}]}";
+    gpt26().generate(endpoint,new ImageProvider.Request("city","1:1","1K",1,"key","1024x1024","auto","png",null,null,List.of(),0));
+    assertEquals(List.of(path),sent.stream().map(req->req.uri().getRawPath()).toList());
+  }
+
+  @ParameterizedTest @CsvSource({"vendor.flash-3,vendor.flash-3","中文 3,%E4%B8%AD%E6%96%87%203"})
+  void sendsBoundGeminiModelToVersionedPathWithProxyPrefix(String model,String encoded) throws Exception {
+    var endpoint=new ImageProvider.Endpoint("custom","primary","fixture","gemini_images",
+        "https://IMG.example:443/Proxy","test-secret",model,3000,"gemini_banana","I11");
+    var out=new java.io.ByteArrayOutputStream();
+    javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(1024,1024,1),"PNG",out);
+    body="""
+        {"candidates":[{"finishReason":"STOP","content":{"parts":[
+          {"inlineData":{"mimeType":"image/png","data":"%s"}}]}}]}
+        """.formatted(Base64.getEncoder().encodeToString(out.toByteArray()));
+    var result=gpt26().generate(endpoint,new ImageProvider.Request("city","1:1","1K",1,"key","auto",null,null,null,null,List.of(),0));
+    assertEquals(1,result.images().size());
+    var path="/models/"+encoded+":generateContent";
+    assertEquals(List.of(path),com.dreamspace.shared.images.ImageAdapter.bound("I11",model).paths());
+    assertEquals(List.of("https://img.example/Proxy/v1"+path),
+        sent.stream().map(req->req.uri().toString()).toList());
+  }
+
+  private ImageProvider.Endpoint gpt26(String model) {
+    return new ImageProvider.Endpoint("i01","primary","test","openai_images","https://provider.example",
+        "test-secret","gpt-image-2.6-"+model,3000,"gpt_image_26");
+  }
+
+  @ParameterizedTest @CsvSource({"flare,0","sunburst,1","flare,3","sunburst,10"})
+  void gpt26KeepsAllOrderedSlotsWithCorrectPartNamesAndReadsFragmentedBase64(String model,int count) throws Exception {
+    var refs=new ArrayList<ImageProvider.ReferenceImage>();
+    for(int i=0;i<count;i++) refs.add(new ImageProvider.ReferenceImage(samplePng(16+i),"image/png"));
+    byte[] png=samplePng(90);
+    body="{\"data\":[{\"b64_json\":\""+Base64.getEncoder().encodeToString(png)+"\"},{\"url\":\"https://result.example/file\"}]}";
+    var request=new ImageProvider.Request("山景","9:21","4K",2,"key","1632x3808","auto","png",null,null,refs,count);
+    var result=gpt26().generate(gpt26(model),request);
+    assertArrayEquals(png,result.images().getFirst().bytes());
+    assertEquals(2,result.images().size());
+    assertEquals(1,sent.size());
+    assertEquals(count>0?"/v1/images/edits":"/v1/images/generations",sent.getFirst().uri().getPath());
+    var wire=new String(sentBody(),java.nio.charset.StandardCharsets.ISO_8859_1);
+    assertTrue(wire.contains("gpt-image-2.6-"+model));
+    assertTrue(wire.contains("1632x3808"));
+    assertFalse(wire.contains("test-secret"));
+    int start=0;
+    for (var ref:refs) {
+      String field=count==1?"name=\"image\"":"name=\"image[]\"";
+      int location=wire.indexOf(field,start);
+      assertTrue(location>=start);
+      var contents=new String(ref.bytes(),java.nio.charset.StandardCharsets.ISO_8859_1);
+      int fileIndex=wire.indexOf(contents,location);
+      assertTrue(fileIndex>location);
+      start=fileIndex+contents.length();
+    }
+  }
+
+  @ParameterizedTest @CsvSource({"I02,medium,jpeg,1K,1024","I04,auto,png,1K,1024","I05,,png,1K,1024",
+      "I06,high,png,1K,1024","I07,,png,1K,1024","I08,low,png,1K,1024","I09,,png,2K,2048","I10,medium,png,2K,2048"})
+  void publishedProfilesUseTheirOwnWireContract(String code,String quality,String format,String tier,int edge) throws Exception {
+    var cap=com.dreamspace.shared.images.ImageAdapter.preset(code,1);
+    var endpoint=new ImageProvider.Endpoint(code,"primary","test",cap.protocol(),"https://provider.example/v1",
+        "test-secret",cap.model(),3000,cap.adapter());
+    var image=new java.awt.image.BufferedImage(edge,edge,java.awt.image.BufferedImage.TYPE_INT_RGB);
+    var out=new java.io.ByteArrayOutputStream();
+    assertTrue(javax.imageio.ImageIO.write(image,format,out));
+    body="{\"data\":[{\"b64_json\":\""+Base64.getEncoder().encodeToString(out.toByteArray())+"\"}]}";
+    var req=new ImageProvider.Request("city","1:1",tier,1,"key",edge+"x"+edge,quality,format,null,null,List.of(),0);
+    var result=gpt26().generate(endpoint,req);
+    assertEquals("image/"+format,result.images().getFirst().contentType());
+    var wire=new ObjectMapper().readTree(sentBody());
+    assertEquals(quality==null?5:6,wire.size());
+    assertEquals(quality!=null,wire.has("quality"));
+    assertEquals(quality,wire.path("quality").asText(null));
+    assertEquals(format,wire.path("output_format").asText());
+    assertEquals(cap.model(),wire.path("model").asText());
+    assertEquals(edge+"x"+edge,wire.path("size").asText());
+    assertEquals(1,wire.path("n").asInt());
+    assertEquals("city",wire.path("prompt").asText());
+  }
+
+  @ParameterizedTest @CsvSource({
+      "grok-imagine-image,I33,默认","grok-imagine-image-2.0,I33,默认","grok-imagine-image-quality,I33,默认",
+      "seedream-5.0-pro,I33,默认","seedream-5.5,I33,默认","无限制-Seedream-5-Pro,I33,默认",
+      "无限制-Seedream-5-Pro-2K,I34,2K","无限制-Seedream-5.5,I33,默认","无限制-Seedream-5.5-2K,I34,2K",
+      "完全无限制-Qwen-2.1,I33,默认","完全无限制-Z-Image,I33,默认"})
+  void relayUsesOneOutputWithoutInventingSizeOrFormat(String model,String code,String tier) throws Exception {
+    var cap=com.dreamspace.shared.images.ImageAdapter.bound(code,model);
+    var endpoint=new ImageProvider.Endpoint(code,"primary","test",cap.protocol(),"https://provider.example",
+        "test-secret",model,3000,cap.adapter(),code);
+    var blank=new ImageProvider.Request("山景","默认",tier,1,"key","auto",null,null,null,null,List.of(),0);
+    var picture=samplePng(90);
+    body="{\"data\":[{\"b64_json\":\""+Base64.getEncoder().encodeToString(picture)+"\"}]}";
+    assertArrayEquals(picture,gpt26().generate(endpoint,blank).images().getFirst().bytes());
+    assertEquals("/v1/images/generations",sent.getFirst().uri().getPath());
+    assertEquals("Bearer test-secret",sent.getFirst().headers().firstValue("Authorization").orElseThrow());
+    assertTrue(sent.getFirst().headers().firstValue("x-goog-api-key").isEmpty());
+    var wire=new ObjectMapper().readTree(sentBody());
+    assertEquals(3,wire.size());
+    assertEquals(model,wire.path("model").textValue());
+    assertEquals("山景",wire.path("prompt").textValue());
+    assertEquals(1,wire.path("n").intValue());
+    sent.clear();
+    var ref=new ImageProvider.ReferenceImage(picture,"image/png");
+    var edit=new ImageProvider.Request("雨","默认",tier,1,"key","auto",null,null,null,null,ref);
+    body="{\"data\":[{\"url\":\"https://result.example/file\"}]}";
+    assertEquals(14,gpt26().generate(endpoint,edit).images().getFirst().width());
+    assertEquals("/v1/images/edits",sent.getFirst().uri().getPath());
+    String multipart=new String(sentBody(),java.nio.charset.StandardCharsets.UTF_8);
+    assertTrue(multipart.contains(model) && multipart.contains("name=\"image\"; filename=\"input-1.png\""));
+    assertEquals(!model.equals("完全无限制-Z-Image"),multipart.contains("name=\"n\"\r\n\r\n1\r\n"));
+    for (String field:List.of("quality","output_format","size","image[]"))
+      assertFalse(multipart.contains("name=\""+field+"\""));
+    var multi=new ImageProvider.Request("雨","默认",tier,2,"key","auto",null,null,null,null,List.of(),0);
+    assertThrows(IllegalArgumentException.class,()->PublishedImageRequest.build(new ObjectMapper(),endpoint,multi));
+    var refs=new ImageProvider.Request("雨","默认",tier,1,"key","auto",null,null,null,null,List.of(ref,ref),2);
+    assertThrows(IllegalArgumentException.class,()->PublishedImageRequest.build(new ObjectMapper(),endpoint,refs));
+    assertEquals(1,sent.size());
+  }
+
+  @ParameterizedTest @CsvSource({
+      "image, image file too large, 参考图大小不符合上游要求",
+      "image, unsupported image format, 参考图格式或解码异常",
+      "prompt, prompt too long, 提示词超过上游长度限制",
+      "private-field, content moderation, 上游内容审核未通过",
+      "private-field, unclassified, 上游拒绝了请求参数"})
+  void zImageRefusalNamesOnlyKnownFieldsAndNeverPersistsProviderText(String field,String message,String reason) throws Exception {
+    var endpoint=new ImageProvider.Endpoint("I33","primary","test","openai_images","https://provider.example",
+        "test-secret","完全无限制-Z-Image",3000,"relay_image","I33");
+    status=400;
+    body=new ObjectMapper().writeValueAsString(java.util.Map.of("error",java.util.Map.of(
+        "type","invalid_request_error","param",field,"message",message+" private-text https://result.invalid/secret")));
+    var ref=new ImageProvider.ReferenceImage(samplePng(25),"image/png");
+    var edit=new ImageProvider.Request("云","默认","默认",1,"key","auto",null,null,null,null,ref);
+    var failure=assertThrows(HttpImageProvider.PublishedRejection.class,()->gpt26().generate(endpoint,edit));
+    assertFalse(GenerationTaskConsumer.canFailOver(failure));
+    assertEquals(1,sent.size());
+    assertEquals(reason+"（invalid_request_error"+(field.equals("private-field")?"":"，字段 "+field)+"）",failure.detail);
+    assertFalse(failure.toString().contains("private"));
+    assertFalse(failure.toString().contains("secret"));
+  }
+
+  @Test void wrongSizeOrMislabeledResponseIsIndeterminateAfterAcceptance() {
+    var cap=com.dreamspace.shared.images.ImageAdapter.preset("I02",1);
+    var endpoint=new ImageProvider.Endpoint("I02","primary","test",cap.protocol(),"https://provider.example/v1",
+        "test-secret",cap.model(),3000,cap.adapter());
+    for (String fmt:List.of("jpeg","webp","png")) {
+      var req=new ImageProvider.Request("city","1:1","1K",1,"key","1024x1024","low",fmt,null,null,List.of(),0);
+      var failure=assertThrows(HttpImageProvider.ResultRetrievalException.class,()->gpt26().generate(endpoint,req));
+      assertFalse(GenerationTaskConsumer.canFailOver(failure));
+    }
+    assertEquals(3,sent.size());
+  }
+
+  @Test void threeQwenImagesPreserveChunkBoundariesAndProduceRepeatablePayload() throws Exception {
+    var refs=List.of(new ImageProvider.ReferenceImage(samplePng(200),"image/png"),
+        new ImageProvider.ReferenceImage(samplePng(130),"image/png"),new ImageProvider.ReferenceImage(samplePng(100),"image/png"));
+    assertTrue(refs.getFirst().length()>2*48*1024);
+    body="{\"data\":[{\"url\":\"https://result.example/result\"}]}";
+    var q=new ImageProvider.Endpoint("i26","primary","test","bailian_images","https://provider.example/v1",
+        "test-secret","qwen-image-3.0",1000,"qwen_image_3");
+    qwen((uri,timeout)->VALID_PNG).generate(q,new ImageProvider.Request("雪山","1:1","2K",1,"key",
+        "2048x2048",null,null,null,null,refs,3));
+    byte[] bytes=sentBody();
+    assertEquals(bytes.length,sent.getFirst().bodyPublisher().orElseThrow().contentLength());
+    assertArrayEquals(bytes,sentBody());
+    var node=new ObjectMapper().readTree(bytes);
+    assertEquals("qwen-image-3.0",node.path("model").asText());
+    assertEquals(3,node.path("image").size());
+    for(int i=0;i<3;i++) assertEquals("data:image/png;base64,"+Base64.getEncoder().encodeToString(refs.get(i).bytes()),
+        node.path("image").get(i).asText());
+  }
+
+  @ParameterizedTest @CsvSource({"429,rate_limit_exceeded,true","503,ServiceUnavailable,false","400,content_policy_violation,false","429,unknown,false"})
+  void gpt26OnlyRetriesExplicitTemporaryRefusal(int status,String code,boolean retry) {
+    this.status=status;
+    body="{\"error\":{\"code\":\""+code+"\",\"message\":\"sensitive\"}}";
+    Exception failure=assertThrows(Exception.class,()->gpt26().generate(gpt26("flare"),request));
+    assertFalse(failure.toString().contains("sensitive"));
+    assertEquals(1,sent.size());
+    assertEquals(retry,GenerationTaskConsumer.canFailOver(failure));
+  }
+
+  @Test void corruptOrExcessResultsCannotTriggerAnotherGeneration() throws Exception {
+    byte[] png=samplePng(22);
+    png[png.length-1]^=1;
+    var bad="{\"b64_json\":\""+Base64.getEncoder().encodeToString(png)+"\"}";
+    var valid="{\"url\":\"https://result.example/x\"}";
+    for(String rows:List.of(bad,valid+","+valid+","+valid,"{}","{\"url\":\"bad\",\"b64_json\":\"YWJj\"}")) {
+      body="{\"data\":["+rows+"]}";
+      var failure=assertThrows(HttpImageProvider.ResultRetrievalException.class,()->gpt26().generate(gpt26("sunburst"),request));
+      assertFalse(GenerationTaskConsumer.canFailOver(failure));
+    }
+    assertEquals(4,sent.size());
+  }
+
   private ImageProvider.Endpoint endpoint(String protocol, String secret) {
     return new ImageProvider.Endpoint("test", "primary", "test-provider", protocol,
-        "https://provider.example/v1/", secret, "test-model", 1000);
+        "https://provider.example/v1/", secret, "test-model", 1000,"gpt_image_2");
   }
 
   @SuppressWarnings("unchecked") private <T> HttpResponse<T> response(int status, T body) {
@@ -377,5 +709,15 @@ class HttpImageProviderTest {
     when(response.body()).thenReturn(body);
     when(response.headers()).thenReturn(headers);
     return response;
+  }
+
+  @ParameterizedTest @ValueSource(ints={301,302,307,308})
+  void redirectOnGenerationCannotReplayAnAuthenticatedPost(int code) {
+    status=code;
+    var error=assertThrows(HttpImageProvider.ResultRetrievalException.class,
+        ()->provider.generate(endpoint("openai_images","test-secret"), request));
+    assertFalse(GenerationTaskConsumer.canFailOver(error));
+    assertEquals(1,sent.size());
+    assertTrue(fetched.isEmpty());
   }
 }

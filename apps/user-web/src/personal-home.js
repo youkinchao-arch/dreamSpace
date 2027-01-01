@@ -1,3 +1,4 @@
+import { clipTrigger, publicClipUrl } from './video-player.js';
 import { renderArtworkTags } from './artwork-tags.js';
 import { artworkTitle, workSettings, fileDescription, imageMime, downloadWork } from './work-image.js';
 import { errorText, t, h, bindText, bindAttr, getLocale, onLocaleChange, formatDate, formatNumber, displayValue, UiError } from './i18n.js';
@@ -35,7 +36,7 @@ export function galleryCountText({ total, nextCursor, timeFiltered }, loaded, re
   return formatNumber(total);
 }
 
-export function mountPersonalHome({ state, request, signal, showToast, refreshBalance, onEditProfile, onOpenTask, onOpenAuthor, onSelectTag, onUnauthorized }) {
+export function mountPersonalHome({ clips, state, request, signal, showToast, refreshBalance, onEditProfile, onOpenTask, onOpenAuthor, onSelectTag, onUnauthorized }) {
   const byId = id => document.getElementById(id);
   const setCount = read => bindText(byId('gallery-' + view).querySelector('.view-count'), read);
   const gallery = byId('homeGallery');
@@ -87,6 +88,7 @@ export function mountPersonalHome({ state, request, signal, showToast, refreshBa
   }
 
   function closeDetail(restoreFocus = true) {
+    clips?.close();
     selected = null; backdrop.classList.add('hidden');
     byId('creationArtworkTitle').textContent = '';
     renderArtworkTags(byId('creationDetailTags'), {});
@@ -127,12 +129,12 @@ export function mountPersonalHome({ state, request, signal, showToast, refreshBa
     const pending = (async () => {
       const options = { signal: galleryController.signal, cache: 'no-store' };
       const response = item.publicImage ? await request(item.imageUrl, options)
-        : await authorized('/api/user/generation/assets/' + item.assetId + '/download', options);
+        : await authorized('/api/user/generation/assets/' + item.assetId + (item.mediaType==='video'?'/cover':'/download'), options);
       if (!response.ok) throw new UiError('errors.imageDisplay');
       const blob = await response.blob();
       const mime = await imageMime(blob);
       if (version !== generation || token !== state.authToken || signal.aborted) return null;
-      item.contentType = mime;
+      if(item.mediaType!=='video')item.contentType = mime;
       const url = URL.createObjectURL(blob.slice(0, blob.size, mime)); urls.set(item.assetId, url); return url;
     })();
     imageRequests.set(item.assetId, pending);
@@ -149,7 +151,7 @@ export function mountPersonalHome({ state, request, signal, showToast, refreshBa
         try {
           const source = await imageUrl(item, version, token);
           if (!source || !card.isConnected || version !== generation) return;
-          const image = document.createElement('img'); image.src = source; bindAttr(image, 'alt', () => t("profile.generatedImage")); image.decoding = 'async';
+          const image = document.createElement('img'); image.src = source; bindAttr(image, 'alt', () => t(item.mediaType==='video'?'video.preview':"profile.generatedImage")); image.decoding = 'async';
           image.addEventListener('load', () => card.querySelector('.home-image-message')?.classList.add('hidden'), { once: true });
           image.addEventListener('error', () => { image.remove(); const message = card.querySelector('.home-image-message'); if (message) { bindText(message, () => t("common.imageUnavailable")); message.classList.remove('hidden'); } }, { once: true });
           card.querySelector('.home-work-media').append(image);
@@ -175,19 +177,23 @@ export function mountPersonalHome({ state, request, signal, showToast, refreshBa
     }
     for (const item of added) {
       const layout = creationPreviewLayout(item.aspectRatio);
-      const card = document.createElement('button'); card.type = 'button'; card.className = 'home-work'; card.dataset.assetId = item.assetId;
+      const clip=item.mediaType==='video';
+      const card = document.createElement(clip?'div':'button');
+      if (!clip) card.type = 'button';
+      card.className = 'home-work'; card.dataset.assetId = item.assetId;
       card.classList.toggle('home-work-wide', layout.ratio > 1.2);
       card.style.setProperty('--work-ratio', String(layout.ratio)); card.style.setProperty('--work-width', `${layout.width}px`);
-      bindAttr(card, 'aria-label', () => t("profile.viewNamedWork", {p0: String(item.prompt || item.title || t("generation.generatedImage")).slice(0, 60)}));
       card.innerHTML = `<span class="home-work-media"><span class="home-image-message">${h("common.loadingImage")}</span></span><span class="home-work-prompt"></span><span class="home-work-meta"></span>`;
       bindText(card.querySelector('.home-work-prompt'),()=>{const summary=Array.from(item.prompt||t('generation.noPrompt'));return summary.length>80?`${summary.slice(0,80).join('')}…`:summary.join('');});
-      bindText(card.querySelector('.home-work-meta'), () => `${displayValue(item.aspectRatio) || t("generation.noAspectRatio")} · ${item.resolution || t("generation.noSpecifications")}`);
+      bindText(card.querySelector('.home-work-meta'), () => (item.mediaType==='video' ? t('video.type')+' · '+t('video.seconds',{p0:item.durationSeconds})+' · ' : '') + `${displayValue(item.aspectRatio) || t("generation.noAspectRatio")} · ${item.resolution || t("generation.noSpecifications")}`);
       if (item.privateContent || item.published) {
         const badge = document.createElement('span'); badge.className = 'home-work-badge';
         badge.innerHTML = `<i data-lucide="${item.privateContent ? 'lock-keyhole' : 'globe'}" aria-hidden="true"></i>`;
         const label=document.createElement('span');bindText(label,()=>item.privateContent?t('generation.privateContent'):t('profile.published'));badge.append(label);
         card.querySelector('.home-work-media').append(badge);
       }
+      const trigger=clip ? clipTrigger(card.querySelector('.home-work-media'),item,clips) : card;
+      bindAttr(trigger,'aria-label',()=>t("profile.viewNamedWork",{p0:String(item.prompt || item.title || t(clip?'video.type':'generation.generatedImage')).slice(0,60)}));
       gallery.insertBefore(card, before);
       if (observer) observer.observe(card); else thumbQueue.push({ card, item, version, token });
     }
@@ -251,6 +257,8 @@ export function mountPersonalHome({ state, request, signal, showToast, refreshBa
         return;
       }
       const added = sourceItems.map(item => view === 'creations' ? item : ({ assetId: item.id, taskId: null, sessionId: null, assetIndex: 0, prompt: item.publicPrompt, title: item.title, aspectRatio: item.aspectRatio, resolution: item.resolution, imageCount: item.imageCount,
+        modelId: item.modelId, modelName: item.modelName, mediaType:item.mediaType,
+        videoUrl:publicClipUrl(item.id,item.videoUrl),durationSeconds:item.durationSeconds,videoMode:item.videoMode,
         quality: item.quality, outputFormat: item.outputFormat, pixelWidth: item.pixelWidth, pixelHeight: item.pixelHeight,
         tags: item.tags, aiTags: item.aiTags,
         contentType: item.contentType, createdAt: item.publishedAt, publishedAt: item.publishedAt, privateContent: false, published: true, imageUrl: item.imageUrl, publicImage: true }));
@@ -440,18 +448,28 @@ export function mountPersonalHome({ state, request, signal, showToast, refreshBa
   }
 
   async function openDetail(item, trigger) {
-    selected = item; detailTrigger = trigger;
+    clips.stopPreview();
+    selected = item; detailTrigger = trigger.querySelector('.clip-trigger') || trigger;
+    const clip=item.mediaType==='video';
+    backdrop.classList.toggle('is-clip',clip);
     const image = byId('creationDetailImage'); image.removeAttribute('src');
     showMetadata(item);
     bindText(byId('creationDetailPrompt'), () => item.prompt || t("common.noRecords"));
+    bindText(byId('creationDetailModel'), () => item.modelName || t('generation.historicModel'));
+    const billed = !item.publicImage && Number.isSafeInteger(item.taskChargedPoints);
+    byId('creationDetailBilling').classList.toggle('hidden', !billed);
+    bindText(byId('creationDetailCharge'), () => billed ? t('generation.pointsValue', {p0:item.taskChargedPoints}) : '');
     for (const [id, key] of Object.entries({ Ratio: 'ratio', Resolution: 'resolution', Count: 'count', Quality: 'quality', Format: 'outputFormat' })) {
-      bindText(byId('creationDetail' + id), () => workSettings(item)[key]);
+      bindText(byId('creationDetail' + id), () => clip ? ({
+        Ratio:item.aspectRatio,Resolution:item.resolution,Count:t('video.seconds',{p0:item.durationSeconds}),
+        Quality:t('video.mode.'+item.videoMode),Format:'MP4'
+      })[id] : workSettings(item)[key]);
     }
     bindText(byId('creationDetailCreatedAt'), () => date(item.createdAt, true));
     bindText(byId('creationDetailPixels'), () => t("common.reading"));
     byId('creationDetailError').classList.add('hidden');
     byId('creationDetailCopy').disabled = !item.prompt;
-    byId('creationDetailDownload').disabled = true;
+    byId('creationDetailDownload').disabled = !clip;
     byId('creationDetailTask').classList.toggle('hidden', Boolean(item.publicImage));
     const workStatus = byId('creationDetailStatus'); workStatus.replaceChildren();
     bindText(workStatus, () => item.publicImage ? t("profile.detailPublic") : item.privateContent ? t("profile.detailPrivate") : item.published ? t("profile.detailPublished") : t("profile.detailUnpublished"));
@@ -460,8 +478,8 @@ export function mountPersonalHome({ state, request, signal, showToast, refreshBa
     try {
       const source = await imageUrl(item, version, token);
       if (!source || selected !== item || version !== generation) return;
-      image.onload = () => { if (selected === item) bindText(byId('creationDetailPixels'), () => fileDescription(image.naturalWidth, image.naturalHeight, item.contentType)); };
-      image.onerror = () => { if (selected === item) { bindText(byId('creationDetailPixels'), () => t("common.noRecords")); bindText(byId('creationDetailError'), () => t("errors.imageDisplay")); byId('creationDetailError').classList.remove('hidden'); byId('creationDetailDownload').disabled = true; } };
+      image.onload = () => { if (selected === item) bindText(byId('creationDetailPixels'), () => clip?item.pixelWidth+' × '+item.pixelHeight:fileDescription(image.naturalWidth, image.naturalHeight, item.contentType)); };
+      image.onerror = () => { if (selected === item) { bindText(byId('creationDetailPixels'), () => t("common.noRecords")); bindText(byId('creationDetailError'), () => t("errors.imageDisplay")); byId('creationDetailError').classList.remove('hidden'); byId('creationDetailDownload').disabled = !clip; } };
       image.src = source; byId('creationDetailDownload').disabled = false;
     } catch (error) {
       if (selected === item) { bindText(byId('creationDetailPixels'), () => t("common.noRecords")); bindText(byId('creationDetailError'), () => errorText(error)); byId('creationDetailError').classList.remove('hidden'); }
@@ -486,7 +504,11 @@ export function mountPersonalHome({ state, request, signal, showToast, refreshBa
     try { await navigator.clipboard.writeText(selected.prompt); showToast(() => t("generation.promptCopied")); }
     catch { showToast(() => t("errors.copyPrompt")); }
   });
+  listen(byId('creationDetailPlay'), 'click', () => {
+    if(selected?.mediaType==='video')clips.open(selected.assetId,selected.byteSize,false,selected.videoUrl);
+  });
   listen(byId('creationDetailDownload'), 'click', () => {
+    if(selected?.mediaType==='video')return clips.open(selected.assetId,selected.byteSize,true,selected.videoUrl);
     const source = selected && urls.get(selected.assetId); if (!source) return;
     downloadWork(source, 'dream-' + selected.assetId, selected.contentType);
   });
@@ -494,10 +516,10 @@ export function mountPersonalHome({ state, request, signal, showToast, refreshBa
     const item = selected; if (!item) return; closeDetail(false); await onOpenTask(item);
   });
   listen(document, 'keydown', event => {
-    if (backdrop.classList.contains('hidden')) return;
+    if (backdrop.classList.contains('hidden') || document.querySelector('dialog.clip-player[open]')) return;
     if (event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); closeDetail(); }
     if (event.key === 'Tab') {
-      const nodes = [...backdrop.querySelectorAll('button:not(:disabled), [tabindex="0"]')]; const first = nodes[0], last = nodes[nodes.length - 1];
+      const nodes = [...backdrop.querySelectorAll('button:not(:disabled), [tabindex="0"]')].filter(el=>el.getClientRects().length); const first = nodes[0], last = nodes[nodes.length - 1];
       if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
     }

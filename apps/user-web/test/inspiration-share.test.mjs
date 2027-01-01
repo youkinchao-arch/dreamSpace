@@ -104,17 +104,25 @@ test('system share only sends url and distinguishes user cancellation from failu
   assert.equal(await shareAction({},link,true),'manual');
 });
 
-test('both guest actions enter registration before draft creation or reference import', () => {
+test('guest reference import requires authentication, text recreation is editable before sign-in', () => {
   const source = readFileSync(new URL('../src/user-interface.js', import.meta.url), 'utf8');
   const body = source.slice(source.indexOf('function transferToGenerate('),source.indexOf('async function resumeDetailAction('));
   for (const reference of [true,false]) {
     const draft = { prompt:'existing' };
     const state = { selected:0, loggedIn:false, draft };
     const steps = [];
-    const context = { state, checkingAction:null, submitting:false, detailArtworks:[work],
+    const context = { state, checkingAction:null, submitting:false, detailArtworks:[work], upload:{},referenceImportRequest:null,
+      previousDraft:null, supported:{}, changeDraftContext(){}, draftFromWork:()=>({draft:{prompt:work.public_prompt},missing:[]}),
+      applyDraft(){}, showToast(){},
       setAuthMode:mode => steps.push(mode), route:page => steps.push(page),
-      document:{ getElementById:key => ({ focus:() => steps.push(key) }) } };
+      document:{querySelector:()=>({classList:{add(){}}}), getElementById:key => ({classList:{add(){}},append(){},focus:() => steps.push(key) }) } };
     runInNewContext(body + '\ntransferToGenerate(' + reference + ');',context);
+    if (!reference) {
+      assert.equal(state.draft.prompt,work.public_prompt);
+      assert.deepEqual(steps,['generatePrompt']);
+      assert.equal(state.pendingIntent,undefined);
+      continue;
+    }
     assert.equal(state.draft, draft);
     assert.deepEqual({ ...state.pendingIntent }, { type:'artwork', id, action:reference ? 'reference' : 'recreate' });
     assert.deepEqual(steps,['register','login','usernameInput']);

@@ -14,7 +14,7 @@ case "${1:-}" in
   sudo ./install.sh                 首次运行按提示填写 PostgreSQL、Redis、对象存储和管理员初始密码
   sudo ./install.sh --admin-bind 本机内网IPv4  首装时允许管理网访问，默认仅本机
   sudo ./install.sh apply --admin-bind 本机内网IPv4  修改管理站点监听地址，设为 127.0.0.1 可恢复
-  sudo ./install.sh status          核对本机服务、入口、迁移和 Worker 消费
+  sudo ./install.sh status          核对服务、入口、迁移数量、最高版本和 Worker 媒体能力
   sudo ./install.sh apply           应用 /etc/dreamspace/settings.env 的修改
   sudo ./install.sh update          从官方 main 一键升级，同版本只检查
   sudo ./install.sh update --commit 40位提交号  固定版本，多节点使用同一提交
