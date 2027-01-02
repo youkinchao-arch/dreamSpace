@@ -60,7 +60,7 @@ public class ModelTransferController {
         service.audit(actor,action,input.requestId(),digest(file),Map.of("models",data.models().size(),
             "presets",data.templates().size(),"legacy",data.legacy().size(),"tags",data.tags().size()));
         return response.contentType(MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
-            .header(HttpHeaders.CONTENT_DISPOSITION,"attachment; filename=\"dreamspace-models.xlsx\"").body(file);
+            .header(HttpHeaders.CONTENT_DISPOSITION,"attachment; filename=\"mengmoai-models.xlsx\"").body(file);
       }
       var data=workbook.read(input.file(),input.password());
       var hash=digest(input.file());

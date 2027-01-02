@@ -27,7 +27,7 @@ import org.springframework.stereotype.Component;
 /** No client headers, search text or device coordinates cross this boundary. */
 @Component
 class LocationForecast {
-  private static final String IDENTIFIER = "DreamSpace/1.0 (https://github.com/youkinchao-arch/dreamSpace)";
+  private static final String IDENTIFIER = "MengMoAI/1.0 (https://www.mengmoai.com)";
   private static final String COMPACT = "https://api.met.no/weatherapi/locationforecast/2.0/compact";
   private static final int MAX_BYTES = 512_000;
   private final ObjectMapper mapper;

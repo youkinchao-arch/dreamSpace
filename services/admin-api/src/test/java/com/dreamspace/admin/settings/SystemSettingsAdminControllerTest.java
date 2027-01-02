@@ -34,10 +34,11 @@ class SystemSettingsAdminControllerTest {
         "smtp.example.com", 587, "mail@example.com", "", "mail@example.com", "Dream Space", "starttls");
     var result = controller.saveMailSettings(request, new MockHttpServletRequest());
     assertTrue(result.passwordConfigured());
+    assertEquals("梦貘 AI", result.fromName());
     assertFalse(result.toString().contains("already-configured"));
     verify(jdbc).update(contains("encrypted_password=coalesce(?,encrypted_password)"),
         eq("smtp.example.com"), eq(587), eq("mail@example.com"), isNull(), eq("mail@example.com"),
-        eq("Dream Space"), eq("starttls"), eq("unknown"));
+        eq("梦貘 AI"), eq("starttls"), eq("unknown"));
   }
 
   @Test void defaultTemplateRestoreReturnsOfficialTemplateWithoutPersistingUntilSave() {

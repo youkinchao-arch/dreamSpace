@@ -50,7 +50,7 @@ function download(book:Blob) {
   const link=document.createElement('a');
   const url=URL.createObjectURL(book);
   link.href=url;
-  link.download='dreamspace-models-'+new Date().toISOString().slice(0,10)+'.xlsx';
+  link.download='mengmoai-models-'+new Date().toISOString().slice(0,10)+'.xlsx';
   link.click();
   window.setTimeout(()=>URL.revokeObjectURL(url),30000);
 }

@@ -1,4 +1,4 @@
-import { inject, onBeforeUnmount, provide, ref, watchEffect, type InjectionKey, h } from 'vue';
+import { computed, inject, onBeforeUnmount, provide, ref, watchEffect, type InjectionKey, h } from 'vue';
 import { type IconNode } from 'lucide';
 import { createWeather } from './weather/store';
 
@@ -23,10 +23,10 @@ function createWorkspace() {
   const sync = () => { prefersDark.value = media.matches; };
   media.addEventListener('change', sync);
   onBeforeUnmount(() => media.removeEventListener('change', sync));
+  const dark = computed(() => theme.value === 'dark' || (theme.value === 'system' && prefersDark.value));
   watchEffect(() => {
-    const dark = theme.value === 'dark' || (theme.value === 'system' && prefersDark.value);
-    document.body.classList.toggle('theme-dark', dark);
-    document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+    document.body.classList.toggle('theme-dark', dark.value);
+    document.documentElement.style.colorScheme = dark.value ? 'dark' : 'light';
   }, { flush: 'sync' });
   function chooseTheme(next: Theme) {
     theme.value = next;
@@ -38,7 +38,7 @@ function createWorkspace() {
     const choices = thoughts.filter(item => item !== thought.value);
     thought.value = choices[Math.floor(Math.random() * choices.length)];
   }
-  return { theme, chooseTheme, thought, nextThought, weather: createWeather() };
+  return { theme, dark, chooseTheme, thought, nextThought, weather: createWeather() };
 }
 
 const workspace: InjectionKey<ReturnType<typeof createWorkspace>> = Symbol('workspace');

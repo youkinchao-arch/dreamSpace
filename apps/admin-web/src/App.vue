@@ -422,7 +422,7 @@ async function exportUsers() {
   try {
     const blob = await api.exportUsers({ q: userQuery.value, status: userStatus.value, from:userFrom.value, to:userTo.value, page: userPage.value, pageSize: userPageSize.value });
     const url = URL.createObjectURL(blob); const link = document.createElement('a');
-    link.href = url; link.download = `dream-space-users-page-${userPage.value}-${new Date().toISOString().slice(0, 10)}.csv`; link.click(); URL.revokeObjectURL(url);
+    link.href = url; link.download = `mengmoai-users-page-${userPage.value}-${new Date().toISOString().slice(0, 10)}.csv`; link.click(); URL.revokeObjectURL(url);
     showToast('当前页用户已导出。');
   } catch (error) { showToast(error instanceof AdminApiError ? error.message : '用户导出失败。'); }
   finally { userExporting.value = false; }
@@ -837,7 +837,7 @@ watch(contentPageSize, () => { contentPage.value = 1; });
 <template>
   <main v-if="!loggedIn" class="admin-login">
     <section class="login-card">
-      <div class="login-brand"><span class="brand-mark">D</span><span><strong>造梦空间管理台</strong><small>OPERATIONS CONSOLE</small></span></div>
+      <div class="login-brand"><span class="brand-mark" aria-hidden="true"></span><span><strong>梦貘 AI 管理台</strong><small>OPERATIONS CONSOLE</small></span></div>
       <h1>工号登录</h1><p>登录后进入运营管理工作台。</p>
       <form class="login-form" @submit="login">
         <label>工号<input class="input" name="employeeNo" autocomplete="username" required></label>
@@ -851,7 +851,7 @@ watch(contentPageSize, () => { contentPage.value = 1; });
 
   <div v-else class="app-shell" :class="{ 'sidebar-collapsed': sidebarCollapsed, 'theme-dark': darkMode }" @click.self="profileOpen = false">
     <aside class="sidebar">
-      <div class="brand"><span class="brand-mark">D</span><span class="brand-copy"><strong>造梦空间</strong><small>OPERATIONS CONSOLE</small></span></div>
+      <div class="brand"><span class="brand-mark" aria-hidden="true"></span><span class="brand-copy"><strong>梦貘 AI</strong><small>OPERATIONS CONSOLE</small></span></div>
       <nav class="nav" aria-label="管理导航">
         <div class="nav-label">总览</div>
         <button v-for="(item, index) in nav" :key="item[0]" v-show="(index === 0 || index === 1) && canPage(item[0])" class="nav-btn" :class="{ active: page === item[0] }" :title="item[1]" :aria-label="item[1]" @click="page = item[0]"><component :is="navIcons[item[0]]" class="nav-icon" aria-hidden="true"/><span>{{ item[1] }}</span></button>

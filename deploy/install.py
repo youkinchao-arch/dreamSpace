@@ -25,7 +25,7 @@ LOG = Path("/var/log/dreamspace-installer")
 
 
 def arguments(argv):
-    parser = argparse.ArgumentParser(description="造梦空间 Linux 主机管理", allow_abbrev=False)
+    parser = argparse.ArgumentParser(description="梦貘 AI Linux 主机管理", allow_abbrev=False)
     parser.add_argument("action", nargs="?", default="install",
                         choices=["install", "status", "update", "upgrade", "apply", "rollback", "export"])
     parser.add_argument("--commit", type=str.lower, metavar="SHA", help="update 指定官方 main 的完整提交号")
@@ -114,7 +114,7 @@ def export_node(target, config, keys):
 def summary(release, config, keys):
     role = keys["DS_ROLE"]
     commit = json.loads((release / "inventory.json").read_text())["commit"]
-    print(f"\n造梦空间已就绪，角色 {role}，提交 {commit}。")
+    print(f"\n梦貘 AI 已就绪，角色 {role}，提交 {commit}。")
     if "admin-api" in ROLES[role]:
         print("下方工号来自初始配置。已有工号的密码、状态和角色以数据库为准。")
     if "user-api" in ROLES[role]:

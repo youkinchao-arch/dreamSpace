@@ -154,8 +154,10 @@ class WechatLoginControllerTest {
           .andExpect(jsonPath("$.messageKey").value("errors.agreementRequired"))
           .andExpect(header().doesNotExist("Set-Cookie")).andExpect(jsonPath("$.token").doesNotExist());
     }
-    for (var versions : List.of(List.of(), List.of("V1"), List.of("terms:2027-01-01","privacy:2027-01-01","privacy:2027-01-01"),
-        List.of("terms:2027-01-01","privacy:2027-01-01","ai:2026-08-01"))) {
+    for (var versions : List.of(List.of(), List.of("V1"),
+        List.of("terms:2027-01-01","privacy:2027-01-01","ai:2027-01-01"),
+        List.of("terms:2027-01-02","privacy:2027-01-02","privacy:2027-01-02"),
+        List.of("terms:2027-01-02","privacy:2027-01-02","ai:2026-08-01"))) {
       var body=input.deepCopy().set("agreementVersions",json.valueToTree(versions));
       http.perform(post(PATH+"/register").header("Origin",SITE).cookie(cookie).contentType("application/json")
           .content(json.writeValueAsBytes(body))).andExpect(status().isBadRequest())

@@ -10,7 +10,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 /** Evidence of affirmative acceptance of a specific edition, not a claim about reading time. */
 final class RegistrationConsent {
   private RegistrationConsent() {}
-  static final String EDITION = "2027-01-01";
+  static final String EDITION = "2027-01-02";
   static final List<String> DOCUMENTS = List.of("terms:"+EDITION, "privacy:"+EDITION, "ai:"+EDITION);
 
   static void require(JsonNode accepted, JsonNode versions) {

@@ -9,6 +9,7 @@ import WeatherPanel from './WeatherPanel.vue';
 import { cityName, weatherKind } from './weather/cities.js';
 import { weatherIcons } from './weather/icons';
 
+defineProps<{ entrance?: boolean }>();
 const { t, locale } = useI18n({ useScope: 'global' });
 const { thought, nextThought, theme, chooseTheme, weather } = useWorkspace();
 const { city, forecast, pending, indexFailed, failed } = weather;
@@ -37,7 +38,7 @@ const weatherLabel = computed(() => {
 
 <template>
   <div class="workspace-tools" role="group" :aria-label="t('explore.workspaceInfo')">
-    <ToolbarPopover name="thought" :label="quote" :direct="switchIfVisible">
+    <ToolbarPopover name="thought" v-if="!entrance" :label="quote" :direct="switchIfVisible">
       <template #trigger>
         <ToolIcon :icon="Sparkles" />
         <span ref="excerpt" class="thought-excerpt" aria-live="polite">{{ quote }}</span>
@@ -53,8 +54,8 @@ const weatherLabel = computed(() => {
         </button>
       </template>
     </ToolbarPopover>
-    <span class="workspace-divider" aria-hidden="true"></span>
-    <ToolbarPopover name="weather" :label="t('weather.title') + ' · ' + weatherLabel">
+    <span v-if="!entrance" class="workspace-divider" aria-hidden="true"></span>
+    <ToolbarPopover name="weather" v-if="!entrance" :label="t('weather.title') + ' · ' + weatherLabel">
       <template #trigger>
         <ToolIcon :icon="condition ? weatherIcons[condition] : error ? CloudOff : CloudSun" />
         <span class="weather-city" :class="{ chosen: city }">{{ location }}</span>
@@ -64,10 +65,10 @@ const weatherLabel = computed(() => {
       </template>
       <template #default="{ close }"><WeatherPanel @close="close()" /></template>
     </ToolbarPopover>
-    <span class="workspace-divider" aria-hidden="true"></span>
+    <span v-if="!entrance" class="workspace-divider" aria-hidden="true"></span>
     <ToolbarPopover name="language" :label="t('language.choose') + ' · ' + language.name" menu>
       <template #trigger>
-        <ToolIcon :icon="Globe" /><span>{{ language.short }}</span><ToolIcon :icon="ChevronDown" />
+        <ToolIcon :icon="Globe" /><span>{{ entrance ? language.name : language.short }}</span><ToolIcon :icon="ChevronDown" />
       </template>
       <template #default="{ close }">
         <button v-for="item in supportedLocales" :key="item.id" class="language-option" role="menuitemradio"
@@ -78,7 +79,7 @@ const weatherLabel = computed(() => {
       </template>
     </ToolbarPopover>
     <ToolbarPopover name="theme" :label="t('theme.title') + ' · ' + t('theme.' + theme)" menu>
-      <template #trigger><ToolIcon :icon="themeIcons[theme]" /><ToolIcon :icon="ChevronDown" /></template>
+      <template #trigger><ToolIcon :icon="themeIcons[theme]" /><ToolIcon v-if="!entrance" :icon="ChevronDown" /></template>
       <template #default="{ close }">
         <button v-for="mode in themes" :key="mode" class="theme-option" role="menuitemradio"
                 type="button" :aria-checked="mode === theme" @click="chooseTheme(mode); close()">

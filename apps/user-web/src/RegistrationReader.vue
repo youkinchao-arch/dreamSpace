@@ -7,7 +7,7 @@ import zh from './locales/agreements.zh-CN.json';
 import en from './locales/agreements.en.json';
 
 const { t, locale } = useI18n({ useScope: 'global' });
-const edition = '2027-01-01';
+const edition = '2027-01-02';
 const versions = ['terms','privacy','ai'].map(id => id + ':' + edition);
 const documents = computed(() => locale.value === 'en' ? en : zh);
 const dialog = ref<HTMLDialogElement>();
