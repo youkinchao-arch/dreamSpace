@@ -142,7 +142,9 @@ class UserAuthServiceTest {
     assertTrue(result.token() != null && !result.token().isBlank());
     verify(verification).verifyAndConsume("new@example.com", "123456");
     verify(jdbc).update("insert into credit_accounts(user_id) values(?)", registeredId);
-    verify(hashes).put(UserAuthService.SESSION_PREFIX + result.token(), "agreementVersion", "V1");
+    verify(hashes).put(UserAuthService.SESSION_PREFIX + result.token(), "agreementVersion", RegistrationConsent.EDITION);
+    for (String version : RegistrationConsent.DOCUMENTS)
+      verify(jdbc).update("insert into agreement_acceptances(user_id,agreement_version) values(?,?)", registeredId, version);
   }
 
   @Test

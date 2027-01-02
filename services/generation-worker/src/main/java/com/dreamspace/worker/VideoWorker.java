@@ -199,6 +199,7 @@ final class VideoWorker {
   private VideoGateway.Request request(Job j) throws IOException {
     var order=jdbc.queryForMap("""
         select t.prompt,t.reference_count,t.video_parameters->>'role' role,
+          (t.video_parameters->'materials')::text materials,
           p.code,p.version,p.binding::text binding,p.definition::text definition,
           (select m::text from jsonb_array_elements(d.configuration->'modes') m where m->>'id'=?) as choice
         from generation_tasks t join video_publication_versions v
@@ -239,7 +240,12 @@ final class VideoWorker {
         throw new IOException("Reference metadata changed");
       data="data:"+info.contentType()+";base64,"+Base64.getEncoder().encodeToString(bytes);
     }
-    return new VideoGateway.Request(j.mode(),(String)order.get("prompt"),j.ratio(),j.resolution(),j.seconds(),data,profile.models().get(j.mode()));
+    String prompt=(String)order.get("prompt");
+    var counts=order.get("materials")==null?null:
+        json.readValue((String)order.get("materials"),VideoMaterials.Counts.class);
+    var materials=new VideoDispatchMaterials(jdbc,storage,cipher).prepare(j.id(),j.lease(),
+        "text".equals(j.mode())?profile.materials():null,counts,prompt);
+    return new VideoGateway.Request(j.mode(),prompt,j.ratio(),j.resolution(),j.seconds(),data,profile.models().get(j.mode()),materials);
   }
 
   private void submit(Job job) {

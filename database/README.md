@@ -1,6 +1,6 @@
 # PostgreSQL 数据库
 
-要求 PostgreSQL 15+、UTF-8 和 pgcrypto。仅 [migrations](migrations) 是执行目录。按整数版本号升序执行 66 个文件，最高 V69。保留版本间隔及 V20 和 V23 的幂等重复列语句。[历史目录](legacy-migrations/README.md) 中的 SQL 不参加迁移。V15 含显式事务边界。
+要求 PostgreSQL 15+、UTF-8 和 pgcrypto。仅 [migrations](migrations) 是执行目录。按整数版本号升序执行 67 个文件，最高 V70。保留版本间隔及 V20 和 V23 的幂等重复列语句。[历史目录](legacy-migrations/README.md) 中的 SQL 不参加迁移。V15 含显式事务边界。
 
 ## 主机安装
 
@@ -85,3 +85,9 @@ psql -X -v ON_ERROR_STOP=1 -f database/tests/V1_constraints_test.sql
 ## V69 创作与模型迁移
 
 [V69](migrations/V69__media_and_model_management.sql) 是第 66 项迁移。原任务隐私不改写，移除视频强制私密，保留时长、媒体类型与金额约束。增加视频归档和 `models.transfer`，只向超级管理员角色初始化分配。检查凭证只记录文件摘要和站点版本，导入导出审计不保存密码和凭据。升级前停写、备份、演练恢复；升级后管理服务先启动，将 `catalog_upgrade_v69` 中符合条件的预置目录以新版本发布，保留原绑定、节点、价格和历史记录。按[升级顺序](../docs/operations/deployment.md#v69-创作与模型迁移)检查待处理为零，再启用新版消费者。
+
+## V70 视频参考素材与注册协议
+
+[V70](migrations/V70__video_reference_materials.sql) 是第 67 项迁移，从 V69 升级只追加这一项。`video_material_uploads` 记录私有上传的归属、类型和有效期，`video_task_materials` 按顺序关联任务与上传文件或加密外链。`video_worker_capabilities.supports_materials` 默认为 `false`，新版 Worker 在心跳中声明支持。新账号的三份协议沿用 `agreement_acceptances`，不补写既有账号。迁移不改写历史任务、价格或账务。
+
+按[部署与恢复步骤](../docs/operations/deployment.md#v70-视频参考素材与注册协议)停写、排空、备份并验证恢复。由原管理机先升级，核对账本为 67 项、最高版本为 70，确认所有视频 Worker 同版并支持素材后再恢复流量。迁移提交后不能单独切回 V69 程序。

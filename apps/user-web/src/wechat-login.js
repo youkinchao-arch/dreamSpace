@@ -321,7 +321,7 @@ export function mountWechatLogin({signal,context,restore,onSession,onBinding,onC
   signal.addEventListener('abort',leave,{once:true});
   return {
     enter,leave,setEmailBusy,exitBinding,clearNotices,canUseEmail:()=>!busy && !emailBusy && !checkExpiry(),
-    register:({agreementAccepted,invitationCode})=>submitLink('register',{agreementAccepted,invitationCode}),
+    register:({agreementAccepted,agreementVersions,invitationCode})=>submitLink('register',{agreementAccepted,agreementVersions,invitationCode}),
     bind:({email,password},slider)=>submitLink('bind',{email,password,confirmed:true},slider),
     binding:()=>attempt,completeBinding:clearBinding,
     discard() {

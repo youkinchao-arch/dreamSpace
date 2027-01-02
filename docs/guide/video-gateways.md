@@ -2,9 +2,16 @@
 
 [管理员操作](admin.md#发布视频模型) · [部署与恢复](../operations/deployment.md#v64-私密视频) · [请求实现](../../services/generation-worker/src/main/java/com/dreamspace/worker/VideoGateway.java)
 
-## V13 与 V14 文字生视频
+## V13 与 V14 文字和参考素材生视频
 
-以下按中转站文档和本机模拟响应整理，示例不含真实地址和密钥。V13 对应 MiniMax H3（20、30 秒），V14 对应 Muse Video（4–30 整秒）。均只开放文字、单段、720p、16:9 或 9:16。H3 可用独占一行的 `------` 分开两段提示。不上传站内私密素材到公网。
+以下按中转站文档和本机模拟响应整理，示例不含真实地址和密钥。V13 对应 MiniMax H3（20、30 秒），V14 对应 Muse Video（4–30 整秒）。均支持纯文字，输出单段、720p、16:9 或 9:16。H3 可用独占一行的 `------` 分开两段提示。可选素材仅匹配下列精确绑定。使用原文字模式报价，不更改发布版本。添加素材时，在下方示例的 JSON 中追加对应数组（空数组省略）：
+
+| 协议与型号 | 图片数组 | 视频数组 |
+| --- | --- | --- |
+| V13 · `MiniMax-H3-nsfw` | `images`，最多 9 张 | `videos`，最多 3 段 |
+| V14 · `Muse Video 2.0` | `reference_images`，最多 20 张 | `reference_videos`，最多 2 段 |
+
+数组元素是可直接访问的 HTTPS 链接。每类从 1 编号，保持各自的顺序；提示词可写 `@图片1`、`@视频1`。不发送首尾帧字段、站内对象键、账号或报价信息。上传文件只提供 30 分钟内的授权地址，转存后不再有效。直链只检查 URL 和域名，不下载外部文件验证内容。兼容范围依据渠道资料和隔离模拟请求，未做真实计费视频联调。
 
 - 基础地址不含 `/v1`。提交、查单、下载均对原节点使用 `Authorization: Bearer <密钥>`。提交 `POST /v1/videos`，JSON 示例：`{"model":"Muse Video 2.0","prompt":"山间的云缓慢飘动","duration":5,"resolution":"720p","aspect_ratio":"16:9"}`。返回 2xx 和合法顶层 `id` 代表已受理。渠道不提供提交幂等，未确认受理时不自动重发。明确拒绝需 HTTP 400、401、403、404 或 422、有 `error` 对象且无 `id`。
 - 每约 8 秒查 `GET /v1/videos/{id}`，须 200 且 `id` 对应。状态 `queued`、`in_progress` 继续；限流或回执不明退避至最多 45 秒。最多 180 次或 2 小时，先到转核对。`failed`、`cancelled`、`canceled` 确认失败；`completed` 从同一节点 `GET /v1/videos/{id}/content`。忽略回执中的外链，不跟随重定向。

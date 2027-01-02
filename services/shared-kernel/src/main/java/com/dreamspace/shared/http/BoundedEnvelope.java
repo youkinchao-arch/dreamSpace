@@ -1,10 +1,10 @@
-package com.dreamspace.worker;
+package com.dreamspace.shared.http;
 
 import java.io.IOException;
 import java.net.http.HttpResponse;
 import java.util.List;
 
-final class BoundedEnvelope implements HttpResponse.BodySubscriber<byte[]> {
+public final class BoundedEnvelope implements HttpResponse.BodySubscriber<byte[]> {
   private final java.util.concurrent.CompletableFuture<byte[]> result=new java.util.concurrent.CompletableFuture<>();
   private final java.io.ByteArrayOutputStream body=new java.io.ByteArrayOutputStream();
   private java.util.concurrent.Flow.Subscription subscription;

@@ -42,6 +42,7 @@ const auditPage=ref(1);
 const historyMedia=ref<Media>('image');
 function videoModes(entry:Publication) {
   const names:Record<string,string>={text:'文字',single:'单图',first:'首帧'};
+  if (entry.materials) return `文字 · 最多 ${entry.materials.maxImages} 图 / ${entry.materials.maxVideos} 视频`;
   return entry.modes.map(m=>names[m]||m).join(' · ');
 }
 const auditSize=ref(10);

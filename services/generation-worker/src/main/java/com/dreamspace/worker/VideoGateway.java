@@ -1,6 +1,7 @@
 package com.dreamspace.worker;
 
 import com.dreamspace.shared.video.VideoProfile;
+import com.dreamspace.shared.video.VideoMaterials;
 import com.fasterxml.jackson.databind.*;
 import java.io.*;
 import java.net.URI;
@@ -19,7 +20,12 @@ final class VideoGateway {
     VideoProfile profile() { return VideoProfile.protocol(protocol); }
     @Override public String toString() {return "VideoNode["+protocol+"]";}
   }
-  record Request(String mode,String prompt,String ratio,String resolution,int seconds,String dataUri,String model) {
+  record Request(String mode,String prompt,String ratio,String resolution,int seconds,String dataUri,String model,
+                 List<VideoMaterials.Item> materials) {
+    Request {materials=List.copyOf(materials);}
+    Request(String mode,String prompt,String ratio,String resolution,int seconds,String dataUri,String model) {
+      this(mode,prompt,ratio,resolution,seconds,dataUri,model,List.of());
+    }
     Request(String mode,String prompt,String ratio,String resolution,int seconds,String dataUri) {
       this(mode,prompt,ratio,resolution,seconds,dataUri,null);
     }
@@ -51,6 +57,18 @@ final class VideoGateway {
       throw new IOException("Unsupported video mode");
     var builder=api(node,profile.submitPath()).header("Content-Type","application/json");
     var body=json.createObjectNode().put("model",model);
+    if (!request.materials().isEmpty()) {
+      var limits=VideoMaterials.of(node.protocol(),model);
+      if (limits==null || !"text".equals(request.mode())) throw new IOException("Unsupported video references");
+      try { limits.validate(request.materials(),request.prompt()); }
+      catch (IllegalArgumentException invalid) { throw new IOException("Invalid video references"); }
+      boolean muse=VideoProfile.MUSE.equals(node.protocol());
+      for (var item:request.materials()) {
+        if (item.url()==null) throw new IOException("Missing reference link");
+        String field=item.kind().equals("image")?"images":"videos";
+        body.withArray((muse?"reference_":"")+field).add(item.url());
+      }
+    }
     if (profile.videoTasks()) {
       if (!profile.accepts(request.mode(),request.ratio(),request.resolution(),request.seconds()))
         throw new IOException("Unsupported video parameters");

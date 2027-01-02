@@ -54,7 +54,19 @@ def gateway(config, role, release: Path, ports=None):
         public = config[side.upper() + "_PUBLIC_URL"]
         # The site policy must not override the OAuth callback's no-referrer response.
         referrer = "header >Referrer-Policy strict-origin-when-cross-origin"
+        body_limit = """request_body {
+      max_size 52428800
+    }"""
         if side == "user":
+            # Only the authenticated, single-file video reference route accepts up to 100 decimal MB.
+            body_limit = """@video_material path /api/user/generation/video-materials
+    @ordinary not path /api/user/generation/video-materials
+    request_body @video_material {
+      max_size 100000000
+    }
+    request_body @ordinary {
+      max_size 52428800
+    }"""
             referrer = """@wechat_return path /api/user/auth/wechat/callback
   @other_pages not path /api/user/auth/wechat/callback
   header @wechat_return >Referrer-Policy no-referrer
@@ -81,9 +93,7 @@ http://:{port} {{
     }}
   }}
   handle /api/{side}/* {{
-    request_body {{
-      max_size 52428800
-    }}
+    {body_limit}
     route {{
       {origin_settings(public, user_browser_origin(public) if side == "user" else "")}
       reverse_proxy 127.0.0.1:{ports[service]} {{

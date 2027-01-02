@@ -17,6 +17,7 @@ export interface Capability {
 export interface VideoCapability {
   protocol:string; model:string; submitPath:string; queryPath:string;
   models:Record<string,string>; options:Fields; modes:Mode[];
+  materials?:{maxImages:number;maxVideos:number}|null;
 }
 // Keep upstream IDs verbatim. Internal catalog codes have a separate ASCII-only contract.
 export function validModelId(value:string, gemini=false):boolean {
@@ -80,7 +81,7 @@ export interface Assessment {
 }
 export interface Rights { edit:boolean; prices:boolean; priceEdit:boolean; revoke?:boolean; transfer?:boolean }
 export interface Publication {
-  pendingChanges:boolean; maxReferences:number;
+  pendingChanges:boolean; maxReferences:number; materials?:VideoCapability['materials'];
   id:string; modelId:string; draftId:string|null; draftVersion:number|null; draftHead:number|null;
   name:string; version:number; enabled:boolean; available:boolean; reference:boolean; backup:boolean;
   inFlight:number; priceSource:'system'|'independent'; minimum:number|null; resolutions:string[]; modes:string[];
@@ -187,7 +188,9 @@ export function durationSummary(values:string[]) {
 
 export function presetSummary(p:Preset) {
   if (p.videoCapability && taskVideo(p)) return [p.videoCapability.options.resolution.join(' / '),
-    durationSummary(p.videoCapability.modes[0].fields.duration),'文字生视频'].join(' · ');
+    durationSummary(p.videoCapability.modes[0].fields.duration),p.videoCapability.materials
+      ? '文字 / 参考图 '+p.videoCapability.materials.maxImages+' 张 / 参考视频 '+p.videoCapability.materials.maxVideos+' 段'
+      : '文字生视频'].join(' · ');
   if (relayImage(p)) return (p.definition.fields.resolution??[]).map(v=>fieldText('resolution',v,p.media)).join(' / ')+' · 按张制作';
   if (p.binding && p.media==='video') return [p.definition.fields.resolution?.join(' / '),
     ...new Set(p.definition.modes.map(m=>m.fields.duration?.join(' / ')).filter(Boolean).map(d=>d+' 秒'))].filter(Boolean).join(' · ');

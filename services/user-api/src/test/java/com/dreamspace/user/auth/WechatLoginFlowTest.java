@@ -753,13 +753,17 @@ class WechatLoginFlowTest {
     for (String table:List.of("credit_transactions","credit_grants","credit_rewards","user_auth_identities"))
       assertEquals(0,count(table));
     assertEquals(before,redis.keys(UserAuthService.SESSION_PREFIX+"*"));
+    assertEquals(0,count("agreement_acceptances"));
   }
 
   @Test void onlyExplicitRegistrationRecordsAgreementAndReturningWechatSessionsRemainRevocable() {
     enable();
     var signup = register(beginRegistration("website"),true);
+    assertEquals(RegistrationConsent.DOCUMENTS.stream().sorted().toList(),jdbc.queryForList(
+        "select agreement_version from agreement_acceptances where user_id=? and ip is null order by agreement_version",
+        String.class,signup.userId()));
     String registrationKey = UserAuthService.SESSION_PREFIX + signup.token();
-    assertEquals("V1",redis.opsForHash().get(registrationKey,"agreementVersion"));
+    assertEquals(RegistrationConsent.EDITION,redis.opsForHash().get(registrationKey,"agreementVersion"));
     for (String channel : List.of("website","service")) {
       var returning = complete(authorized(channel,"ok"));
       assertEquals(signup.userId(),returning.userId());
@@ -771,7 +775,7 @@ class WechatLoginFlowTest {
       auth.logout(returning.token());
       assertFalse(redis.hasKey(key));
     }
-    assertEquals("V1",redis.opsForHash().get(registrationKey,"agreementVersion"));
+    assertEquals(RegistrationConsent.EDITION,redis.opsForHash().get(registrationKey,"agreementVersion"));
     assertEquals(1,count("users"));
     assertEquals(0,count("credit_transactions"));
   }

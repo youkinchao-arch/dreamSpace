@@ -1,6 +1,6 @@
 # PostgreSQL 字段和外键索引
 
-以下结构来自 PostgreSQL 17 空库执行 66 个活动迁移（最高 V69）后的 public 模式。共 102 张业务与运维表、887 个字段、114 条外键。另有兼容视图 `generation_reference_bindings`，不计入表和字段数。未采集行数据。非空指数据库 NOT NULL 标记，写入时还应核对默认值、索引和检查约束。安装器自己的 `dreamspace_deployment` 与 `dreamspace_schema_history` 不列入下方业务表清单。
+以下结构来自 PostgreSQL 17 空库执行 67 个活动迁移（最高 V70）后的 public 模式。共 104 张业务与运维表、908 个字段、118 条外键。另有兼容视图 `generation_reference_bindings`，不计入表和字段数。未采集行数据。非空指数据库 NOT NULL 标记，写入时还应核对默认值、索引和检查约束。安装器自己的 `dreamspace_deployment` 与 `dreamspace_schema_history` 不列入下方业务表清单。
 
 [业务含义](data-dictionary.md) · [索引和约束原文](../../database/migrations)
 
@@ -1674,6 +1674,25 @@
 
 </details>
 
+<details><summary>video_material_uploads · 10 个字段</summary>
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `id` | uuid | 是 |
+| `user_id` | uuid | 是 |
+| `kind` | text | 是 |
+| `object_key` | text | 是 |
+| `content_type` | text | 是 |
+| `byte_size` | bigint | 是 |
+| `sha256` | character(64) | 是 |
+| `created_at` | timestamp with time zone | 是 |
+| `expires_at` | timestamp with time zone | 是 |
+| `ready` | boolean | 是 |
+
+- `FOREIGN KEY (user_id) REFERENCES users(id)`
+
+</details>
+
 <details><summary>video_pricing_config · 8 个字段</summary>
 
 | 字段 | 类型 | 非空 |
@@ -1758,7 +1777,28 @@
 
 </details>
 
-<details><summary>video_worker_capabilities · 4 个字段</summary>
+<details><summary>video_task_materials · 10 个字段</summary>
+
+| 字段 | 类型 | 非空 |
+| --- | --- | --- |
+| `task_id` | uuid | 是 |
+| `user_id` | uuid | 是 |
+| `legacy_count` | smallint | 是 |
+| `position` | smallint | 是 |
+| `kind` | text | 是 |
+| `upload_id` | uuid | 否 |
+| `encrypted_url` | text | 否 |
+| `delivery_origin` | text | 否 |
+| `grant_hash` | character(64) | 否 |
+| `grant_until` | timestamp with time zone | 否 |
+
+- `FOREIGN KEY (task_id) REFERENCES video_jobs(task_id)`
+- `FOREIGN KEY (task_id, user_id, legacy_count) REFERENCES generation_tasks(id, user_id, reference_count)`
+- `FOREIGN KEY (upload_id, user_id, kind) REFERENCES video_material_uploads(id, user_id, kind)`
+
+</details>
+
+<details><summary>video_worker_capabilities · 5 个字段</summary>
 
 | 字段 | 类型 | 非空 |
 | --- | --- | --- |
@@ -1766,6 +1806,7 @@
 | `ready` | boolean | 是 |
 | `detail` | character varying(96) | 是 |
 | `checked_at` | timestamp with time zone | 是 |
+| `supports_materials` | boolean | 是 |
 
 </details>
 

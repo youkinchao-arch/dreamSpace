@@ -454,6 +454,23 @@ final class Database {
                 AND EXISTS (SELECT FROM permissions WHERE code='models.transfer')
               """), "V69 模型参数、视频隐私、归档或迁移审计结构不完整，请核对迁移账本");
         }
+        if (inventory.stream().anyMatch(entry -> entry.file.equals("V70__video_reference_materials.sql"))) {
+          stage = "V70 视频参考素材核验";
+          require(query(db, """
+              SELECT EXISTS (SELECT FROM pg_attribute WHERE attrelid='video_worker_capabilities'::regclass
+                AND attname='supports_materials' AND attnotnull AND NOT attisdropped)
+                AND (SELECT count(*)=3 FROM pg_constraint WHERE conrelid='video_task_materials'::regclass
+                  AND contype='f' AND convalidated AND confrelid IN
+                  ('video_jobs'::regclass,'generation_tasks'::regclass,'video_material_uploads'::regclass))
+                AND (SELECT count(*)=6 FROM pg_attribute WHERE attrelid='video_task_materials'::regclass
+                  AND NOT attisdropped AND attname IN ('position','grant_hash','grant_until','encrypted_url','delivery_origin','upload_id'))
+                AND EXISTS (SELECT FROM pg_constraint WHERE conrelid='video_task_materials'::regclass
+                  AND contype='u' AND pg_get_constraintdef(oid)='UNIQUE (grant_hash)')
+                AND (SELECT count(*)=7 FROM pg_attribute WHERE attrelid='video_material_uploads'::regclass
+                  AND NOT attisdropped AND attnotnull AND attname IN ('content_type','byte_size','sha256','object_key','user_id','expires_at','ready'))
+                AND to_regclass('public.video_material_expiry') IS NOT NULL
+              """), "V70 视频素材归属、授权或到期清理结构不完整，请核对迁移账本");
+        }
         // "bootstrap" is a management upgrade with an unchanged SQL inventory.
         // Unlike "upgrade", it cannot apply a migration missing from the ledger.
         stage = "管理账号与权限";

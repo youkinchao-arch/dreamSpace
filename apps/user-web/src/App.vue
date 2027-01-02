@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import VideoMaterialPanel from './VideoMaterialPanel.vue';
+import RegistrationReader from './RegistrationReader.vue';
 import SliderChallenge from './SliderChallenge.vue';
 import ArtworkShare from './ArtworkShare.vue';
 import RewardActions from './RewardActions.vue';
@@ -13,12 +15,14 @@ import { mountUserInterface } from './user-interface.js';
 
 const { t } = useI18n({useScope:'global'});
 provideWorkspace();
+const materials = ref<InstanceType<typeof VideoMaterialPanel>>();
+const reader = ref<InstanceType<typeof RegistrationReader>>();
 const slider = ref<InstanceType<typeof SliderChallenge>>();
 const artworkShare = ref<InstanceType<typeof ArtworkShare>>();
 const rewards = ref<InstanceType<typeof RewardActions>>();
 const conversations = ref<InstanceType<typeof MobileConversations>>();
 let dispose: (() => void) | undefined;
-onMounted(() => { dispose = mountUserInterface(conversations.value!, slider.value!, artworkShare.value!, rewards.value!); });
+onMounted(() => { dispose = mountUserInterface(conversations.value!, slider.value!, artworkShare.value!, rewards.value!, reader.value!, materials.value!); });
 onUnmounted(() => { dispose?.(); });
 </script>
 
@@ -281,7 +285,9 @@ onUnmounted(() => { dispose?.(); });
           </div>
           <p id="generationSelectionNotice" class="generation-selection-notice hidden" role="status"></p>
           <div class="composer-footer">
-            <div class="parameter-bar" id="parameterBar" role="group" :aria-label="t('generation.parameters')"></div>
+            <div class="parameter-bar" id="parameterBar" role="group" :aria-label="t('generation.parameters')">
+              <VideoMaterialPanel ref="materials" />
+            </div>
             <div class="composer-actions">
               <span class="cost-label" id="costLabel" aria-live="polite" v-once>{{ t('generation.pricingLoading') }}</span>
               <details id="generationQuoteDetails" class="generation-quote-details hidden">
@@ -347,8 +353,8 @@ onUnmounted(() => { dispose?.(); });
             </div>
           </div>
           <label class="agreement register-only hidden">
-            <input id="agreement" type="checkbox" autocomplete="off" disabled>
-            <span>{{ t('legal.acceptPrefix') }}<button class="agreement-link" type="button" data-legal="legal.terms">{{ t('legal.terms') }}</button>{{ t('legal.comma') }}<button class="agreement-link" type="button" data-legal="legal.privacy">{{ t('legal.privacy') }}</button>{{ t('common.and') }}<button class="agreement-link" type="button" data-legal="legal.aiTerms">{{ t('legal.aiTerms') }}</button>{{ t('legal.period') }}</span>
+            <input id="agreement" type="checkbox" @click="reader?.guard($event)" aria-haspopup="dialog" autocomplete="off" disabled>
+            <span>{{ t('legal.acceptPrefix') }}<button class="agreement-link" type="button" aria-haspopup="dialog" @click.prevent="reader?.open(0)">{{ t('legal.terms') }}</button>{{ t('legal.comma') }}<button class="agreement-link" type="button" aria-haspopup="dialog" @click.prevent="reader?.open(1)">{{ t('legal.privacy') }}</button>{{ t('common.and') }}<button class="agreement-link" type="button" aria-haspopup="dialog" @click.prevent="reader?.open(2)">{{ t('legal.aiTerms') }}</button>{{ t('legal.period') }}</span>
           </label>
           <div class="login-error" id="loginError" role="status" aria-live="polite"></div>
           <button class="action-btn primary login-submit" id="loginSubmit" type="submit" v-once><span data-message="auth.signIn">{{ t('auth.signIn') }}</span></button>
@@ -368,19 +374,7 @@ onUnmounted(() => { dispose?.(); });
     <SliderChallenge ref="slider" />
     <ArtworkShare ref="artworkShare" />
 
-    <div class="legal-backdrop hidden" id="legalBackdrop" role="presentation">
-      <section class="legal-dialog" role="dialog" aria-modal="true" aria-labelledby="legalTitle">
-        <header class="legal-header"><h2 id="legalTitle" v-once><span data-message="legal.title">{{ t('legal.title') }}</span></h2><button class="icon-btn" id="legalClose" type="button" :aria-label="t('legal.close')"><i data-lucide="x" aria-hidden="true"></i></button></header>
-        <div class="legal-content" id="legalContent">
-          <h3>{{ t('legal.scopeTitle') }}</h3><p>{{ t('legal.scope') }}</p>
-          <h3>{{ t('legal.accountTitle') }}</h3><p>{{ t('legal.account') }}</p>
-          <h3>{{ t('legal.contentTitle') }}</h3><p>{{ t('legal.content') }}</p>
-          <h3>{{ t('legal.privacyTitle') }}</h3><p>{{ t('legal.privacyCopy') }}</p>
-          <h3>{{ t('legal.serviceTitle') }}</h3><p>{{ t('legal.service') }}</p>
-          <h3>{{ t('legal.contactTitle') }}</h3><p>{{ t('legal.contact') }}</p>
-        </div>
-      </section>
-    </div>
+    <RegistrationReader ref="reader" />
 
     <div class="image-preview-backdrop hidden" id="imagePreviewBackdrop" role="dialog" aria-modal="true" :aria-label="t('generation.preview')">
       <img id="imagePreviewImage" :alt="t('generation.generatedPreview')">

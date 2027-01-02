@@ -1,6 +1,7 @@
 package com.dreamspace.worker;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.dreamspace.shared.security.PublicDns;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.URI;
@@ -34,6 +35,18 @@ class ImageDnsResolverTest {
     assertEquals(1,calls.get());
   }
 
+  @Test void gptRelayUsesTheSameExactHostAndVirtualRangeRules() throws Exception {
+    var publicIp=ip("8.8.8.8");
+    var resolver=new ImageDnsResolver(host->new InetAddress[]{ip("198.18.0.7")},
+        host->Set.of(publicIp),host->Set.of(publicIp));
+    assertArrayEquals(new InetAddress[]{publicIp},resolver.resolve("img.iooiooi.us"));
+    for(String other:java.util.List.of("other.iooiooi.us","img.iooiooi.us.example","iooiooi.us"))
+      assertThrows(UnknownHostException.class,()->resolver.resolve(other));
+    var mixed=new ImageDnsResolver(host->new InetAddress[]{ip("198.18.0.7"),ip("10.0.0.1")},
+        host->fail("unexpected lookup"),host->fail("unexpected lookup"));
+    assertThrows(UnknownHostException.class,()->mixed.resolve("img.iooiooi.us"));
+  }
+
   @Test void noAgreementUntrustedRecordOrDnsOutageFailsClosed() throws Exception {
     ImageDnsResolver.SystemLookup fake=host->new InetAddress[]{ip("198.18.0.8")};
     ImageDnsResolver.PublicLookup first=host->Set.of(ip("8.8.8.8"));
@@ -57,10 +70,10 @@ class ImageDnsResolverTest {
         {"name":"api.image2pro.top","type":5,"data":"cdn.example."},
         {"name":"cdn.example","type":1,"data":"1.1.1.1"}]}
         """;
-    assertEquals(Set.of(ip("1.1.1.1")),ImageDnsResolver.answers(CDN,json.readTree(valid)));
+    assertEquals(Set.of(ip("1.1.1.1")),PublicDns.answers(CDN,json.readTree(valid)));
     for (String bad:java.util.List.of(valid.replace("1.1.1.1","127.0.0.1"),valid.replace("1.1.1.1","not-an-address"),
         valid.replace("1.1.1.1","08.0.0.1"),valid.replace("cdn.example.","other.example."),
         valid.replace("api.image2pro.top.","other.example."),valid.replace("Status\":0","Status\":2")))
-      assertThrows(IOException.class,()->ImageDnsResolver.answers(CDN,json.readTree(bad)));
+      assertThrows(IOException.class,()->PublicDns.answers(CDN,json.readTree(bad)));
   }
 }

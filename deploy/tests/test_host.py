@@ -196,6 +196,12 @@ class Configuration(unittest.TestCase):
             self.assertEqual("/api/admin/*" in site, role in ("admin", "all"))
             self.assertEqual("/api/user/*" in site, role in ("user", "server", "all"))
             self.assertNotIn("8083", site)
+            with_user = "user-api" in settings.ROLES[role]
+            self.assertEqual("max_size 100000000" in site, with_user)
+            if with_user:
+                self.assertIn("@ordinary not path /api/user/generation/video-materials", site)
+                self.assertIn("request_body @ordinary {\n      max_size 52428800", site)
+                self.assertIn("request_body @video_material {\n      max_size 100000000", site)
             self.assertNotIn(self.cfg["ADMIN_PASSWORD"], site)
             self.assertEqual(bool(site), role != "worker")
             if role in ("all", "admin"):

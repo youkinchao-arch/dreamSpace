@@ -28,6 +28,23 @@ public final class PrivateVideo {
 
   public static ResponseEntity<InputStreamResource> stream(ObjectStorage storage,Map<String,Object> row,UUID id,
                                                            String range,boolean cover,boolean download) {
+    return serve(storage,row,range,cover,download,cover?MediaType.IMAGE_JPEG:MediaType.parseMediaType("video/mp4"),
+        "dream-"+id+(cover?".jpg":".mp4"),false);
+  }
+
+  public static ResponseEntity<InputStreamResource> material(ObjectStorage storage,Map<String,Object> row,String range,boolean head) {
+    String mime=(String)row.get("content_type");
+    String filename=switch(mime) {
+      case "image/png" -> "reference.png";
+      case "image/jpeg" -> "reference.jpg";
+      case "video/mp4" -> "reference.mp4";
+      default -> throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+    };
+    return serve(storage,row,range,false,false,MediaType.parseMediaType(mime),filename,head);
+  }
+
+  private static ResponseEntity<InputStreamResource> serve(ObjectStorage storage,Map<String,Object> row,
+      String range,boolean cover,boolean download,MediaType mime,String filename,boolean head) {
     String key=(String)row.get(cover?"cover_key":"object_key");
     if (key==null || !storage.exists(key)) throw new ResponseStatusException(HttpStatus.NOT_FOUND,"媒体文件不存在");
     long total=((Number)row.get(cover?"cover_size":"byte_size")).longValue();
@@ -42,9 +59,10 @@ public final class PrivateVideo {
     }
     if (range!=null) headers.set(HttpHeaders.CONTENT_RANGE,"bytes "+span.start()+"-"+span.end()+"/"+total);
     headers.setContentLength(span.length());
-    headers.setContentType(cover?MediaType.IMAGE_JPEG:MediaType.parseMediaType("video/mp4"));
+    headers.setContentType(mime);
     headers.setContentDisposition(ContentDisposition.builder(download?"attachment":"inline")
-        .filename("dream-"+id+(cover?".jpg":".mp4")).build());
+        .filename(filename).build());
+    if (head) return ResponseEntity.status(range==null?200:206).headers(headers).build();
     try {
       var source=storage.open(key,span.start(),span.length(),total);
       var bounded=new FilterInputStream(source) {

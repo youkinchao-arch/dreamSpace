@@ -7,6 +7,7 @@ import { invitationFromHash } from '../src/rewards.js';
 import { detailLoginHash } from '../src/inspiration-share.js';
 
 // Exercise the same form handlers as the browser without sending mail or creating users.
+const agreementVersions = ['terms:2027-01-01','privacy:2027-01-01','ai:2027-01-01'];
 const source = readFileSync(new URL('../src/user-interface.js', import.meta.url), 'utf8');
 const template = readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8');
 const start = source.indexOf('const loginModeButton =');
@@ -32,6 +33,7 @@ function form(allow = true, rejectCode = '', pending = '', rejected = '') {
   runInNewContext(source.slice(start, end), {
     history: { replaceState(_, title, hash) { state.hash = hash; } },
     loadSharedWork(id, action) { state.lookup = { id, action }; },
+    reader:{ reset(){}, ready:()=>!state.unread, versions:agreementVersions },
     ...i18n, state, detailLoginHash, invitationFromHash, location:{hash:'#login'}, sessionsStorageKey: '', loginAttempt: 0, lifecycle: new AbortController(),
     slider: {
       cancel() {},
@@ -128,7 +130,7 @@ test('first WeChat signup requires consent and never sends credentials even when
   assert.equal(ui.state.emailBusy,false);
   assert.equal(ui.state.linked,true);
   assert.deepEqual(ui.requests,[{path:'/api/user/auth/wechat/register',
-    body:{agreementAccepted:true,attempt:pending}}]);
+    body:{agreementAccepted:true,agreementVersions,attempt:pending}}]);
   assert.equal(ui.element('verificationCodeRow').classList.hidden,true);
   for (const id of ['passwordHelp','usernameInput','passwordInput','usernameLabel','passwordLabel']) {
     assert.equal(ui.element(id).classList.hidden,true);
@@ -204,7 +206,7 @@ test('new WeChat registration also succeeds with every credential field empty',a
   ui.select('register');
   ui.agreement.checked=true;
   await ui.element('loginForm').listeners.submit({preventDefault(){}});
-  assert.deepEqual(ui.requests[0].body,{agreementAccepted:true,attempt:'c'.repeat(32)});
+  assert.deepEqual(ui.requests[0].body,{agreementAccepted:true,agreementVersions,attempt:'c'.repeat(32)});
   assert.equal(ui.state.linked,true);
 });
 
@@ -256,8 +258,20 @@ test('registration requires an explicit choice and sends it with the verificatio
   await ui.submit();
   assert.deepEqual(ui.requests, [{
     path: '/api/user/auth/register',
-    body: { email: 'user@example.com', password: 'test-password', verificationCode: '123456', agreementAccepted: true }
+    body: { email: 'user@example.com', password: 'test-password', verificationCode: '123456', agreementAccepted: true, agreementVersions }
   }]);
+});
+
+test('a manually toggled checkbox cannot submit before all documents have been read', async () => {
+  for (const pending of ['', 'e'.repeat(32)]) {
+    const ui = form(true, '', pending);
+    ui.select('register');
+    ui.state.unread = true;
+    ui.agreement.checked = true;
+    await ui.submit();
+    assert.equal(ui.requests.length, 0);
+    assert.equal(ui.error.textContent, i18n.t('errors.agreementRequired'));
+  }
 });
 
 test('switching modes clears registration consent and its prompt without blocking login', async () => {

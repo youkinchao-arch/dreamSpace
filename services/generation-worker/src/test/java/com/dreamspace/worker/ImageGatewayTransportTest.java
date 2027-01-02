@@ -245,6 +245,14 @@ class ImageGatewayTransportTest {
     assertArrayEquals(bytes,parts.get("image").getBytes(StandardCharsets.ISO_8859_1));
   }
 
+  @Test void sapiUsesItsAdvertisedGeminiVersionWithoutChangingOtherImageRoutes() {
+    String op=ImageAdapter.geminiPath("gemini-nano-banana-3");
+    assertEquals("/v1beta"+op,com.dreamspace.shared.images.ImageApi.endpoint("https://sapi.nyro.lol/",op).getPath());
+    assertEquals("/v1beta"+op,com.dreamspace.shared.images.ImageApi.endpoint("https://sapi.nyro.lol/v1beta",op).getPath());
+    assertEquals("/v1"+op,com.dreamspace.shared.images.ImageApi.endpoint("https://images.example.com",op).getPath());
+    assertEquals("/v1/images/generations",com.dreamspace.shared.images.ImageApi.endpoint("https://sapi.nyro.lol","/images/generations").getPath());
+  }
+
   @Test void geminiKeepsTheEncodedPathApiHeaderAndBase64Parts() throws Exception {
     var bytes=picture(760);
     var model="测试 模型";

@@ -39,6 +39,18 @@ class GeminiResponseTest {
     }) assertThrows(IOException.class, () -> parse(body));
   }
 
+  @Test void acceptsSignedPartsButNeverReturnsIntermediateImages() throws Exception {
+    String preview=INLINE.replace("{\"inlineData\"", "{\"thought\":true,\"inlineData\"");
+    String signed=INLINE.replace("}}", ",\"displayName\":\"unused\"},\"thoughtSignature\":\"opaque\"}");
+    String actual=signed.replace("iQ==","iQA=");
+    assertArrayEquals(new byte[]{(byte)137,0},parse(result(preview+","+actual)));
+    assertArrayEquals(new byte[]{(byte)137,0},parse(result(actual.replace("inlineData","inline_data")
+        .replace("mimeType","mime_type").replace("thoughtSignature","thought_signature"))));
+    assertThrows(IOException.class,()->parse(result(preview)));
+    assertThrows(IOException.class,()->parse(result(signed+","+actual)));
+    assertThrows(IOException.class,()->parse(result(signed).replace("\"mimeType\":","\"mime_type\":\"image/png\",\"mimeType\":")));
+  }
+
   @Test void checksDecodedDimensionsAgainstResolutionAndRatio() throws Exception {
     var bytes = new ByteArrayOutputStream();
     ImageIO.write(new BufferedImage(1000, 500, BufferedImage.TYPE_INT_RGB), "png", bytes);

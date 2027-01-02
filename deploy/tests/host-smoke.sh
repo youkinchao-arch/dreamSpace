@@ -63,12 +63,14 @@ check_host() {
   test "$(psql -XAtc 'select count(*) from generation_image_receipts')" = 0
   test "$(psql -XAtc 'select count(*) from generation_task_references')" = 0
   test "$(psql -XAtc 'select count(*) from generation_reference_bindings')" = 0
-  test "$(psql -XAtc 'select max(version) from dreamspace_schema_history')" = 69
+  test "$(psql -XAtc 'select max(version) from dreamspace_schema_history')" = 70
+  test "$(psql -XAtc 'select count(*) from video_task_materials')" = 0
+  test "$(psql -XAtc 'select count(*) from video_material_uploads')" = 0
   test "$(psql -XAtc 'select count(*) from catalog_upgrade_v69 where completed_at is null')" = 0
   test "$(psql -XAtc 'select count(*) from video_publications')" = 0
   # The native runner installs FFmpeg. Probe the actual systemd worker, not the runner's PATH.
   test "$(psql -XAtc "SELECT count(*) FROM video_worker_capabilities
-    WHERE ready AND checked_at > now() - interval '90 seconds'")" = 1
+    WHERE ready AND supports_materials AND checked_at > now() - interval '90 seconds'")" = 1
   test "$(psql -XAtc 'select count(*) from credit_transactions')" = 0
   test "$(psql -XAtc 'select count(*) from generation_tag_analyses')" = 0
   test "$(psql -XAtc 'select count(*) from model_presets where version=1')" = 44

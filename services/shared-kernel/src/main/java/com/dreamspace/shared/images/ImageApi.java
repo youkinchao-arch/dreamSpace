@@ -35,6 +35,11 @@ public final class ImageApi {
   public static URI endpoint(String url, String operation) {
     String prefix=base(url);
     if (prefix.isEmpty()) throw new IllegalArgumentException("Image API address required");
+    // The SAPI relay advertises the native Gemini image operation under v1beta.
+    // Its OpenAI image operations and other gateways keep their own API version.
+    if ("https://sapi.nyro.lol/v1".equals(prefix)
+        && operation.startsWith("/models/") && operation.endsWith(":generateContent"))
+      prefix="https://sapi.nyro.lol/v1beta";
     return URI.create(prefix + operation);
   }
 }

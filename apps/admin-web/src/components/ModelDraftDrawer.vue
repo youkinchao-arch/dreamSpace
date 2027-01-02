@@ -145,7 +145,8 @@ function paths(url:string) {
   if(!base) return ['请填写有效的基础地址，勿包含接口路径、账号或查询参数。'];
   return cfg.modes.flatMap(({id})=>{
     const path=(id==='reference'?cap.paths[1]:null)??cap.paths[0];
-    return [(id==='reference'?'参考图':'文生图')+' · '+base+path];
+    const prefix=cap.protocol==='gemini_images' && base==='https://sapi.nyro.lol/v1' ? base+'beta' : base;
+    return [(id==='reference'?'参考图':'文生图')+' · '+prefix+path];
   });
 }
 watch([()=>cfg.provider,()=>cfg.protocol],()=>{primaryKey.value='';backupKey.value='';});
@@ -395,7 +396,8 @@ onBeforeUnmount(()=>{
           <div class="md-split"><strong>{{preset.sourceName}}</strong><span class="md-chip" :class="{'md-supported':cap||videoCap}">{{cap||videoCap?(adjustments?'需调整规格':'可配置启用'):'待接入 · 仅可试算'}}</span></div>
           <p>{{describePreset(preset)}} · {{presetSummary(preset)}}</p>
           <p v-if="relayImage(preset)">文生图按已开放的规格制作，单图编辑由模型决定尺寸。多张依次制作，按审核通过的张数扣点。</p>
-          <p v-else-if="taskVideo(preset)">仅支持文字生视频，横屏或竖屏，每次 1 段。{{videoCap?.modes[0].note}}</p>
+          <template v-else-if="taskVideo(preset)"><p>文字生视频，横屏或竖屏，每次 1 段。{{videoCap?.modes[0].note}}</p>
+          <p v-if="videoCap?.materials">可选最多 {{videoCap.materials.maxImages}} 张参考图和 {{videoCap.materials.maxVideos}} 段参考视频，沿用所选时长价格。支持公网 HTTPS 直链；站内上传需配置公网 HTTPS 入口，支持 PNG / JPEG（10 MB）和 MP4（100 MB）。不支持独立首尾帧。</p></template>
           <p v-else-if="cap">{{cfg.fields.ratio?.length}} 种画幅 · 可选 {{cfg.fields.count?.join('、')}} 张输出。预览和启用仅校验本站配置，未调用渠道。</p>
           <p v-else-if="videoCap && preset.binding">一次制作 1 段。具体画幅、时长和素材限制见参数设置。</p>
           <p v-else-if="videoCap">一次制作 1 段。素材限 1 张 PNG / JPEG，最多 10 MB，16:9 或 9:16。仅适用于支持异步查单、同源下载及有效期回执的兼容渠道。</p>
@@ -489,6 +491,7 @@ onBeforeUnmount(()=>{
         <p v-for="path in paths(cfg.primary.url)" :key="path" class="mono md-path">{{path}}</p>
         <template v-if="videoCap">
           <p v-for="m in cfg.modes" :key="m.id">{{modeName(preset,m.id)}} · {{videoCap.models[m.id]}} · {{durationSummary(m.fields.duration)}} · {{m.fields.ratio.join(' / ')}}</p>
+          <p v-if="videoCap.materials">可选参考：图片 ≤ {{videoCap.materials.maxImages}} 张 · 视频 ≤ {{videoCap.materials.maxVideos}} 段 · 不另加价</p>
           <p>{{cfg.fields.resolution.join(' / ')}} · 1 段 · 审核通过后扣点</p>
         </template>
         <p v-else>{{cfg.fields.resolution.join(' / ')}} · {{cfg.fields.quality?.join('、')||'固定质量'}} · {{cfg.fields.format?.join('、')||cap?.fixedFormat||d.protocolLabel}}</p>

@@ -95,10 +95,8 @@ public class WechatLoginController {
     config.requireOrigin(http.getHeader(HttpHeaders.ORIGIN));
     // Validate JSON types before claiming the pending login. Jackson's default scalar
     // conversions must never count a string or number as explicit agreement.
-    JsonNode consent = body.path("agreementAccepted");
-    if (!consent.isBoolean() || !consent.booleanValue())
-      throw new UserAuthService.AgreementRequiredException();
-    validateForm(body,"attempt","agreementAccepted","invitationCode");
+    RegistrationConsent.require(body.path("agreementAccepted"), body.path("agreementVersions"));
+    validateForm(body,"attempt","agreementAccepted","agreementVersions","invitationCode");
     JsonNode invitation = body.path("invitationCode");
     if (!invitation.isMissingNode() && !invitation.isNull() && !invitation.isTextual())
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"邀请码无效，请修改或清空后继续");
