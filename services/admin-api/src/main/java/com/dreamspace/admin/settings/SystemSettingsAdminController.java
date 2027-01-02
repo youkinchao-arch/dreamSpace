@@ -1,5 +1,6 @@
 package com.dreamspace.admin.settings;
 
+import com.dreamspace.shared.config.SiteBrand;
 import com.dreamspace.shared.security.CredentialCipher;
 import jakarta.mail.internet.InternetAddress;
 import java.nio.charset.StandardCharsets;
@@ -38,10 +39,10 @@ public class SystemSettingsAdminController {
   public SystemSettingsAdminController(JdbcTemplate jdbc,
       @Value("${dream-space.admin.credential-encryption-key:}") String activeKey,
       @Value("${dream-space.admin.credential-encryption-key-previous:}") String previousKeys,
-      @Value("${dream-space.site-name:造梦空间}") String siteName) {
+      @Value("${dream-space.site-name:}") String siteName) {
     this.jdbc = jdbc;
     this.cipher = new CredentialCipher(activeKey, previousKeys);
-    this.siteName = siteName == null || siteName.isBlank() ? "造梦空间" : siteName.trim();
+    this.siteName = SiteBrand.displayName(siteName, SiteBrand.NAME);
   }
 
   @GetMapping("/mail")
@@ -49,7 +50,7 @@ public class SystemSettingsAdminController {
     Map<String,Object> row = jdbc.queryForMap("select smtp_host,smtp_port,smtp_username,encrypted_password,from_email,from_name,tls_mode,updated_at from system_mail_settings where id=1");
     return new MailSettingsResponse(text(row.get("smtp_host")), ((Number) row.get("smtp_port")).intValue(),
         text(row.get("smtp_username")), row.get("encrypted_password") != null,
-        text(row.get("from_email")), text(row.get("from_name")), text(row.get("tls_mode")), text(row.get("updated_at")));
+        text(row.get("from_email")), SiteBrand.displayName(text(row.get("from_name")), siteName), text(row.get("tls_mode")), text(row.get("updated_at")));
   }
 
   @PutMapping("/mail")
@@ -66,7 +67,7 @@ public class SystemSettingsAdminController {
         encrypted_password=coalesce(?,encrypted_password),from_email=?,from_name=?,tls_mode=?,updated_by=?,updated_at=now()
         where id=1
         """, request.host().trim(), request.port(), safe(request.username()), encrypted,
-        request.fromEmail().trim(), safe(request.fromName()), request.tlsMode(), actor(http));
+        request.fromEmail().trim(), SiteBrand.displayName(request.fromName(), siteName), request.tlsMode(), actor(http));
     return mailSettings();
   }
 
@@ -141,7 +142,7 @@ public class SystemSettingsAdminController {
     properties.put("mail.smtp.ssl.enable", Boolean.toString("ssl".equals(request.tlsMode())));
     properties.put("mail.smtp.starttls.enable", Boolean.toString("starttls".equals(request.tlsMode())));
     properties.put("mail.smtp.starttls.required", Boolean.toString("starttls".equals(request.tlsMode())));
-    return new MailTransport(sender, request.fromEmail().trim(), request.fromName().trim());
+    return new MailTransport(sender, request.fromEmail().trim(), SiteBrand.displayName(request.fromName(), siteName));
   }
 
   private String savedPassword() {

@@ -7,14 +7,18 @@ import RewardActions from './RewardActions.vue';
 import AccountCenter from './AccountCenter.vue';
 import MobileConversations from './MobileConversations.vue';
 import WorkspaceToolbar from './WorkspaceToolbar.vue';
+import BrandSeal from './BrandSeal.vue';
+import DreamEntrance from './entrance/DreamEntrance.vue';
 import { provideWorkspace, ToolIcon } from './workspace';
-import { ChevronDown, MessageCircle, SquarePen, X } from 'lucide';
+import { ChevronDown, Eye, EyeOff, MessageCircle, SquarePen, X } from 'lucide';
 import { useI18n } from 'vue-i18n';
 import { onMounted, onUnmounted, ref } from 'vue';
 import { mountUserInterface } from './user-interface.js';
 
 const { t } = useI18n({useScope:'global'});
 provideWorkspace();
+const entrance = ref<InstanceType<typeof DreamEntrance>>();
+const showPassword = ref(false);
 const materials = ref<InstanceType<typeof VideoMaterialPanel>>();
 const reader = ref<InstanceType<typeof RegistrationReader>>();
 const slider = ref<InstanceType<typeof SliderChallenge>>();
@@ -22,14 +26,22 @@ const artworkShare = ref<InstanceType<typeof ArtworkShare>>();
 const rewards = ref<InstanceType<typeof RewardActions>>();
 const conversations = ref<InstanceType<typeof MobileConversations>>();
 let dispose: (() => void) | undefined;
-onMounted(() => { dispose = mountUserInterface(conversations.value!, slider.value!, artworkShare.value!, rewards.value!, reader.value!, materials.value!); });
+onMounted(() => {
+  dispose = mountUserInterface(
+    conversations.value!, slider.value!, artworkShare.value!, rewards.value!, reader.value!, materials.value!,
+    (page: 'home' | 'login' | 'register' | null, fromHome = false) => {
+      showPassword.value = false;
+      entrance.value!.show(page, fromHome);
+    }, entrance.value!.setAccount
+  );
+});
 onUnmounted(() => { dispose?.(); });
 </script>
 
 <template>
 <div class="app" id="app">
     <nav class="primary-nav" id="primaryNav" :aria-label="t('navigation.main')">
-      <button class="brand-mark" type="button" :aria-label="t('navigation.backToExplore')" data-route="inspiration"></button>
+      <button class="brand-mark" type="button" :aria-label="t('navigation.backToExplore')" data-route="inspiration"><BrandSeal /></button>
       <div class="nav-stack">
         <button class="nav-btn active" type="button" data-route="inspiration"><i data-lucide="house" aria-hidden="true"></i><span>{{ t('navigation.explore') }}</span></button>
         <button class="nav-btn" type="button" data-route="generate"><i data-lucide="sparkles" aria-hidden="true"></i><span>{{ t('navigation.create') }}</span></button>
@@ -312,16 +324,10 @@ onUnmounted(() => { dispose?.(); });
       </section>
     </main>
 
-    <main class="page login-page hidden" id="loginPage">
-      <section class="login-visual" :aria-label="t('brand.artwork')">
-        <div class="login-scene" aria-hidden="true"></div>
-        <div class="login-brand"><span class="brand-mark"></span><span class="login-brand-copy"><strong>{{ t('brand.title') }}</strong><small>AI IMAGE STUDIO</small></span></div>
-        <div class="login-quote"><strong>{{ t('brand.authTagline') }}</strong><span>CREATE BEYOND IMAGINATION · 2026</span></div>
-      </section>
-      <section class="login-form-wrap">
-        <button class="icon-btn login-close" id="loginClose" type="button" :aria-label="t('auth.close')"><i data-lucide="x" aria-hidden="true"></i></button>
+    <div class="login-page hidden" id="loginPage">
+      <DreamEntrance ref="entrance">
         <form novalidate class="login-form" id="loginForm">
-          <h1 id="loginTitle" v-once><span data-message="auth.loginTitle">{{ t('auth.loginTitle') }}</span></h1>
+          <h1 id="loginTitle" tabindex="-1" v-once><span data-message="auth.loginTitle">{{ t('auth.loginTitle') }}</span></h1>
           <p class="login-subtitle" id="loginSubtitle" v-once><span data-message="auth.loginCopy">{{ t('auth.loginCopy') }}</span></p>
           <div class="wechat-pending hidden" id="wechatPending">
             <p role="status">{{ t('auth.wechatPending') }}</p>
@@ -340,7 +346,13 @@ onUnmounted(() => { dispose?.(); });
             <div class="code-row"><input class="form-input" id="verificationCodeInput" inputmode="numeric" autocomplete="one-time-code" maxlength="6"><button class="action-btn code-btn" id="sendVerificationButton" type="button" v-once><span data-message="auth.sendCode">{{ t('auth.sendCode') }}</span></button></div>
           </div>
           <label class="form-label" for="passwordInput" id="passwordLabel" v-once><span data-message="auth.password">{{ t('auth.password') }}</span></label>
-          <input class="form-input" id="passwordInput" type="password" autocomplete="current-password">
+          <div class="password-control">
+            <input class="form-input" id="passwordInput" :type="showPassword ? 'text' : 'password'" autocomplete="current-password">
+            <button type="button" class="iconButton" :aria-label="t(showPassword ? 'landing.hidePass' : 'landing.show')"
+                    @click="showPassword = !showPassword">
+              <ToolIcon :icon="showPassword ? EyeOff : Eye" />
+            </button>
+          </div>
           <p class="password-help register-only hidden" id="passwordHelp">{{ t('auth.passwordHintPeriod') }}</p>
           <div class="register-only hidden" id="invitationRow">
             <label class="form-label" for="invitationInput">{{ t('auth.invitationCode') }}</label>
@@ -368,8 +380,8 @@ onUnmounted(() => { dispose?.(); });
           </div>
           <p id="wechatFeedback" class="wechat-feedback hidden" role="status" tabindex="-1" v-once></p>
         </form>
-      </section>
-    </main>
+      </DreamEntrance>
+    </div>
 
     <SliderChallenge ref="slider" />
     <ArtworkShare ref="artworkShare" />

@@ -422,7 +422,7 @@ body .app-shell main.page.content-workspace.content-workspace-has-detail > .task
 #app .sidebar { width: 216px; padding: 18px 12px; background: #15211e; border-right: 1px solid #263632; }
 #app .content-shell { margin-left: 216px; }
 #app .brand { padding: 4px 10px 18px; border-bottom-color: #2b3b36; }
-#app .brand-mark { width: 32px; height: 32px; border-radius: 8px; background: #d7eee8; color: #145a4d; }
+#app .brand-mark { width: 32px; height: 32px; flex: none; border-radius: 9px; background: url("/favicon.svg?v=mengmo-1") center / contain no-repeat; }
 #app .nav { padding-top: 14px; gap: 2px; }
 #app .nav-btn { height: 38px; border-radius: 7px; color: #aebdb8; font-size: 13px; }
 #app .nav-btn:hover { background: #21322d; color: #fff; }

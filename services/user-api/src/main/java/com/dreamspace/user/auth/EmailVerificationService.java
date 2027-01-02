@@ -1,5 +1,6 @@
 package com.dreamspace.user.auth;
 
+import com.dreamspace.shared.config.SiteBrand;
 import com.dreamspace.shared.security.CredentialCipher;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -56,11 +57,11 @@ public class EmailVerificationService {
       StringRedisTemplate redis,
       @Value("${ADMIN_CREDENTIAL_ENCRYPTION_KEY:}") String activeKey,
       @Value("${ADMIN_CREDENTIAL_ENCRYPTION_KEY_PREVIOUS:}") String previousKeys,
-      @Value("${dream-space.site-name:造梦空间}") String siteName) {
+      @Value("${dream-space.site-name:}") String siteName) {
     this.jdbc = jdbc;
     this.redis = redis;
     this.cipher = new CredentialCipher(activeKey, previousKeys);
-    this.siteName = siteName == null || siteName.isBlank() ? "造梦空间" : siteName.trim();
+    this.siteName = SiteBrand.displayName(siteName, SiteBrand.NAME);
   }
 
   public void send(String email, String clientIp) {
@@ -168,7 +169,7 @@ public class EmailVerificationService {
     try {
       var message = sender.createMimeMessage();
       var helper = new MimeMessageHelper(message, true, StandardCharsets.UTF_8.name());
-      helper.setFrom(fromEmail, String.valueOf(settings.getOrDefault("from_name", siteName)));
+      helper.setFrom(fromEmail, SiteBrand.displayName((String) settings.get("from_name"), siteName));
       helper.setTo(recipient);
       if (binding) {
         helper.setSubject(render("{{site_name}} · 绑定邮箱验证码 / Link your email", code, false));

@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: Dream Space Internal API Contract
+  title: MengMo AI Internal API Contract
   version: 0.1.0
   description: Business endpoints are added only with their MVP work package.
 paths:
@@ -3693,7 +3693,7 @@ components:
       uniqueItems: true
       minItems: 3
       maxItems: 3
-      items: { enum: ['terms:2027-01-01', 'privacy:2027-01-01', 'ai:2027-01-01'] }
+      items: { enum: ['terms:2027-01-02', 'privacy:2027-01-02', 'ai:2027-01-02'] }
     VideoMaterial:
       type: object
       additionalProperties: false

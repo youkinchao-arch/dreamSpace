@@ -55,7 +55,7 @@ class LocationForecastTest {
     assertEquals("https://api.met.no/weatherapi/locationforecast/2.0/compact?lat=39.91&lon=116.40",
         request.uri().toString());
     assertEquals(MODIFIED, request.headers().firstValue("If-Modified-Since").orElseThrow());
-    assertTrue(request.headers().firstValue("User-Agent").orElseThrow().contains("github.com/youkinchao-arch/dreamSpace"));
+    assertEquals("MengMoAI/1.0 (https://www.mengmoai.com)", request.headers().firstValue("User-Agent").orElseThrow());
     assertEquals("gzip", request.headers().firstValue("Accept-Encoding").orElseThrow());
     assertEquals(4, request.headers().map().size());
     var refreshed = client.parse(304, headers, new byte[0], first, now + 2200);

@@ -31,7 +31,7 @@ class UserAdminControllerTest {
         "frozen_points", 0, "generation_count", 2, "approved_image_count", 1, "created_at", "2026-11-24T00:00:00Z")));
     mvc.perform(get("/api/admin/users/export?page=1&pageSize=20").header("Authorization","Bearer ok"))
         .andExpect(status().isOk()).andExpect(header().string("Content-Type", org.hamcrest.Matchers.containsString("text/csv")))
-        .andExpect(header().string("Content-Disposition", org.hamcrest.Matchers.containsString("dream-space-users.csv")))
+        .andExpect(header().string("Content-Disposition", org.hamcrest.Matchers.containsString("mengmoai-users.csv")))
         .andExpect(content().string(org.hamcrest.Matchers.containsString("'=formula@example.com")));
   }
   @Test void emailLessAccountsOnlyAcceptExplicitStatusChanges() throws Exception {

@@ -46,26 +46,13 @@
     .page { min-height: 100vh; padding-left: var(--nav-width); }
 
     .brand-mark {
-      width: 34px;
-      height: 34px;
-      display: grid;
-      place-items: center;
-      position: relative;
-      color: var(--primary);
-      border: 0;
-      padding: 0;
-      background: transparent;
-      cursor: pointer;
+      width: 34px; height: 34px; border: 0; padding: 0; cursor: pointer;
+      color: #221c38; background: transparent;
     }
-    .brand-mark::before, .brand-mark::after {
-      content: "";
-      position: absolute;
-      width: 20px;
-      height: 20px;
-      background: currentColor;
-      clip-path: polygon(50% 0, 61% 39%, 100% 50%, 61% 61%, 50% 100%, 39% 61%, 0 50%, 39% 39%);
+    .brand-mark svg { display: block; width: 100%; height: 100%; }
+    body.theme-dark .brand-mark {
+      color: #fbdba6; background: #1c1735; border-radius: 28%; padding: 1px;
     }
-    .brand-mark::after { width: 11px; height: 11px; color: #1f2b2a; transform: translate(10px, -9px); }
 
     .primary-nav {
       position: fixed;
@@ -607,29 +594,7 @@
     .composer-footer .cost-label { margin-left: 0; }
     @keyframes pulse-progress { from { transform: translateX(-30%); } to { transform: translateX(70%); } }
 
-    .login-page { padding-left: 0; display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(420px, .8fr); background: var(--surface); }
-    .login-visual { min-height: 100vh; position: relative; overflow: hidden; isolation: isolate; background: #08151d; }
-    .login-scene { position: absolute; inset: -6%; z-index: -3; background: url("/assets/inspiration/photography-08.webp") center 48% / cover no-repeat; filter: saturate(.92) contrast(1.08); animation: login-drift 20s cubic-bezier(.45,0,.55,1) infinite alternate; }
-    .login-visual::before { content: ""; position: absolute; inset: 0; z-index: -2; background: rgba(3,13,21,.34); box-shadow: inset 0 0 180px rgba(2,9,14,.62); }
-    .login-visual::after { content: ""; position: absolute; left: 36px; right: 36px; bottom: 28px; height: 1px; z-index: -1; background: rgba(255,255,255,.28); transform-origin: left; animation: login-progress 12s linear infinite; }
-    @keyframes login-drift { from { transform: scale(1.02) translate3d(-1.5%, 0, 0); } to { transform: scale(1.12) translate3d(1.5%, -1.5%, 0); } }
-    @keyframes login-progress { from { transform: scaleX(.08); opacity: .35; } to { transform: scaleX(1); opacity: .8; } }
-    .login-brand { position: absolute; top: 32px; left: 36px; display: flex; align-items: center; gap: 12px; color: white; font-size: 16px; font-weight: 500; text-shadow: 0 2px 16px rgba(0,0,0,.22); }
-    .login-brand .brand-mark { color: white; }
-    .login-brand-copy { display: grid; gap: 3px; line-height: 1; }
-    .login-brand-copy small { color: rgba(255,255,255,.66); font-size: 9px; }
-    .login-quote { position: absolute; left: 42px; bottom: 62px; color: white; max-width: 520px; text-shadow: 0 3px 24px rgba(0,0,0,.36); }
-    .login-quote strong { display: block; max-width: 480px; font-size: clamp(30px, 3vw, 48px); line-height: 1.18; font-weight: 520; }
-    .login-quote span { display: block; margin-top: 16px; color: rgba(255,255,255,.72); font-size: 12px; }
-    /* Keep the form centered, with room for the close button (24 + 36 + 8px) on short screens. */
-    .login-form-wrap { display: grid; place-items: center; padding: 68px 40px; position: relative; }
-    .login-close { position: absolute; top: 24px; right: 24px; }
-    .login-form { width: min(380px, 100%); }
-    .login-form h1 { font-size: 24px; font-weight: 500; margin: 0 0 8px; }
-    .login-subtitle { color: var(--muted); margin: 0 0 30px; }
-    .auth-mode-switch { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 3px; margin-bottom: 22px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-strong); }
-    .auth-mode-btn { height: 34px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; font: inherit; }
-    .auth-mode-btn.active { background: var(--surface); color: var(--text); box-shadow: 0 1px 4px rgba(0,0,0,.08); }
+    .login-page { padding: 0; min-height: 100vh; }
     .form-label { display: block; margin: 18px 0 8px; font-weight: 500; }
     .form-input { width: 100%; height: 44px; border: 1px solid var(--border); border-radius: var(--radius); padding: 0 12px; background: var(--surface); color: var(--text); }
     .code-row { display: grid; grid-template-columns: minmax(0, 1fr) 120px; gap: 8px; }
@@ -831,8 +796,6 @@
       /* The primary nav is hidden during authorization. Keeping its spacer lets a
          taller linking form leave the close button offscreen on return. */
       .login-page:has(:is(.wechat-access, .wechat-pending, .wechat-feedback):not(.hidden)) { padding-bottom: 0; }
-      .login-visual { display: none; }
-      .login-form-wrap { min-height: 100vh; padding-inline: 22px; }
       .image-preview-backdrop { padding: 56px 12px 18px; }
       .image-preview-backdrop img { max-width: 100%; max-height: calc(100dvh - 74px); }
       .image-preview-actions { top: 10px; right: 10px; }

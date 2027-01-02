@@ -1,5 +1,6 @@
 package com.dreamspace.user.payment;
 
+import com.dreamspace.shared.config.SiteBrand;
 import com.dreamspace.shared.payment.PaymentConfiguration;
 import com.fasterxml.jackson.databind.*;
 import java.io.*;
@@ -107,7 +108,7 @@ final class PaymentGateways {
   }
   private Checkout waffo(Order o)throws Exception {
     String base=o.test?"https://api-sandbox.waffo.com/api/v1":"https://api.waffo.com/api/v1";
-    var body=new TreeMap<String,Object>();body.put("paymentRequestId",o.id.toString());body.put("merchantOrderId",o.id.toString());body.put("orderAmount",money(o.amount));body.put("orderCurrency","CNY");body.put("orderDescription",o.name);body.put("orderRequestedAt",o.createdAt.toString());body.put("notifyUrl",text(o.config,"notifyUrl"));body.put("merchantInfo",Map.of("merchantId",text(o.config,"merchantId")));body.put("userInfo",Map.of("userId",o.user.toString(),"userEmail",o.email,"userTerminal","WEB"));body.put("goodsInfo",Map.of("goodsName",o.name,"appName","造梦空间"));body.put("paymentInfo",Map.of("productName","ONE_TIME_PAYMENT","payMethodType",text(o.method,"type"),"payMethodName",text(o.method,"payMethodName")));body.put("successRedirectUrl",fallback(text(o.config,"returnUrl"),o.success));body.put("failedRedirectUrl",o.cancel);
+    var body=new TreeMap<String,Object>();body.put("paymentRequestId",o.id.toString());body.put("merchantOrderId",o.id.toString());body.put("orderAmount",money(o.amount));body.put("orderCurrency","CNY");body.put("orderDescription",o.name);body.put("orderRequestedAt",o.createdAt.toString());body.put("notifyUrl",text(o.config,"notifyUrl"));body.put("merchantInfo",Map.of("merchantId",text(o.config,"merchantId")));body.put("userInfo",Map.of("userId",o.user.toString(),"userEmail",o.email,"userTerminal","WEB"));body.put("goodsInfo",Map.of("goodsName",o.name,"appName",SiteBrand.NAME));body.put("paymentInfo",Map.of("productName","ONE_TIME_PAYMENT","payMethodType",text(o.method,"type"),"payMethodName",text(o.method,"payMethodName")));body.put("successRedirectUrl",fallback(text(o.config,"returnUrl"),o.success));body.put("failedRedirectUrl",o.cancel);
     String raw=write(body);Reply reply=transport.send("POST",base+"/order/create",Map.of("Content-Type","application/json","X-API-KEY",selected(o.config,"apiKey"),"X-SIGNATURE",rsaSign(raw,selected(o.config,"privateKey")),"X-API-VERSION","1.0.0"),raw);
     require(reply.status/100==2);if(!reply.header("X-SIGNATURE").isBlank())rsaVerify(reply.body,reply.header("X-SIGNATURE"),selected(o.config,"publicKey"));
     JsonNode root=JSON.readTree(reply.body);require(root.path("code").asText().equals("0"));JsonNode data=root.path("data");require(data.path("merchantOrderId").asText().equals(o.id.toString()));

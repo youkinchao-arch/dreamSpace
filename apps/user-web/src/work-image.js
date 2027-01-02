@@ -74,7 +74,7 @@ export function downloadWork(source, name, mime) {
   if (!extension) throw new Error('Unsupported image type');
   const link = document.createElement('a');
   link.href = source;
-  link.download = (name || 'dream-space') + '.' + extension;
+  link.download = (name || 'mengmoai') + '.' + extension;
   document.body.append(link);
   link.click();
   link.remove();

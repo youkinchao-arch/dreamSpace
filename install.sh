@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Dream Space host entry point. Secrets are read only by Python from the terminal or a protected data file.
+# MengMo AI host entry point. Secrets are read only by Python from the terminal or a protected data file.
 set -euo pipefail
 umask 077
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -10,7 +10,7 @@ root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 case "${1:-}" in
   -h|--help)
     cat <<'HELP'
-造梦空间 · Linux 主机安装
+梦貘 AI · Linux 主机安装
   sudo ./install.sh                 首次运行按提示填写 PostgreSQL、Redis、对象存储和管理员初始密码
   sudo ./install.sh --admin-bind 本机内网IPv4  首装时允许管理网访问，默认仅本机
   sudo ./install.sh apply --admin-bind 本机内网IPv4  修改管理站点监听地址，设为 127.0.0.1 可恢复
@@ -73,7 +73,7 @@ if [[ ! -f /etc/dreamspace/identity.env || "$standalone" == true ]] || ! command
   fi
 fi
 if [[ "$standalone" == true ]]; then
-  printf '正在获取造梦空间 main 源码，安装后请进入 %s/dreamSpace 管理服务。\n' "$PWD"
+  printf '正在获取梦貘 AI main 源码，安装后请进入 %s/dreamSpace 管理服务。\n' "$PWD"
   caller=()
   if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != root ]]; then
     caller=(runuser -u "$SUDO_USER" --)

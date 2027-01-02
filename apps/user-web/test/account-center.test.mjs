@@ -32,21 +32,43 @@ test('all private links require authentication, including when a token has not y
   const source = readFileSync(new URL('../src/user-interface.js', import.meta.url), 'utf8');
   const locked = source.slice(source.indexOf('const protectedRoutes ='), source.indexOf('let personalHome,'));
   const router = source.slice(source.indexOf('function route('), source.indexOf('let paymentReturn ='));
-  const verified = [], rendered = [], state = { loggedIn: false, authToken: 'checking', page: 'inspiration' };
+  const verified = [], rendered = [], entries = [], feeds = [];
+  const state = { loggedIn: false, authToken: 'checking', page: 'inspiration', authMode: 'login' };
+  const location = { hash: '#login' };
   const route = runInNewContext(locked + router + '\nroute', {
     clips: { close() {} }, state, accountSection, wechat: { enter() {} }, recoverSession: page => verified.push(page),
     accountCenter: { show(page) { rendered.push(page); } },
-    picker: { close() {} }, pages: {}, location: { hash: '#login' }, window: { scrollTo() {} },
+    showEntrance: view => entries.push(view), checkAnnouncements() {},
+    filters: {}, discovery: { load: (_, options) => feeds.push(options.refresh) },
+    picker: { close() {} }, pages: {}, location, window: { location, scrollTo() {} },
     document: { getElementById: () => ({ classList: { toggle() {} } }), querySelectorAll: () => [] }
   });
   const pages = [...new Set(['generate', ...Object.values(privateRoutes).map(([page]) => page)])];
   for (const page of pages) route(page);
   assert.deepEqual(verified, pages);
   assert.deepEqual(rendered, []);
+  for (const loggedIn of [false, true]) {
+    state.loggedIn = loggedIn;
+    location.hash = '';
+    route('home', { keepRoot: true });
+    assert.equal(location.hash, '');
+    assert.equal(entries.at(-1), 'home');
+    assert.equal(feeds.length, 0);
+  }
+  state.loggedIn = false;
   state.authToken = '';
+  route('home');
+  assert.equal(entries.at(-1), 'home');
+  assert.equal(feeds.length, 0);
+  route('inspiration');
+  assert.equal(location.hash, 'inspiration');
+  assert.equal(entries.at(-1), null);
+  assert.deepEqual(feeds, [true]);
+  assert.equal(rendered.at(-1), 'inspiration');
   for (const page of pages) {
     route(page);
     assert.equal(rendered.at(-1), 'login');
+    assert.equal(entries.at(-1), 'login');
     assert.equal(state.pendingIntent.page, page);
   }
 });

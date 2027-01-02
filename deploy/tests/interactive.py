@@ -56,7 +56,7 @@ def run(command, values):
     _, status = os.waitpid(pid, 0)
     if any(value.encode() in output for value in (redis, values["DATABASE_PASSWORD"], access, secret, password)):
         raise RuntimeError("A hidden input appeared in first-install terminal output")
-    if status or index != len(answers) or "造梦空间已就绪".encode() not in output:
+    if status or index != len(answers) or "梦貘 AI 已就绪".encode() not in output:
         raise RuntimeError(f"Interactive setup failed after {index} fields, status {status}")
     print("PASS interactive install, default settings and hidden credentials")
 

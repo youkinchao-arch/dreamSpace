@@ -71,7 +71,7 @@ function observeComposerSpace(timeline, composer, signal) {
 // Interaction controller migrated from the frozen Demo and the existing API integration.
 // Vue owns the compiled page shell; this controller preserves its DOM interactions.
 // Keep markup/classes aligned with prototype/demo-user/index.html.
-export function mountUserInterface(conversations, slider, artworkShare, rewards, reader, materials) {
+export function mountUserInterface(conversations, slider, artworkShare, rewards, reader, materials, showEntrance, setEntranceAccount) {
   const lifecycle = new AbortController();
   const timers = new Set();
   const setTimeout = (callback, delay) => {
@@ -299,10 +299,10 @@ const demoArtworks = [
     let sessionsStorageKey = '';
     const initialAuthToken = (() => { try { return localStorage.getItem(authStorageKey) || ''; } catch (error) { return ''; } })();
     const initialToday = (() => { const date = new Date(); return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`; })();
-    const state = { page: 'inspiration', previousPage: 'inspiration', selected: 0, loggedIn: false, authToken: initialAuthToken, userId: null, pendingIntent: null, currentSessionId: null, creditsRemaining: null, creditsTotal: null, frozenPoints: null, authMode: 'login', generationFilters: { query: '', time: 'all', timeFrom: '', timeTo: '', mode: 'all', operation: 'all' }, draft: newGenerationDraft() };
+    const state = { page: 'home', previousPage: 'home', selected: 0, loggedIn: false, authToken: initialAuthToken, userId: null, pendingIntent: null, currentSessionId: null, creditsRemaining: null, creditsTotal: null, frozenPoints: null, authMode: 'login', generationFilters: { query: '', time: 'all', timeFrom: '', timeTo: '', mode: 'all', operation: 'all' }, draft: newGenerationDraft() };
     const pages = { inspiration: document.getElementById('inspirationPage'), detail: document.getElementById('detailPage'), generate: document.getElementById('generatePage'), profile: document.getElementById('profilePage'), session: document.getElementById('sessionPage'), author: document.getElementById('authorPage'), login: document.getElementById('loginPage') };
     const protectedRoutes = new Set(['generate', 'profile', 'recharge', 'redeem', 'billing', 'orders']);
-    let personalHome, publicAuthor, currentAuthorId = null, sessionIdentityReady = Promise.resolve();
+    let personalHome, publicAuthor, currentAuthorId = null, sessionIdentityReady = null;
     let detailArtworks = [], detailReturnAuthor = null;
     let sharedId = null, standaloneDetail = false, resumeFocus = null, checkingAction = null;
     const creationActions = ['makeSame', 'useReference'].map(id => document.getElementById(id));
@@ -499,6 +499,7 @@ const demoArtworks = [
     }
 
     function syncAccountState() {
+      setEntranceAccount(state.loggedIn ? 'member' : state.authToken ? 'checking' : 'guest');
       personalHome.syncNavigation();
       updateQuota();
       if (state.loggedIn) void personalHome.refreshProfile();
@@ -689,13 +690,17 @@ const demoArtworks = [
 
     function route(page, options = {}) {
       clips.close();
+      if (page === 'register') {
+        if (!state.loggedIn) setAuthMode('register');
+        page = 'login';
+      }
       if (protectedRoutes.has(page) && !state.loggedIn) {
         if (state.authToken) return recoverSession(page);
         state.pendingIntent = { type: 'route', page };
         return route('login');
       }
       if (page === 'login' && state.loggedIn) {
-        if (location.hash === '#login') history.replaceState(history.state, '', '#profile');
+        if (location.hash === '#login' || location.hash === '#register') history.replaceState(history.state, '', '#profile');
         return route('profile', options);
       }
       const transferringDraft = state.page === 'detail' && previousDraft && page === 'generate';
@@ -742,9 +747,13 @@ const demoArtworks = [
       if (previous === 'generate' && page !== previous) conversations.close(false);
       state.page = page;
       picker.close();
-      Object.entries(pages).forEach(([name, element]) => element.classList.toggle('hidden', name !== (section ? 'profile' : page)));
+      const entry = page === 'login' || page === 'home';
+      const visible = entry ? 'login' : section ? 'profile' : page;
+      Object.entries(pages).forEach(([name, element]) => element.classList.toggle('hidden', name !== visible));
+      showEntrance(entry ? (page === 'home' ? 'home' : state.authMode) : null, state.previousPage === 'home');
+      if (!entry) checkAnnouncements();
       if (page === 'login' && previous !== page) void wechat.enter(options.wechatOutcome);
-      document.getElementById('primaryNav').classList.toggle('hidden', page === 'login');
+      document.getElementById('primaryNav').classList.toggle('hidden', entry);
       document.querySelectorAll('.nav-btn[data-route]').forEach(button => button.classList.toggle('active',
         button.dataset.route === page || (page === 'detail' && button.dataset.route === 'inspiration')));
       accountCenter.show(page, previous, options.source);
@@ -789,8 +798,9 @@ const demoArtworks = [
       const nextHash = page === 'author' ? 'author/' + currentAuthorId : page === 'orders' ? 'billing/orders'
         : page === 'detail' && workId ? 'detail/' + workId
         : page === 'login' && state.pendingIntent?.type === 'artwork' ? detailLoginHash(state.authMode, state.pendingIntent) || 'login'
-        : page === 'login' && state.authMode === 'register' && invitationFromHash(location.hash) ? location.hash.slice(1) : page;
-      if (location.hash !== '#' + nextHash) window.location.hash = nextHash;
+        : page === 'login' && state.authMode === 'register' ? (invitationFromHash(location.hash) ? location.hash.slice(1) : 'register')
+        : page;
+      if (!options.keepRoot && location.hash !== '#' + nextHash) window.location.hash = nextHash;
       if (!section) window.scrollTo(0, 0);
     }
 
@@ -1060,7 +1070,7 @@ const demoArtworks = [
       const mime = assetTypes.get(source);
       const extension = mime === 'image/jpeg' ? 'jpg' : mime === 'image/webp' ? 'webp'
         : source?.startsWith('blob:') ? 'png' : 'webp';
-      link.download = `dream-space-${Date.now()}.${extension}`;
+      link.download = `mengmoai-${Date.now()}.${extension}`;
       document.body.appendChild(link);
       link.click();
       link.remove();
@@ -3275,7 +3285,16 @@ const demoArtworks = [
     });
     document.getElementById('announcementClose').addEventListener('click', closeAnnouncements);
     announcementBackdrop.addEventListener('click', event => { if (event.target === announcementBackdrop) closeAnnouncements(); });
-    loadAnnouncements().then(result => { if (result?.unread) showToast(() => t("announcements.new")); });
+    let announcementsChecked = false;
+    function checkAnnouncements() {
+      if (announcementsChecked) return;
+      announcementsChecked = true;
+      loadAnnouncements().then(result => {
+        if (result?.unread && !lifecycle.signal.aborted && state.page !== 'login' && state.page !== 'home') {
+          showToast(() => t('announcements.new'));
+        }
+      });
+    }
     const profileBackdrop = document.getElementById('profileBackdrop');
     const profileClose = document.getElementById('profileClose');
     let profileTrigger = null, profileRenderVersion = 0;
@@ -3489,6 +3508,7 @@ const demoArtworks = [
         return loadSharedWork(intent.id, intent.action);
       }
       const back = state.previousPage;
+      if (back === 'home') return route('home');
       if (back === 'detail' && detailArtworks[state.selected]) return loadSharedWork(detailArtworks[state.selected].id);
       route(back === 'author' && currentAuthorId ? back : 'inspiration');
     });
@@ -3601,6 +3621,7 @@ const demoArtworks = [
       cancelAuthRequests();
       wechat.clearNotices();
       state.authMode = mode;
+      if (state.page === 'login') showEntrance(mode, state.previousPage === 'home');
       const registering = mode === 'register';
       const linking = !!wechat.binding();
       const existing = linking && !registering;
@@ -3646,14 +3667,14 @@ const demoArtworks = [
       setAuthMode(mode);
       const nextHash = detailLoginHash(mode, state.pendingIntent);
       if (nextHash) history.replaceState(history.state, '', '#' + nextHash);
-      else if (invitationFromHash(location.hash)) history.replaceState(history.state, '', '#login');
+      else if (!wechat.binding()) history.replaceState(history.state, '', '#' + mode);
     }
     loginModeButton.addEventListener('click', () => selectAuthMode('login'));
     registerModeButton.addEventListener('click', () => selectAuthMode('register'));
     document.getElementById('authModeSwitch').addEventListener('keydown', event => {
-      if (!wechat.binding() || !['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
+      if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
       event.preventDefault();
-      const login = event.key === 'End' || (event.key !== 'Home' && state.authMode === 'register');
+      const login = event.key === 'End' ? !!wechat.binding() : event.key === 'Home' ? !wechat.binding() : state.authMode === 'register';
       selectAuthMode(login ? 'login' : 'register');
       (login ? loginModeButton : registerModeButton).focus();
     });
@@ -3846,7 +3867,7 @@ const demoArtworks = [
       }
       const previewButton = event.target.closest('.result-preview');
       if (previewButton) {
-        openImagePreview(previewButton.dataset.source, previewButton.querySelector('img')?.alt || 'Dream Space', previewButton);
+        openImagePreview(previewButton.dataset.source, previewButton.querySelector('img')?.alt || t('brand.name'), previewButton);
         return;
       }
       if (!event.target.closest('.rerun') && !event.target.closest('.task-actions .action-btn:first-child')) return;
@@ -4117,25 +4138,41 @@ const demoArtworks = [
       if (event.key === 'ArrowDown' && state.selected < detailArtworks.length - 1) openDetail(state.selected + 1);
     });
 
-    if (!detailId(location.hash) && !detailLogin(location.hash)) void discovery.load(filters);
     renderSearchHistory();
     applyDraft();
     renderNewConversationState();
     syncAccountState();
+    // A quick click on Create during startup should join the pending identity
+    // check. Resolving it updates the header, never the chosen public route.
+    function restoreIdentity() {
+      if (sessionIdentityReady) return sessionIdentityReady;
+      if (!state.loggedIn) setEntranceAccount('checking');
+      const token = state.authToken;
+      const pending = validateStoredSession().finally(() => {
+        if (sessionIdentityReady !== pending) return;
+        sessionIdentityReady = null;
+        if (!lifecycle.signal.aborted && token && token === state.authToken && !state.loggedIn) {
+          setEntranceAccount('retry');
+        }
+      });
+      sessionIdentityReady = pending;
+      return pending;
+    }
+    document.getElementById('identityRetry').addEventListener('click', () => void restoreIdentity());
     // Protected deep links wait for a verified session. A network error keeps
     // the stored session but never reveals a cached private page.
     let resumePage = '', recoveryId = 0;
     async function recoverSession(page) {
       const id = ++recoveryId;
       resumePage = page;
+      showEntrance(null);
       Object.values(pages).forEach(element => element.classList.add('hidden'));
       const waiting = document.getElementById('sessionPage');
       waiting.classList.remove('hidden');
       const retry = document.getElementById('sessionRetry');
       retry.disabled = true;
       bindText(document.getElementById('sessionStatus'), () => t('common.loading'));
-      sessionIdentityReady = validateStoredSession();
-      const valid = await sessionIdentityReady;
+      const valid = await restoreIdentity();
       if (id !== recoveryId || resumePage !== page || waiting.classList.contains('hidden')) return;
       retry.disabled = false;
       if (!valid && state.authToken) {
@@ -4212,7 +4249,7 @@ const demoArtworks = [
       const workId = detailId(hash);
       const intent = detailLogin(hash);
       if (workId) {
-        if (initial && state.authToken) sessionIdentityReady = validateStoredSession();
+        if (initial && state.authToken) void restoreIdentity();
         if (state.page !== 'detail' || sharedId !== workId) loadSharedWork(workId);
         return;
       }
@@ -4235,10 +4272,11 @@ const demoArtworks = [
         setAuthMode('login');
       }
       const authorId = authorRouteId(hash);
-      const page = accountRoute(hash) || (['generate', 'login', 'detail', 'inspiration'].includes(hash) ? hash : 'inspiration');
+      const page = accountRoute(hash) || (['home', 'generate', 'login', 'register', 'detail', 'inspiration'].includes(hash)
+        ? hash : !hash ? 'home' : 'inspiration');
       if (initial && state.authToken) {
-        if (!authorId && (protectedRoutes.has(page) || page === 'login')) return recoverSession(page);
-        sessionIdentityReady = validateStoredSession();
+        if (!authorId && (protectedRoutes.has(page) || page === 'login' || page === 'register')) return recoverSession(page);
+        void restoreIdentity();
       }
       if (authorId) {
         if (state.page !== 'author' || authorId !== currentAuthorId) void openAuthorPage(authorId);
@@ -4249,7 +4287,14 @@ const demoArtworks = [
         if (!work) return route('inspiration');
         return loadSharedWork(work.id);
       }
-      if (page !== state.page || (page === 'recharge' && paymentReturn) || !pages.session.classList.contains('hidden')) route(page);
+      if ((page === 'login' || page === 'register') && state.page === 'login' && !wechat.binding()
+          && pages.session.classList.contains('hidden')) {
+        if (state.authMode !== page) setAuthMode(page);
+        return;
+      }
+      if (initial || page !== state.page || (page === 'recharge' && paymentReturn) || !pages.session.classList.contains('hidden')) {
+        route(page, { keepRoot: !hash });
+      }
     }
     readRoute(true);
     window.addEventListener('hashchange', () => readRoute(), { signal: lifecycle.signal });

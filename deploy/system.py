@@ -73,7 +73,7 @@ def unit(name, work, command, *, environment=None):
                  "Environment=XDG_DATA_HOME=/var/lib/dreamspace-gateway/data\n"
                  "Environment=XDG_CONFIG_HOME=/var/lib/dreamspace-gateway/config\n")
     return MANAGED + f"""[Unit]
-Description=Dream Space {name}
+Description=MengMo AI {name}
 Wants=network-online.target
 After=network-online.target
 StartLimitIntervalSec=120

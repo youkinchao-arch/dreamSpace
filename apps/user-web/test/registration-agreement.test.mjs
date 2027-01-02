@@ -7,7 +7,7 @@ import { invitationFromHash } from '../src/rewards.js';
 import { detailLoginHash } from '../src/inspiration-share.js';
 
 // Exercise the same form handlers as the browser without sending mail or creating users.
-const agreementVersions = ['terms:2027-01-01','privacy:2027-01-01','ai:2027-01-01'];
+const agreementVersions = ['terms:2027-01-02','privacy:2027-01-02','ai:2027-01-02'];
 const source = readFileSync(new URL('../src/user-interface.js', import.meta.url), 'utf8');
 const template = readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8');
 const start = source.indexOf('const loginModeButton =');

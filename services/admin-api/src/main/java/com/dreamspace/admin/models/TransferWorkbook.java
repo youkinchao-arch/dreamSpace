@@ -19,7 +19,8 @@ import static com.dreamspace.admin.models.ModelConfigurationValidation.bad;
 /** A table is its own source of truth. There is no second, hidden copy of the configuration. */
 @Component
 final class TransferWorkbook {
-  private static final String VERSION="DreamSpace models / 1";
+  private static final String VERSION="MengMo AI models / 1";
+  private static final Set<String> READABLE_VERSIONS=Set.of(VERSION,"DreamSpace models / 1");
   private final ObjectMapper json;
 
   TransferWorkbook(ObjectMapper mapper) {
@@ -176,7 +177,7 @@ final class TransferWorkbook {
 
   TransferData read(byte[] input,String password) {
     try(var book=EncryptedWorkbook.open(input,password)) {
-      if(book.getNumberOfSheets()!=Table.values().length || !VERSION.equals(rows(book,Table.INDEX).getFirst().s(0)))
+      if(book.getNumberOfSheets()!=Table.values().length || !READABLE_VERSIONS.contains(rows(book,Table.INDEX).getFirst().s(0)))
         throw bad("不支持的模型工作簿或版本，请使用本系统导出的加密表格");
       var templates=new ArrayList<Template>();
       for(var r:rows(book,Table.PRESETS)) {

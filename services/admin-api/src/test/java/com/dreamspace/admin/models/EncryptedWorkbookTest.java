@@ -28,7 +28,7 @@ class EncryptedWorkbookTest {
       assertThrows(ResponseStatusException.class,()->EncryptedWorkbook.open(withFormula,password));
     }
   }
-  @Test void typedTablesRoundTripChineseNamesSeparateCredentialsAndPrices() {
+  @Test void typedTablesRoundTripChineseNamesSeparateCredentialsAndPrices() throws Exception {
     var x=new TransferWorkbook(new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules());
     var choice=new com.dreamspace.shared.images.ModelDraft.Choice("text",java.util.Map.of(),java.util.Map.of(),null,null);
     var p=new TransferData.Template("P1234567890abcde",1,"image",true,false,new PresetRules.Parameters(
@@ -38,5 +38,14 @@ class EncryptedWorkbookTest {
         new TransferData.Tariff(11,16,null,null,null,null));
     var file=x.write(data,"sample-pass-2027");
     assertEquals(data,x.read(file,"sample-pass-2027"));
+    try (var book=EncryptedWorkbook.open(file,"sample-pass-2027")) {
+      var version=book.getSheetAt(0).getRow(1).getCell(0);
+      assertEquals("MengMo AI models / 1",version.getStringCellValue());
+      version.setCellValue("DreamSpace models / 1");
+      assertEquals(data,x.read(EncryptedWorkbook.write(book,"sample-pass-2027"),"sample-pass-2027"));
+      version.setCellValue("MengMo AI models / 2");
+      var future=EncryptedWorkbook.write(book,"sample-pass-2027");
+      assertThrows(ResponseStatusException.class,()->x.read(future,"sample-pass-2027"));
+    }
   }
 }

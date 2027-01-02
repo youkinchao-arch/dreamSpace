@@ -4,7 +4,7 @@ import { Mail, Server, Send, ShieldCheck, RefreshCw, Save, RotateCcw, Eye, Check
 import { AdminApiError, type createAdminApi, type MailSettings, type MailSettingsInput, type MailTemplateInput } from '../admin-api';
 
 const props = defineProps<{api:ReturnType<typeof createAdminApi>;canWrite:boolean}>();
-const smtp = reactive<MailSettingsInput>({host:'',port:587,username:'',password:'',fromEmail:'',fromName:'造梦空间',tlsMode:'starttls'});
+const smtp = reactive<MailSettingsInput>({host:'',port:587,username:'',password:'',fromEmail:'',fromName:'梦貘 AI',tlsMode:'starttls'});
 const savedSmtp = ref('');
 const passwordConfigured = ref(false);
 const updatedAt = ref('');
@@ -37,7 +37,7 @@ const readableTime = computed(() => updatedAt.value ? new Date(updatedAt.value).
 const smtpReady = computed(() => !!smtp.host.trim() && Number.isInteger(smtp.port) && smtp.port > 0 && smtp.port <= 65535 && !!smtp.fromEmail.trim() && (!smtp.username.trim() || !!smtp.password || passwordConfigured.value));
 const verifiedConnection = computed(() => connectionFor.value === JSON.stringify(smtp));
 const message = (error:unknown) => error instanceof AdminApiError ? error.message : '服务暂时不可用，请稍后重试。';
-const replaceVariables = (source:string) => source.replaceAll('{{site_name}}','造梦空间').replaceAll('{{code}}','123456').replaceAll('{{expire_minutes}}','10');
+const replaceVariables = (source:string) => source.replaceAll('{{site_name}}','梦貘 AI').replaceAll('{{code}}','123456').replaceAll('{{expire_minutes}}','10');
 const previewSubject = computed(() => replaceVariables(template.value.subject));
 const previewHtml = computed(() => {
   void previewTick.value;
@@ -135,7 +135,7 @@ onBeforeUnmount(() => { smtp.password = ''; window.removeEventListener('beforeun
               <label class="settings-field">SMTP 用户名<input v-model="smtp.username" class="input" maxlength="320" placeholder="your-email@example.com" autocomplete="off"><small>通常为完整邮箱地址；无认证中继可留空</small></label>
               <label class="settings-field">SMTP 密码<input v-model="smtp.password" class="input" type="password" maxlength="2048" autocomplete="new-password" :placeholder="passwordConfigured ? '已配置，留空保留现有密码' : '请输入密码或 SMTP 授权码'"><small>{{ passwordConfigured ? '不回显已保存密码，输入新值后保存以替换' : '使用邮件服务商提供的密码或授权码' }}</small></label>
               <label class="settings-field">发件人邮箱<input v-model="smtp.fromEmail" class="input" type="email" required maxlength="320" placeholder="noreply@example.com"><small>须符合邮件服务商允许的发信地址</small></label>
-              <label class="settings-field">发件人名称<input v-model="smtp.fromName" class="input" maxlength="120" placeholder="造梦空间"><small>展示在收件人的发件人栏</small></label>
+              <label class="settings-field">发件人名称<input v-model="smtp.fromName" class="input" maxlength="120" placeholder="梦貘 AI"><small>展示在收件人的发件人栏</small></label>
             </div>
             <div class="settings-security"><div><strong>连接加密</strong><p>按邮件服务商要求选择连接方式</p></div><select v-model="smtp.tlsMode" class="select" aria-label="SMTP 连接加密方式"><option value="starttls">STARTTLS · 通常使用 587</option><option value="ssl">SSL/TLS · 通常使用 465</option><option value="none">不加密 · 仅用于可信内网中继</option></select></div>
           </fieldset>
