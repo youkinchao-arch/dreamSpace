@@ -47,7 +47,9 @@ public class ImagePublicationController {
 
   record Entry(UUID id,UUID modelId,UUID draftId,Integer draftVersion,Integer draftHead,String name,int version,boolean enabled,
                boolean available,boolean reference,boolean backup,boolean pendingChanges,int inFlight,String priceSource,Integer minimum,
-               List<String> resolutions,List<String> modes,int maxReferences) {}
+               List<String> resolutions,List<String> modes,int maxReferences,
+               @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+               com.dreamspace.shared.video.VideoMaterials materials) {}
   record Directory(long revision,UUID defaultId,List<Entry> items) {}
   record Readiness(long revision,UUID defaultId,int version,int draftVersion,boolean approved,List<String> missing,
                    List<String> changes,String requestPath,List<PriceDifference> priceDifferences,Integer minimum) {}
@@ -91,7 +93,7 @@ public class ImagePublicationController {
       entries.add(new Entry(o.id(),o.modelId(),o.draftId(),o.draftVersion(),state.head(),o.name(),o.version(),o.enabled(),
           o.available(),o.reference(),state.backup(),state.pending(),state.inFlight(),o.legacy()?"system":"independent",minimum,
           o.legacy()?List.of("2K","4K"):o.config().fields().get("resolution"),
-          o.legacy()?(o.reference()?List.of("text","reference"):List.of("text")):o.config().modes().stream().map(Choice::id).toList(),o.maxReferences()));
+          o.legacy()?(o.reference()?List.of("text","reference"):List.of("text")):o.config().modes().stream().map(Choice::id).toList(),o.maxReferences(),null));
     }
     return new Directory(dir.revision(),dir.defaultId(),entries);
   }
@@ -136,13 +138,13 @@ public class ImagePublicationController {
     var cap=doc.preset().capability();
     if (cap==null || doc.config().primary().url().isBlank()) return null;
     // An invalid historical address must still be editable; issues() explains why it cannot be published.
-    String base;
-    try { base=com.dreamspace.shared.images.ImageApi.base(doc.config().primary().url()); }
+    String url=doc.config().primary().url();
+    try { com.dreamspace.shared.images.ImageApi.base(url); }
     catch (IllegalArgumentException invalid) { return null; }
     var paths=cap.paths();
     return doc.config().modes().stream()
         .map(mode->paths.get("reference".equals(mode.id()) && paths.size()>1 ? 1 : 0))
-        .distinct().map(path->java.net.URI.create(base+path).getRawPath())
+        .distinct().map(path->com.dreamspace.shared.images.ImageApi.endpoint(url,path).getRawPath())
         .collect(java.util.stream.Collectors.joining(" · "));
   }
 

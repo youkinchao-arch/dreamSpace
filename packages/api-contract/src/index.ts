@@ -87,11 +87,13 @@ export interface AdminInspirationRow extends ImageSettingsRow, ImageFileInfo, Ac
 }
 /** Immutable acceptance fields; null for tasks with no trustworthy model snapshot. */
 export type VideoMode = 'text' | 'single' | 'first';
+// Read-only label for an order that used optional material, not a tariff mode.
+export type VideoDisplayMode = VideoMode | 'materials';
 export type VideoUnit = 'second' | 'clip';
 export type VideoStage = 'queued' | 'submitting' | 'polling' | 'saving' | 'manual' | 'reviewing' | 'approved' | 'rejected' | 'failed';
 export interface AcceptedVideoSpec {
   media_type?: 'image'|'video'; video_model_name?: string|null; video_publication_id?:string|null;
-  video_publication_version?:number|null; video_mode?:VideoMode|null; video_unit?:VideoUnit|null;
+  video_publication_version?:number|null; video_mode?:VideoDisplayMode|null; video_unit?:VideoUnit|null;
   video_unit_points?:number|null;video_promotion?:boolean|null;clip_count?:number|null;duration_seconds?:number|null;
 }
 export interface AcceptedImageSpec extends AcceptedVideoSpec {
@@ -177,7 +179,7 @@ export interface WorkImageInfo {
 }
 export interface ArtworkTags { tags: PublicInspirationTag[]; aiTags: string[] }
 export interface OwnCreation extends WorkImageInfo, ArtworkTags {
-  mediaType?: 'image'|'video'; durationSeconds?: number|null; videoMode?: VideoMode|null; byteSize?: number|null;
+  mediaType?: 'image'|'video'; durationSeconds?: number|null; videoMode?: VideoDisplayMode|null; byteSize?: number|null;
   modelId?: string | null; modelName?: string | null; taskChargedPoints?: number | null;
   assetId: string; taskId: string; sessionId: string | null; assetIndex: number;
   title: string; prompt: string; aspectRatio: string; resolution: string; imageCount: number;
@@ -308,7 +310,11 @@ export interface ImageQuote {
 
 export type VideoRatio = '16:9' | '9:16';
 export type VideoResolution = '720p' | '1080p';
-export type VideoDuration = 5 | 10;
+export type VideoDuration = 4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30;
+export type VideoMaterial = { kind: 'image'|'video' } & (
+  {uploadId:string; url?:never} | {url:string; uploadId?:never}
+);
+export interface VideoMaterialUpload {uploadId:string; kind:'image'|'video'; size:number; expiresAt:string}
 export interface VideoModel {
   id: string; version: string; name: string; englishName: string|null;
   description: string|null; englishDescription: string|null; modes: VideoMode[];
@@ -318,11 +324,14 @@ export interface VideoModelPage {
   revision: number; defaultId: string|null; ready: boolean; items: VideoModel[]; total: number;
 }
 export interface VideoGenerationMode {
+  materials: null | {maxImages:number; maxVideos:number};
+  uploadEnabled: boolean;
   id: VideoMode; aspectRatios: VideoRatio[]; resolutions: VideoResolution[]; durations: VideoDuration[];
   reference: null | {role:'image'|'first'; formats:('JPEG'|'PNG')[]; maxBytes:number; maxPixels:number; ratios:VideoRatio[]};
 }
 export interface VideoModelOptions { model: VideoModel; modes: VideoGenerationMode[] }
 export interface VideoParameters {
+  materials?: {images:number; videos:number};
   mode: VideoMode; role: 'first'|'image'|null; durationSeconds: VideoDuration;
   unit: VideoUnit; points: number; total: number; spec: string; promotion: boolean;
 }
@@ -331,12 +340,14 @@ interface VideoSelection {
   aspectRatio: VideoRatio; resolution: VideoResolution; durationSeconds: VideoDuration;
 }
 export type VideoQuoteInput = VideoSelection & { prompt?: string|null } & (
-  {mode:'text'; referenceObjectKey?: null} | {mode:'single'|'first'; referenceObjectKey?:string|null}
+  {mode:'text'; referenceObjectKey?: null; materials?:VideoMaterial[]} | {mode:'single'|'first'; referenceObjectKey?:string|null}
 );
-export type VideoTaskRequest = VideoSelection & { prompt:string; quoteId:string; sessionId?:string|null } & (
-  {mode:'text'; referenceObjectKey?:null} | {mode:'single'|'first'; referenceObjectKey:string}
+export type VideoTaskRequest = VideoSelection & { prompt:string; quoteId:string; sessionId?:string|null;
+  privateContent?:boolean|null; sourceTaskId?:string|null } & (
+  {mode:'text'; referenceObjectKey?:null; materialKey?:string|null} | {mode:'single'|'first'; referenceObjectKey:string}
 );
 export interface VideoQuote {
+  materialKey: string|null;
   quoteId: string|null; expiresAt: string; modelVersion: string; aspectRatio: VideoRatio;
   resolution: VideoResolution; videoParameters: VideoParameters; missing: string[];
 }

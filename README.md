@@ -35,7 +35,7 @@ sudo ./install.sh update
 
 脚本获取官方 `main`，显示运行版本、目标提交和迁移数，自动构建、切换并检查服务。已运行目标提交时只核验，不重启。多节点用 `sudo ./install.sh update --commit 已批准的40位提交号` 固定同一版本，先原管理机，再逐台更新其他节点。原有 `upgrade` 仍可部署已检出的源码。
 
-本版共 66 项迁移，最高 [V69](docs/operations/deployment.md#v69-创作与模型迁移)。从 V58 升级将追加 11 项，按顺序一次执行。V68 及更早版本由原管理机在停写、备份、隔离恢复验证和兼容性评审后[明确确认新增迁移](docs/operations/deployment.md#选择升级命令)。安装器不会代做备份。升级后按[发布验证清单](docs/operations/deployment.md#发布验证清单)核对再恢复流量。[AI 标签自动分析](docs/guide/admin.md#配置标签分析)可选 Chat Completions 或 Responses API，在一次分析中为新作品生成短标题和标签。新装默认关闭，升级保留原配置。安装检查不会主动调用模型。
+本版共 67 项迁移，最高 [V70](docs/operations/deployment.md#v70-视频参考素材与注册协议)。从 V69 升级追加 1 项，从 V58 追加 12 项，按顺序一次执行。V69 及更早版本由原管理机在停写、备份、隔离恢复验证和兼容性评审后[明确确认新增迁移](docs/operations/deployment.md#选择升级命令)。安装器不会代做备份。升级后按[发布验证清单](docs/operations/deployment.md#发布验证清单)核对再恢复流量。[AI 标签自动分析](docs/guide/admin.md#配置标签分析)可选 Chat Completions 或 Responses API，在一次分析中为新作品生成短标题和标签。新装默认关闭，升级保留原配置。安装检查不会主动调用模型。
 
 公开仓库保留权利，使用与再分发须遵守[许可声明](LICENSE)。
 

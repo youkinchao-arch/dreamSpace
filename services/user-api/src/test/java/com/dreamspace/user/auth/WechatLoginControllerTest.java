@@ -110,8 +110,11 @@ class WechatLoginControllerTest {
     var input = new WechatAccounts.Registration(ATTEMPT,true,"ABCDEFGH2345");
     var session = new UserAuthService.RegistrationResult(UUID.randomUUID(),null,"session",Instant.now(),0,0);
     when(accounts.register(input,BROWSER)).thenReturn(session);
+    var json=new ObjectMapper();
+    com.fasterxml.jackson.databind.node.ObjectNode form=json.valueToTree(input);
+    form.set("agreementVersions",json.valueToTree(RegistrationConsent.DOCUMENTS));
     var response = http.perform(post(PATH+"/register").header("Origin",SITE).cookie(cookie).contentType("application/json")
-        .content(new ObjectMapper().writeValueAsBytes(input))).andExpect(status().isOk())
+        .content(json.writeValueAsBytes(form))).andExpect(status().isOk())
         .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.token").value("session"))
         .andExpect(jsonPath("$.email").isEmpty()).andReturn().getResponse().getContentAsString();
     for (String value : List.of(input.invitationCode(),ATTEMPT,BROWSER)) {
@@ -124,6 +127,7 @@ class WechatLoginControllerTest {
   @Test void invitationIsOptionalButCannotBeCoercedFromOtherJsonTypes() throws Exception {
     var json=new ObjectMapper();
     var input=json.createObjectNode().put("attempt",ATTEMPT).put("agreementAccepted",true);
+    input.set("agreementVersions",json.valueToTree(RegistrationConsent.DOCUMENTS));
     for (var bad : List.of("123456789012","true","[\"ABCDEFGH2345\"]","{}")) {
       var body=input.deepCopy().set("invitationCode",json.readTree(bad));
       http.perform(post(PATH+"/register").cookie(cookie).header("Origin",SITE).contentType("application/json")
@@ -141,6 +145,7 @@ class WechatLoginControllerTest {
   @Test void registrationRequiresExplicitBooleanConsentAndNeverCoercesNumericCodesOrPasswords() throws Exception {
     var json = new ObjectMapper();
     var input = json.createObjectNode().put("attempt",ATTEMPT).put("agreementAccepted",true);
+    input.set("agreementVersions",json.valueToTree(RegistrationConsent.DOCUMENTS));
     for (var invalid : List.of(input.deepCopy().put("agreementAccepted","true"),
         input.deepCopy().put("agreementAccepted",1),input.deepCopy().put("agreementAccepted",false),
         input.deepCopy().putNull("agreementAccepted"),input.deepCopy().without("agreementAccepted"))) {
@@ -148,6 +153,13 @@ class WechatLoginControllerTest {
           .content(json.writeValueAsBytes(invalid))).andExpect(status().isBadRequest())
           .andExpect(jsonPath("$.messageKey").value("errors.agreementRequired"))
           .andExpect(header().doesNotExist("Set-Cookie")).andExpect(jsonPath("$.token").doesNotExist());
+    }
+    for (var versions : List.of(List.of(), List.of("V1"), List.of("terms:2027-01-01","privacy:2027-01-01","privacy:2027-01-01"),
+        List.of("terms:2027-01-01","privacy:2027-01-01","ai:2026-08-01"))) {
+      var body=input.deepCopy().set("agreementVersions",json.valueToTree(versions));
+      http.perform(post(PATH+"/register").header("Origin",SITE).cookie(cookie).contentType("application/json")
+          .content(json.writeValueAsBytes(body))).andExpect(status().isBadRequest())
+          .andExpect(jsonPath("$.messageKey").value("errors.agreementChanged"));
     }
     for (var invalid : List.of(input.deepCopy().put("verificationCode",123456),input.deepCopy().put("password",12345678),
         input.deepCopy().put("email",123),input.deepCopy().put("attempt",123),input.deepCopy().putNull("verificationCode"),

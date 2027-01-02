@@ -2,7 +2,7 @@
 
 [核心数据关系](er-diagram.md) · [迁移执行说明](../../database/README.md) · [按表查看字段与外键](schema.md)
 
-本说明按活动迁移 V1 至 V69 整理。版本号允许有间隔。当前结构和数据约束由[活动 SQL](../../database/migrations)定义，归档目录只用于历史核对。
+本说明按活动迁移 V1 至 V70 整理。版本号允许有间隔。当前结构和数据约束由[活动 SQL](../../database/migrations)定义，归档目录只用于历史核对。
 
 | 领域 | 关键表 | 含义 |
 | --- | --- | --- |
@@ -14,6 +14,7 @@
 | 签到与邀请 | `system_reward_settings`、`reward_setting_audits`、`invitation_codes`、`credit_rewards` | 当前奖励金额及修订号、变更前后快照、用户专属邀请码、按业务动作保存的发放或归属凭证 |
 | 付款 | `payment_orders`、`payment_events`、`payment_refunds`、`paypal_payment_operations`、`refund_orders` | 直接支付使用最小货币单位，订单、通知、发放与退款分开记。保留原兑换退款流程 |
 | 生成 | `generation_sessions`、`generation_tasks`、`generation_reference_uploads`、`generation_task_references`、`generation_task_tags`、`task_attempts`、`generation_reconciliations` | 归属、原始输入、参考图、结构化标签、价格、画面参数、预占、领取、上游尝试、核对期限与处置依据 |
+| 视频素材 | `video_material_uploads`、`video_task_materials` | 用户私有文件元数据、顺序、类型、密文直链及授权摘要。与首帧或单图输入分开 |
 | 制作与取回 | `generation_image_units`、`generation_image_receipts`、`video_jobs`、`video_job_events`、`video_worker_capabilities` | 图片逐张尝试和加密回执，视频原单查单、转存状态、节点能力与事件 |
 | 结果 | `generation_assets`、`generation_review_policy`、`generation_privacy_audits` | 图片逐张及视频整段审核、对象键、视频封面与清理进度，私密切换留有审计 |
 | 公开内容 | `inspiration_items`、`inspiration_favorites`、`inspiration_likes`、`author_follows`、`announcements` | 已发布快照、互动和平台公告 |

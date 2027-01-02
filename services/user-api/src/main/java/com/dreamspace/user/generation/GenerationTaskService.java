@@ -216,6 +216,7 @@ public class GenerationTaskService {
           select ?,publication_id,version,id from video_publication_nodes
           where publication_id=? and version=? and role='primary' and revoked_at is null for share
         """,taskId,offer.id(),offer.version())!=1) throw new GenerationOptionsService.ModelUnavailableException();
+    videos.attach(userId,taskId,order.materials());
     jdbc.update("""
         insert into video_job_events(task_id,node_id,stage,action,actor)
           select task_id,node_id,stage,'reserve',? from video_jobs where task_id=?

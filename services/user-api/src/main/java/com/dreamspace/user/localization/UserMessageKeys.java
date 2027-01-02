@@ -4,6 +4,11 @@ import java.util.Map;
 public final class UserMessageKeys {
   private UserMessageKeys(){}
   private static final Map<String,String> REASONS=Map.ofEntries(
+      Map.entry("当前视频模型不支持这组参考素材", "errors.videoMaterials"),
+      Map.entry("参考素材已失效，请移除后重新添加", "errors.videoMaterialExpired"),
+      Map.entry("请使用可公开访问的 HTTPS 素材直链", "errors.videoMaterialUrl"),
+      Map.entry("当前站点暂不支持本地文件，请使用公网 HTTPS 直链", "errors.videoMaterialUpload"),
+      Map.entry("请使用不超过 10 MB 的 PNG、JPEG 图片或不超过 100 MB 的 MP4 视频", "errors.videoMaterialFile"),
       Map.entry("请求参数无效", "errors.invalidRequest"),
       Map.entry("微信登录暂不可用，请使用邮箱登录", "errors.wechatUnavailable"),
       Map.entry("微信授权已失效，请重新授权", "errors.wechatExpired"),
@@ -13,6 +18,7 @@ public final class UserMessageKeys {
       Map.entry("账号或密码错误", "errors.invalidCredentials"),
       Map.entry("此支付方式需要邮箱，请先在个人资料绑定邮箱或选择其他支付方式", "errors.paymentEmailRequired"),
       Map.entry("请先阅读并同意相关协议", "errors.agreementRequired"),
+      Map.entry("协议版本已更新，请刷新页面并重新阅读", "errors.agreementChanged"),
       Map.entry("邮箱已存在", "errors.emailExists"),
       Map.entry("邮箱或密码格式无效", "errors.invalidProfile"),
       Map.entry("昵称须为 2–24 个字符，个人简介最多 120 个字符，且不能包含控制字符", "errors.invalidIdentity"),

@@ -21,31 +21,40 @@ import static com.dreamspace.user.generation.ImageQuoteService.SelectionChangedE
 public class VideoQuoteService {
   public record Models(long revision,UUID defaultId,List<ImageQuoteService.Model> items,int total,boolean ready) {}
   public record Options(ImageQuoteService.Model model,List<Mode> modes) {}
-  public record Mode(String id,List<String> aspectRatios,List<String> resolutions,List<Integer> durations,VideoReference reference) {}
+  public record Mode(String id,List<String> aspectRatios,List<String> resolutions,List<Integer> durations,VideoReference reference,
+                     VideoMaterials materials,boolean uploadEnabled) {}
   public record Input(String mediaType,UUID modelId,String modelVersion,String mode,String prompt,String aspectRatio,
-                      String resolution,int durationSeconds,String referenceObjectKey) {
+                      String resolution,int durationSeconds,String referenceObjectKey,
+                      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
+                      List<VideoMaterials.Item> materials) {
     @Override public String toString() { return "VideoInput[modelId="+modelId+"]"; }
   }
   public record Create(String mediaType,UUID modelId,String modelVersion,String mode,String prompt,String aspectRatio,
                        String resolution,int durationSeconds,String referenceObjectKey,UUID quoteId,UUID sessionId,
                        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) Boolean privateContent,
-                       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) UUID sourceTaskId) {
-    Input input() { return new Input(mediaType,modelId,modelVersion,mode,prompt,aspectRatio,resolution,durationSeconds,referenceObjectKey); }
+                       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) UUID sourceTaskId,
+                       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
+                       UUID materialKey) {
+    Input input(List<VideoMaterials.Item> materials) { return new Input(mediaType,modelId,modelVersion,mode,prompt,aspectRatio,resolution,durationSeconds,referenceObjectKey,materials); }
     @Override public String toString() { return "VideoTask[modelId="+modelId+"]"; }
   }
-  public record Parameters(String mode,String role,int durationSeconds,String unit,int points,long total,String spec,boolean promotion) {}
+  public record Parameters(String mode,String role,int durationSeconds,String unit,int points,long total,String spec,boolean promotion,
+                           @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                           VideoMaterials.Counts materials) {}
   public record Quote(UUID quoteId,Instant expiresAt,String modelVersion,String aspectRatio,String resolution,
-                      Parameters videoParameters,List<String> missing) {}
-  private record Ticket(String digest,Parameters terms,long expiresAt) {}
-  record Admission(VideoCatalog.Offer offer,Parameters parameters) {}
+                      Parameters videoParameters,List<String> missing,UUID materialKey) {}
+  private record Ticket(String digest,Parameters terms,long expiresAt,UUID materialKey,String sealed) {}
+  record Admission(VideoCatalog.Offer offer,Parameters parameters,List<VideoMaterials.Item> materials) {}
   private final VideoCatalog catalog;
   private final JdbcTemplate jdbc;
   private final ObjectMapper json;
   private final StringRedisTemplate redis;
   private final ObjectStorage storage;
   private final ImageQuoteService shared;
+  private final VideoMaterialService media;
 
-  public VideoQuoteService(JdbcTemplate jdbc,ObjectMapper json,StringRedisTemplate redis,ObjectStorage storage,ImageQuoteService shared) {
+  public VideoQuoteService(JdbcTemplate jdbc,ObjectMapper json,StringRedisTemplate redis,ObjectStorage storage,ImageQuoteService shared,VideoMaterialService media) {
+    this.media=media;
     this.catalog=new VideoCatalog(jdbc,json);
     this.jdbc=jdbc; this.json=json; this.redis=redis; this.storage=storage; this.shared=shared;
   }
@@ -68,9 +77,11 @@ public class VideoQuoteService {
   @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
   public Options options(UUID id) {
     var o=require(id,null,false);
+    var materials=o.materials()!=null && media.ready()?o.materials():null;
     return new Options(model(o,catalog.directory(false).defaultId(),Instant.now()),o.config().modes().stream()
         .map(m->new Mode(m.id(),m.fields().get("ratio"),o.config().fields().get("resolution"),
-          m.fields().get("duration").stream().map(Integer::valueOf).toList(),VideoReference.of(m))).toList());
+          m.fields().get("duration").stream().map(Integer::valueOf).toList(),VideoReference.of(m),
+          "text".equals(m.id())?materials:null, materials!=null && "text".equals(m.id()) && media.uploadEnabled())).toList());
   }
 
   private static ImageQuoteService.Model model(VideoCatalog.Offer o,UUID defaultId,Instant now) {
@@ -86,6 +97,11 @@ public class VideoQuoteService {
         new SelectionChangedException("MODEL_UNAVAILABLE","视频模型已停用，请重新选择"));
     if (token!=null && !token.equals(o.token())) throw new SelectionChangedException("MODEL_CHANGED","视频模型已更新，请确认新规格和价格");
     return o;
+  }
+
+  void requireMediaUpload(UUID id,String version) {
+    if (id==null || !ImageQuoteService.validToken(version) || require(id,version,false).materials()==null || !media.ready())
+      throw new InvalidTaskException("当前视频模型不支持这组参考素材");
   }
 
   VideoReference upload(UUID id,String token,String mode) {
@@ -108,16 +124,16 @@ public class VideoQuoteService {
     if (quote.quoteId()==null) return quote;
     var ttl=Duration.between(Instant.now(),quote.expiresAt());
     if (ttl.isNegative() || ttl.isZero()) throw new PricingChangedException();
-    var ticket=new Ticket(shared.digest(input),quote.videoParameters(),quote.expiresAt().toEpochMilli());
+    var ticket=new Ticket(shared.digest(input),quote.videoParameters(),quote.expiresAt().toEpochMilli(),
+        quote.materialKey(),media.seal(input.materials(),json));
     try { redis.opsForValue().set(key(user,quote.quoteId()),json.writeValueAsString(ticket),ttl); }
     catch (DataAccessException | com.fasterxml.jackson.core.JsonProcessingException ex) { throw new ImageQuoteService.QuoteUnavailableException(); }
     return quote;
   }
 
   Admission accept(UUID user,Create request) {
-    Input input=request.input();
-    validate(input);
-    var offer=require(input.modelId(),input.modelVersion(),true);
+    validate(request.input(null));
+    var offer=require(request.modelId(),request.modelVersion(),true);
     Ticket ticket;
     try {
       String value=redis.opsForValue().get(key(user,request.quoteId()));
@@ -125,11 +141,14 @@ public class VideoQuoteService {
     } catch (DataAccessException | com.fasterxml.jackson.core.JsonProcessingException ex) { throw new ImageQuoteService.QuoteUnavailableException(); }
     if (ticket==null || System.currentTimeMillis()>=ticket.expiresAt())
       throw new SelectionChangedException("QUOTE_EXPIRED","视频报价已过期，请确认新价格");
+    if (!Objects.equals(request.materialKey(),ticket.materialKey()))
+      throw new SelectionChangedException("QUOTE_MISMATCH","视频参数或素材已变化，请重新报价");
+    var input=request.input(media.unseal(ticket.sealed(),json));
     if (!ticket.digest().equals(shared.digest(input))) throw new SelectionChangedException("QUOTE_MISMATCH","视频参数或素材已变化，请重新报价");
     var terms=resolve(user,input,offer,true);
     if (!terms.missing().isEmpty()) throw new InvalidTaskException("请补全制作视频所需的内容和素材");
     if (!terms.videoParameters().equals(ticket.terms()) || System.currentTimeMillis()>=ticket.expiresAt()) throw new PricingChangedException();
-    return new Admission(offer,terms.videoParameters());
+    return new Admission(offer,terms.videoParameters(),input.materials());
   }
 
   private static String key(UUID user,UUID id) { return "dreamspace:video-quote:"+user+":"+id; }
@@ -148,6 +167,7 @@ public class VideoQuoteService {
       if (!s.aspectRatio().equals(ratio(user,s.referenceObjectKey(),ref,lock)))
         throw new InvalidTaskException("所选画幅与素材不一致，请跟随图片方向");
     }
+    var counts=media.validate(user,s,offer,lock);
     var tariff=offer.prices();
     var matrix=DraftPricing.validate(true,offer.config(),tariff);
     if (matrix.missing()!=0) throw new GenerationOptionsService.ModelUnavailableException();
@@ -160,11 +180,15 @@ public class VideoQuoteService {
     catch (IllegalArgumentException | org.springframework.web.server.ResponseStatusException ex) { throw new InvalidTaskException("请选择已开放的画幅、清晰度和时长"); }
     var q=estimate.quote();
     if (q==null || q.count()!=1) throw new GenerationOptionsService.ModelUnavailableException();
-    var price=new Parameters(s.mode(),VideoProfile.role(s.mode()),q.seconds(),q.unit(),q.points(),q.total(),q.spec(),q.promotional());
+    var price=new Parameters(s.mode(),VideoProfile.role(s.mode()),q.seconds(),q.unit(),q.points(),q.total(),q.spec(),q.promotional(),counts);
     var missing=new ArrayList<>(estimate.missingInputs());
     if (s.prompt()==null || s.prompt().isBlank()) missing.add("prompt");
     return new Quote(missing.isEmpty()?UUID.randomUUID():null,ImageQuoteService.deadline(now,tariff.promoStart(),tariff.promoEnd()),
-        offer.token(),s.aspectRatio(),s.resolution(),price,List.copyOf(missing));
+        offer.token(),s.aspectRatio(),s.resolution(),price,List.copyOf(missing),counts!=null && missing.isEmpty()?UUID.randomUUID():null);
+  }
+
+  void attach(UUID user,UUID task,List<VideoMaterials.Item> items) {
+    media.attach(user,task,items);
   }
 
   private String ratio(UUID user,String key,VideoReference limit,boolean lock) {

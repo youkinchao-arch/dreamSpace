@@ -100,6 +100,7 @@ public class UserAuthService {
       if (email == null) throw race;
       throw new EmailAlreadyExistsException();
     }
+    RegistrationConsent.record(jdbc,id);
     jdbc.update("insert into credit_accounts(user_id) values(?)", id);
     if (inviter != null) rewards.onRegistration(inviter, id);
     return id;
@@ -267,7 +268,7 @@ public class UserAuthService {
     redis.opsForHash().put(key, "userId", accountUserId.toString());
     Instant updated = timestampInstant(jdbc.queryForObject("select updated_at from users where id=?", java.sql.Timestamp.class, accountUserId));
     if (updated != null) redis.opsForHash().put(key, "authUpdatedAt", updated.toString());
-    if (agreementAccepted) redis.opsForHash().put(key, "agreementVersion", "V1");
+    if (agreementAccepted) redis.opsForHash().put(key, "agreementVersion", RegistrationConsent.EDITION);
     redis.opsForHash().put(key, "expiresAt", expiresAt.toString());
     if (!Boolean.TRUE.equals(redis.expire(key, Duration.ofSeconds(sessionSeconds)))) {
       throw new IllegalStateException("Registration session unavailable");

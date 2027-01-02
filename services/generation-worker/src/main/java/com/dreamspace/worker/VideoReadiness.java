@@ -68,8 +68,8 @@ final class VideoReadiness {
     if (!available && (!checked || ready)) log.warn("Video processing paused: check FFmpeg, FFprobe and temporary space");
     if (!checked) jdbc.update("delete from video_worker_capabilities where checked_at < now()-interval '1 day'");
     jdbc.update("""
-        insert into video_worker_capabilities(instance_id,ready,detail) values(?,?,?)
-        on conflict(instance_id) do update set ready=excluded.ready,detail=excluded.detail,checked_at=now()
+        insert into video_worker_capabilities(instance_id,ready,detail,supports_materials) values(?,?,?,true)
+        on conflict(instance_id) do update set ready=excluded.ready,detail=excluded.detail,checked_at=now(),supports_materials=true
         """, instance, available, available ? "ready" : "media_tools_or_space");
     ready = available;
     checked = true;

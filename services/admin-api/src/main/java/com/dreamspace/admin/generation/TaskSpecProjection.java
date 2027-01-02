@@ -16,7 +16,7 @@ public final class TaskSpecProjection {
     return """
         %1$s.media_type,%1$s.clip_count,%1$s.duration_seconds,%1$s.video_model_name,
         %1$s.video_publication_id,%1$s.video_publication_version,
-        %1$s.video_parameters->>'mode' video_mode,%1$s.video_parameters->>'unit' video_unit,
+        case when %1$s.video_parameters->'materials' is not null then 'materials' else %1$s.video_parameters->>'mode' end video_mode,%1$s.video_parameters->>'unit' video_unit,
         (%1$s.video_parameters->>'points')::int video_unit_points,
         (%1$s.video_parameters->>'promotion')::boolean video_promotion,
         %1$s.image_model_name,%1$s.image_publication_id,%1$s.image_publication_version,

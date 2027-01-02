@@ -445,6 +445,68 @@ paths:
         '415': { description: JSON required }
         '429': { description: Quote rate limit }
         '503': { description: Quote storage unavailable }
+  /api/user/generation/video-materials:
+    post:
+      operationId: uploadVideoMaterial
+      description: Raw private upload for an eligible model. Requires Content-Length. Images up to 10 MB and MP4 up to 100 MB.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: query, name: modelId, required: true, schema: { type: string, format: uuid } }
+        - { in: query, name: modelVersion, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          image/jpeg: { schema: { type: string, format: binary } }
+          image/png: { schema: { type: string, format: binary } }
+          video/mp4: { schema: { type: string, format: binary } }
+      responses:
+        '201':
+          description: Private reference valid for new orders until expiresAt.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [uploadId, kind, size, expiresAt]
+                properties:
+                  uploadId: { type: string, format: uuid }
+                  kind: { enum: [image, video] }
+                  size: { type: integer }
+                  expiresAt: { type: string, format: date-time }
+        '400': { description: Unsupported upload, media or model }
+        '401': { description: Sign in required }
+        '409': { description: Model changed }
+        '413': { description: Request too large }
+        '429': { description: Rate or storage limit exceeded }
+  /api/user/generation/video-materials/{id}:
+    delete:
+      operationId: discardVideoMaterial
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: Expire an unused owned upload without disclosing existence. }
+        '401': { description: Sign in required }
+  /api/user/generation/video-materials/access/{token}:
+    parameters:
+      - { in: path, name: token, required: true, schema: { type: string, pattern: '^[A-Za-z0-9_-]{43}$' } }
+      - { in: header, name: Range, schema: { type: string } }
+    get:
+      operationId: readGrantedVideoMaterial
+      description: Short-lived provider access only. Do not log or cache the URL.
+      security: []
+      responses:
+        '200': { description: File }
+        '206': { description: Partial content }
+        '404': { description: Missing or expired grant }
+        '416': { description: Unsatisfiable range }
+    head:
+      operationId: checkGrantedVideoMaterial
+      security: []
+      responses:
+        '200': { description: File headers }
+        '206': { description: Partial content headers }
+        '404': { description: Missing or expired grant }
+        '416': { description: Unsatisfiable range }
   /api/user/generation/reference-images:
     post:
       operationId: uploadGenerationReferenceImage
@@ -2589,7 +2651,7 @@ components:
         video_publication_version: { type: [integer, 'null'] }
         clip_count: { type: [integer, 'null'] }
         duration_seconds: { type: [integer, 'null'] }
-        video_mode: { enum: [text, single, first, null] }
+        video_mode: { enum: [text, single, first, materials, null] }
         video_unit: { enum: [clip, second, null] }
         video_unit_points: { type: [integer, 'null'] }
         video_promotion: { type: [boolean, 'null'] }
@@ -2686,10 +2748,11 @@ components:
     WechatRegistration:
       type: object
       additionalProperties: false
-      required: [attempt, agreementAccepted]
+      required: [attempt, agreementAccepted, agreementVersions]
       properties:
         attempt: { $ref: '#/components/schemas/WechatLoginAttempt/properties/attempt' }
         agreementAccepted: { type: boolean, const: true }
+        agreementVersions: { $ref: '#/components/schemas/RegistrationAgreementVersions' }
         invitationCode: { type: [string, 'null'], description: Optional. Omit or clear to skip attribution. Uses the same 12-character invitation as email registration. }
     WechatBinding:
       type: object
@@ -2758,12 +2821,13 @@ components:
         sliderX: { type: integer, minimum: 0, maximum: 268 }
     UserRegisterRequest:
       type: object
-      required: [email, password, verificationCode, agreementAccepted]
+      required: [email, password, verificationCode, agreementAccepted, agreementVersions]
       properties:
         email: { type: string, format: email, maxLength: 320 }
         password: { type: string, minLength: 8, maxLength: 256, writeOnly: true }
         verificationCode: { type: string, pattern: '^[0-9]{6}$', writeOnly: true }
         agreementAccepted: { type: boolean, const: true }
+        agreementVersions: { $ref: '#/components/schemas/RegistrationAgreementVersions' }
         invitationCode:
           type: [string, 'null']
           description: Optional. Empty or omitted skips attribution. Trimmed codes use 12 case-insensitive ASCII letters or digits. Invalid codes can be corrected before consuming the email proof.
@@ -2961,7 +3025,7 @@ components:
         media_type: { enum: [image, video] }
         video_url: { type: [string, 'null'] }
         duration_seconds: { type: [integer, 'null'] }
-        video_mode: { enum: [text, single, first, null] }
+        video_mode: { enum: [text, single, first, materials, null] }
         image_url: { type: string, description: Image or video poster }
         author_id: { type: string, format: uuid, description: Original generation task owner }
         author_nickname: { type: string }
@@ -3029,7 +3093,7 @@ components:
         mediaType: { enum: [image, video] }
         videoUrl: { type: [string, 'null'] }
         durationSeconds: { type: [integer, 'null'] }
-        videoMode: { enum: [text, single, first, null] }
+        videoMode: { enum: [text, single, first, materials, null] }
         modelId: { type: [string, 'null'], format: uuid }
         modelName: { type: [string, 'null'] }
         tags: { type: array, maxItems: 5, items: { $ref: '#/components/schemas/PublicInspirationTag' } }
@@ -3624,6 +3688,23 @@ components:
     VideoMode:
       type: string
       enum: [text, single, first]
+    RegistrationAgreementVersions:
+      type: array
+      uniqueItems: true
+      minItems: 3
+      maxItems: 3
+      items: { enum: ['terms:2027-01-01', 'privacy:2027-01-01', 'ai:2027-01-01'] }
+    VideoMaterial:
+      type: object
+      additionalProperties: false
+      required: [kind]
+      oneOf:
+        - required: [uploadId]
+        - required: [url]
+      properties:
+        kind: { enum: [image, video] }
+        uploadId: { type: string, format: uuid }
+        url: { type: string, format: uri, maxLength: 4096, description: Public HTTPS direct link without credentials. }
     VideoModelOptions:
       type: object
       required: [model, modes]
@@ -3633,8 +3714,15 @@ components:
           type: array
           items:
             type: object
-            required: [id, aspectRatios, resolutions, durations, reference]
+            required: [id, aspectRatios, resolutions, durations, reference, materials, uploadEnabled]
             properties:
+              uploadEnabled: { type: boolean }
+              materials:
+                type: [object, 'null']
+                required: [maxImages, maxVideos]
+                properties:
+                  maxImages: { type: integer, maximum: 20 }
+                  maxVideos: { type: integer, maximum: 3 }
               id: { $ref: '#/components/schemas/VideoMode' }
               aspectRatios: { type: array, items: { enum: ['16:9','9:16'] } }
               resolutions: { type: array, items: { enum: [720p, 1080p] } }
@@ -3665,6 +3753,14 @@ components:
       then: { properties: { referenceObjectKey: { type: 'null' } } }
     VideoQuoteInput:
       allOf: [{ $ref: '#/components/schemas/VideoInput' }]
+      properties:
+        materials:
+          type: array
+          description: Optional ordered media only for supported text modes. Number images and videos separately.
+          maxItems: 22
+          items: { $ref: '#/components/schemas/VideoMaterial' }
+      if: { required: [materials] }
+      then: { properties: { mode: { const: text } } }
       unevaluatedProperties: false
       example:
         mediaType: video
@@ -3679,6 +3775,7 @@ components:
       allOf: [{ $ref: '#/components/schemas/VideoInput' }]
       required: [prompt, quoteId]
       properties:
+        materialKey: { type: [string, 'null'], format: uuid, description: Must match the quote when referencing media. Never resubmit source URLs here. }
         privateContent: { type: [boolean, 'null'], default: false }
         sourceTaskId: { type: [string, 'null'], format: uuid, description: The owned source task can enforce privacy even when privateContent is false. }
         prompt: { type: string, minLength: 1, maxLength: 8000 }
@@ -3704,6 +3801,12 @@ components:
       type: object
       required: [mode, role, durationSeconds, unit, points, total, spec, promotion]
       properties:
+        materials:
+          type: object
+          required: [images, videos]
+          properties:
+            images: { type: integer, minimum: 0, maximum: 20 }
+            videos: { type: integer, minimum: 0, maximum: 3 }
         mode: { $ref: '#/components/schemas/VideoMode' }
         role: { enum: [image, first, null] }
         durationSeconds: { type: integer, minimum: 4, maximum: 30 }
@@ -3715,8 +3818,9 @@ components:
       example: { mode: text, role: null, durationSeconds: 10, unit: second, points: 6, total: 60, spec: 'mode=text|resolution=720p|duration=10', promotion: false }
     VideoQuote:
       type: object
-      required: [quoteId, expiresAt, modelVersion, aspectRatio, resolution, videoParameters, missing]
+      required: [quoteId, expiresAt, modelVersion, aspectRatio, resolution, videoParameters, missing, materialKey]
       properties:
+        materialKey: { type: [string, 'null'], format: uuid }
         quoteId: { type: [string, 'null'], format: uuid }
         expiresAt: { type: string, format: date-time }
         modelVersion: { type: string }
@@ -3773,6 +3877,12 @@ components:
         available: { type: boolean }
         reference: { type: boolean }
         maxReferences: { type: integer, minimum: 0, maximum: 1 }
+        materials:
+          type: object
+          required: [maxImages, maxVideos]
+          properties:
+            maxImages: { type: integer, maximum: 20 }
+            maxVideos: { type: integer, maximum: 3 }
         backup: { type: boolean }
         pendingChanges: { type: boolean }
         inFlight: { type: integer }
@@ -4003,7 +4113,7 @@ components:
         video_publication_version: { type: [integer, 'null'] }
         clip_count: { type: [integer, 'null'] }
         duration_seconds: { type: [integer, 'null'] }
-        video_mode: { enum: [text, single, first, null] }
+        video_mode: { enum: [text, single, first, materials, null] }
         video_unit: { enum: [clip, second, null] }
         video_unit_points: { type: [integer, 'null'] }
         video_promotion: { type: [boolean, 'null'] }

@@ -862,6 +862,46 @@ def check_v69_upgrade(work, sql, inventory, check, db, indirect):
     print("PASS V68 to V69: private tasks and pricing preserved, migration permission, rollback, drift, repeat and downgrade refusal")
 
 
+def check_v70_upgrade(work, sql, inventory, check, db, indirect):
+    migration = work / "database/migrations/V70__video_reference_materials.sql"
+    target = {"DATABASE_URL": "jdbc:postgresql://127.0.0.1:55493/" + db}
+
+    def snapshot():
+        return [sql(db, f"SELECT to_jsonb(r) FROM {table} r ORDER BY 1")
+                for table in ("generation_tasks", "credit_transactions", "video_jobs", "video_publications",
+                              "model_draft_prices", "generation_task_references", "agreement_acceptances")]
+
+    before = snapshot()
+    (work / migration.name).rename(migration)
+    failure = migration.parent / "V999__failure.sql"
+    failure.write_text("SELECT 1/0;")
+    inventory()
+    assert "V999" in check("upgrade", target, fail=True)
+    assert sql(db, "SELECT max(version) FROM dreamspace_schema_history") == "69"
+    assert sql(db, "SELECT to_regclass('public.video_task_materials') IS NULL") == "t"
+    assert snapshot() == before
+    failure.unlink()
+    inventory()
+    check("upgrade", target)
+    history = sql(db, "SELECT * FROM dreamspace_schema_history ORDER BY version")
+    check("verify", target)
+    check("upgrade", target)
+    assert sql(db, "SELECT * FROM dreamspace_schema_history ORDER BY version") == history
+    assert snapshot() == before
+    sql(db, "ALTER TABLE video_task_materials RENAME COLUMN grant_hash TO missing_grant")
+    assert "V70" in check("verify", target, fail=True)
+    sql(db, "ALTER TABLE video_task_materials RENAME COLUMN missing_grant TO grant_hash")
+    check("verify", target)
+    migration.rename(work / migration.name)
+    inventory()
+    check("upgrade", target, fail=True)
+    (work / migration.name).rename(migration)
+    inventory()
+    check("upgrade", {"DATABASE_URL": "jdbc:postgresql://127.0.0.1:55493/" + indirect})
+    assert sql(indirect, "SELECT max(version) FROM dreamspace_schema_history") == "70"
+    print("PASS V69 to V70: unchanged prices, tasks and consents, rollback, drift, repeat and downgrade refusal")
+
+
 def test(release, helper):
     assert os.environ.get("PGHOST") == "127.0.0.1" and os.environ.get("PGPORT") == "55493"
     assert os.environ.get("PGDATABASE") in ("dshost", "dsverify")
@@ -1049,6 +1089,7 @@ def test(release, helper):
             check_media_upgrade(work, sql, inventory, check, v52_db, v58_only, version)
         check_v68_upgrade(work, sql, inventory, check, v52_db, v58_only)
         check_v69_upgrade(work, sql, inventory, check, v52_db, v58_only)
+        check_v70_upgrade(work, sql, inventory, check, v52_db, v58_only)
 
 
 if __name__ == "__main__":

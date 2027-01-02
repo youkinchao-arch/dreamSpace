@@ -1,5 +1,7 @@
 package com.dreamspace.worker;
 
+import com.dreamspace.shared.http.BoundedEnvelope;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.dreamspace.shared.images.ImageAdapter;

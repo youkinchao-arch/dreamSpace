@@ -7,6 +7,7 @@ import java.util.UUID;
 import javax.imageio.ImageIO;
 import com.dreamspace.shared.storage.ObjectStorage;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.databind.JsonNode;
 import org.springframework.core.io.InputStreamResource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -67,7 +68,8 @@ public class UserAuthController {
 
   @PostMapping("/register")
   public UserAuthService.RegistrationResult register(@RequestBody RegisterRequest request) {
-    return auth.register(request.email(), request.password(), request.verificationCode(), request.agreementAccepted(), verification, request.invitationCode());
+    RegistrationConsent.require(request.agreementAccepted(), request.agreementVersions());
+    return auth.register(request.email(), request.password(), request.verificationCode(), true, verification, request.invitationCode());
   }
 
   @PostMapping("/verification-codes")
@@ -174,7 +176,8 @@ public class UserAuthController {
 
   @JsonIgnoreProperties("agreementAccepted")
   public record LoginRequest(String username, String password, String sliderChallengeId, Integer sliderX) {}
-  public record RegisterRequest(String email, String password, String verificationCode, boolean agreementAccepted, String invitationCode) {}
+  public record RegisterRequest(String email, String password, String verificationCode,
+                                JsonNode agreementAccepted, JsonNode agreementVersions, String invitationCode) {}
   public record VerificationCodeRequest(String email, String sliderChallengeId, Integer sliderX) {}
   public record SliderChallengeRequest(String purpose, String binding) {}
   public record ProfileRequest(String email, String password, String currentPassword) {}

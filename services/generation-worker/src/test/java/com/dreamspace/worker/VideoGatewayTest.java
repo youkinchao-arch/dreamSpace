@@ -4,6 +4,7 @@ import static com.dreamspace.worker.VideoGateway.Outcome.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.fasterxml.jackson.databind.*;
+import com.dreamspace.shared.video.VideoMaterials.Item;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -45,6 +46,31 @@ class VideoGatewayTest {
 
   private VideoGateway.Node node(boolean vidu) {
     return new VideoGateway.Node(origin+"/gateway",vidu?"vidu_video":"bailian_video",5000,"fixture");
+  }
+
+  @Test void orderedInputsUseOnlyTheSelectedProvidersFields() throws Exception {
+    String first="https://cdn.example.com/1.jpg?sig=opaque";
+    String clip="https://cdn.example.com/a.mp4";
+    String second="https://cdn.example.com/2.png";
+    var refs=List.of(new Item("image",null,first),new Item("video",null,clip),new Item("image",null,second));
+    for (boolean muse:List.of(true,false)) {
+      var node=new VideoGateway.Node(origin,muse?"nyro_muse_video":"nyro_h3_video",5000,"fixture");
+      var req=new VideoGateway.Request("text","@图片2 @视频1","16:9","720p",20,null,null,refs);
+      replies.add(new Answer(200,"{\"id\":\"video_1\"}"));
+      assertEquals(ACCEPTED,api.send(node,api.submit(node,req)).state());
+      var sent=received.remove();
+      assertEquals("/v1/videos",sent.path);
+      String prefix=muse?"reference_":"";
+      assertEquals(json.valueToTree(List.of(first,second)),sent.body.get(prefix+"images"));
+      assertEquals(json.valueToTree(List.of(clip)),sent.body.get(prefix+"videos"));
+      assertEquals(7,sent.body.size());
+      assertFalse(req.toString().contains(first));
+      assertThrows(IOException.class,()->api.submit(node,
+          new VideoGateway.Request("text","@图片3","16:9","720p",20,null,null,refs)));
+      assertThrows(IOException.class,()->api.submit(node,
+          new VideoGateway.Request("text","test","16:9","720p",20,null,"other-model",refs)));
+      assertThrows(IOException.class,()->api.submit(node(false),req));
+    }
   }
 
   @Test void videoTasksFetchOnlyTheAuthenticatedReceiptContent(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {

@@ -389,7 +389,7 @@ test('an in-flight binding locks inputs and respects the server result at the de
 });
 
 test('first registration sends the pending attempt only to the same-origin endpoint and never retries silently',async()=>{
-  const fields={agreementAccepted:true,invitationCode:'ABCDABCDABCD'};
+  const fields={agreementAccepted:true,agreementVersions:['terms:2027-01-01','privacy:2027-01-01','ai:2027-01-01'],invitationCode:'ABCDABCDABCD'};
   for(const result of ['created','bad-invite','no-body','interrupted','server-error','malformed','partial']) {
     await mount(async({ui,store,requests})=>{
       await assert.rejects(ui.register(fields),e=>e.messageKey==='errors.wechatExpired');

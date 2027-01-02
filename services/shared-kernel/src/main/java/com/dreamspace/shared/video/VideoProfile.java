@@ -33,6 +33,10 @@ public record VideoProfile(String protocol, String model, String submitPath, Str
         Map.of("resolution",List.of("720p"),"count",List.of("1")),List.of(text));
   }
 
+  @com.fasterxml.jackson.annotation.JsonProperty(access=com.fasterxml.jackson.annotation.JsonProperty.Access.READ_ONLY)
+  @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+  public VideoMaterials materials() { return VideoMaterials.of(protocol,models.get("text")); }
+
   public boolean videoTasks() { return H3.equals(protocol) || MUSE.equals(protocol); }
 
   public boolean accepts(String mode,String ratio,String resolution,int seconds) {
@@ -75,7 +79,7 @@ public record VideoProfile(String protocol, String model, String submitPath, Str
 
   public List<String> adjustments(Config c) {
     var issues = new ArrayList<String>();
-    if (legacy(c)) issues.add(videoTasks()?"仅支持文字生视频":VIDU.equals(protocol)?"仅开放单首帧，需明确两种跟图画幅":"原图片参考模式需分为文字和单图并分别定价");
+    if (legacy(c)) issues.add(videoTasks()?"请使用文字模式，匹配的型号可选图片和视频素材":VIDU.equals(protocol)?"仅开放单首帧，需明确两种跟图画幅":"原图片参考模式需分为文字和单图并分别定价");
     limits(issues,c.fields(),options);
     for (var m:c.modes()) {
       if (!models.containsKey(m.id())) continue;

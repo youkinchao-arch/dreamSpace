@@ -31,7 +31,7 @@ public class PersonalHomeService {
         select a.id,a.task_id,a.asset_index,a.created_at,t.session_id,t.prompt,t.aspect_ratio,
                t.resolution,t.image_count,t.is_private,
                coalesce(t.video_publication_id,t.image_publication_id) model_id,coalesce(t.video_model_name,t.image_model_name) model_name,
-               a.media_type,a.byte_size,t.duration_seconds,t.video_parameters->>'mode' as video_mode,
+               a.media_type,a.byte_size,t.duration_seconds,case when t.video_parameters->'materials' is not null then 'materials' else t.video_parameters->>'mode' end as video_mode,
                case when t.status in ('succeeded','partially_succeeded') then t.charged_points end as task_charge,
                t.image_parameters->>'quality' as quality,t.image_parameters->>'outputFormat' as output_format,a.pixel_width,a.pixel_height,a.content_type,
                (not t.is_private and i.publish_status='published' and i.review_status='approved') as published,

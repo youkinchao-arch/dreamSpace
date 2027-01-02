@@ -1,5 +1,5 @@
 import { mountVideoPlayer, clipTrigger } from './video-player.js';
-import { isVideo, selectVideo, videoDraft, videoInput, videoOptions, videoRatio } from './video-selection.js';
+import { isVideo, selectVideo, videoDraft, videoOrder, videoOptions, videoRatio, materialIssue } from './video-selection.js';
 import { renderArtworkTags } from './artwork-tags.js';
 import { artworkTitle, draftFromWork, workSettings, fileDescription, imageMime, imageExtension, downloadWork } from './work-image.js';
 import { dateHtml, errorText, t, h, bindText, bindAttr, getLocale, onLocaleChange, refreshMessages, formatDate, displayValue, apiError, UiError } from './i18n.js';
@@ -71,7 +71,7 @@ function observeComposerSpace(timeline, composer, signal) {
 // Interaction controller migrated from the frozen Demo and the existing API integration.
 // Vue owns the compiled page shell; this controller preserves its DOM interactions.
 // Keep markup/classes aligned with prototype/demo-user/index.html.
-export function mountUserInterface(conversations, slider, artworkShare, rewards) {
+export function mountUserInterface(conversations, slider, artworkShare, rewards, reader, materials) {
   const lifecycle = new AbortController();
   const timers = new Set();
   const setTimeout = (callback, delay) => {
@@ -1728,8 +1728,9 @@ const demoArtworks = [
     function taskPromptMeta(task) {
       if(task.mediaType==='video') {
         const p=task.videoParameters;
-        return [task.modelName || t('video.model'),t('video.spec',{p0:t('video.mode.'+p.mode),
+        return [task.modelName || t('video.model'),t('video.spec',{p0:t('video.mode.'+(p.materials?'materials':p.mode)),
           p1:task.aspectRatio,p2:task.resolution,p3:p.durationSeconds}),
+          p.materials?t('refs.detail',{p0:p.materials.images,p1:p.materials.videos}):null,
           p.points?t('video.'+p.unit,{p0:p.points,p1:p.durationSeconds}):null,
           task.reservedPoints>0 && !['failed','rejected','cancelled','succeeded'].includes(task.status)
             ? t(task.status==='submitting'?'credits.estimate':'generation.reservedAmount',{p0:task.reservedPoints}):null
@@ -1784,7 +1785,7 @@ const demoArtworks = [
       const short = Number.isSafeInteger(state.creditsRemaining) && Number.isSafeInteger(price) && state.creditsRemaining < price;
       const canTransfer = state.page === 'detail' && content;
       const quoteReady = quoteState?.result?.quoteId && Date.parse(quoteState.result.expiresAt) > Date.now();
-      const blocked = Boolean(upload.pending || referenceImportRequest || state.draft.importFailed || switchingModel
+      const blocked = Boolean(upload.pending || (video() && materialIssue(state.draft,currentMode)) || referenceImportRequest || state.draft.importFailed || switchingModel
         || promptComposing || promptUsage(state.draft, selectedOptions).over);
       document.getElementById('generateSubmit').disabled = submitting || (state.page !== 'detail' && (currentUnconfirmed() || !quoteReady || short))
         || blocked || (!content && !canTransfer);
@@ -1806,6 +1807,24 @@ const demoArtworks = [
       if (control && !upload.editing) control.textContent=upload.original.length+'/'+(referenceLimits()?.max??upload.original.length);
       const sequential=currentMode?.execution==='sequential'?t('generation.sequential',{p0:state.draft.count}):'';
       const clip=video();
+      const active=state.draft;
+      const refError=quoteState?.error?.messageKey?.startsWith('errors.videoMaterial')?errorText(quoteState.error):'';
+      materials.update(clip && state.page==='generate' && state.loggedIn ? {
+        draft:active,limits:currentMode?.materials,upload:currentMode?.uploadEnabled,model:selectedOptions?.model,
+        token:state.authToken,disabled:Boolean(submitting || switchingModel || currentUnconfirmed()),quoteError:refError,
+        changed(caret) {
+          if (state.draft!==active) return;
+          const prompt=document.getElementById('generatePrompt');
+          if (prompt.value!==active.prompt) {
+            prompt.value=active.prompt;
+            updatePromptLengthHint();
+          }
+          if (caret!=null) { prompt.focus(); prompt.setSelectionRange(caret,caret); }
+          clearQuote();
+          scheduleQuote({delay:120});
+          renderParameterOptions();
+        },
+      } : undefined);
       const composer=document.getElementById('generateComposer');
       composer.classList.toggle('video-composer',clip);
       const amount=quoteState?.result?.price;
@@ -1815,7 +1834,9 @@ const demoArtworks = [
       reuse.disabled=Boolean(submitting||switchingModel);
       document.getElementById('generationTagPicker').classList.toggle('hidden',clip);
       document.getElementById('generatePrompt').placeholder=t(clip?'video.placeholder':'generation.promptPlaceholder');
-      picker.update(state.draft, choices, {
+      // These bindings keep the text tariff even when generating with references.
+      const controls=clip && currentMode?.materials && choices.mode?.length===1 ? {...choices,mode:[]} : choices;
+      picker.update(state.draft, controls, {
         typeDisabled:submitting||switchingModel||!state.loggedIn,allowVideo:state.page==='generate' && Boolean(videoCatalog?.total),
         videoRetry:state.page==='generate'&&!clip&&videoCatalogError,videoHint:t(state.page==='detail'?'video.switch':videoCatalogError?'video.noVideo':videoCatalog?'video.off':'common.loading'),
         followRatio:clip && Boolean(currentMode?.reference),
@@ -1833,6 +1854,7 @@ const demoArtworks = [
       const details = document.getElementById('generationQuoteDetails');
       const detailText = clip && amount ? [videoUnit,t('credits.estimate',{p0:amount.total}),
         amount.promotion?t('generation.promotionApplied'):null,
+        amount.materials?t('refs.detail',{p0:amount.materials.images,p1:amount.materials.videos}):null,
         currentMode?.reference?videoRequirement(currentMode):null].filter(Boolean).join(' · ') : result?.price ? [sequential,
         t('generation.referencesReview',{p0:result.referenceCount??referenceKeys(state.draft).length,p1:result.price.count}),
         result.imageParameters?.size && result.imageParameters.size!=='auto'?result.imageParameters.size.replace('x',' × ')+' px':null,
@@ -1850,6 +1872,8 @@ const demoArtworks = [
       else if (clip && modelUnavailable)message=t('video.unavailable');
       else if (modelUnavailable) message = t('generation.chooseAnotherModel');
       else if (state.draft.requiresModelSelection && directory?.total) message = t('generation.historicChooseModel');
+      else if (clip && selectedOptions && materialIssue(active,currentMode)) message=t(materialIssue(active,currentMode));
+      else if (clip && refError) message=refError;
       else if(clip && selectedOptions && state.draft.reference && !currentMode?.reference)message=t('video.detach');
       else if(clip && currentMode?.reference && !state.draft.reference && !upload.pending)message=videoRequirement(currentMode);
       else if(clip && state.draft.reference && (invalidReferences() || !currentMode?.reference || quoteState?.error?.code==='INVALID_TASK'))message=t('video.notFit');
@@ -1859,13 +1883,11 @@ const demoArtworks = [
       else if (pricingNotice) message = result && pricingNotice.previousTotal != null && pricingNotice.previousTotal !== result.price.total
         ? t('generation.repriced', {p0: pricingNotice.previousTotal, p1: result.price.total}) : t(pricingNotice.key);
       else if (short) message = t('errors.insufficientCredits');
-      else if(clip && result?.missing?.includes('prompt'))message=t('video.prompt');
       else if (result?.missing?.includes('reference')) message = t('generation.referenceRequired');
       else if (result?.missing?.includes('ratio')) message=t('generation.chooseShape');
       else if (result?.ratioFromPrompt) message = t('generation.ratioFromPrompt', {p0: displayValue(result.aspectRatio)});
       else if (result?.ratioNotice) message = t(result.ratioNotice === 'conflicting' ? 'generation.ratioConflict' : 'generation.ratioUnsupported', {p0: displayValue(result.aspectRatio)});
       else if (selectionNotice) message = t(selectionNotice.key);
-      else if (result?.ratioSource==='model') message=t('generation.modelShape');
       if (sequential && result?.price && !message) message=sequential;
       notice.classList.toggle('hidden', !message);
       if (notice.textContent !== message) notice.textContent = message;
@@ -2783,7 +2805,7 @@ const demoArtworks = [
       bindText(article.querySelector('.task-params'), () => taskPromptMeta({
         aspectRatio: draft.ratio, resolution: draft.resolution, imageCount: draft.count,
         modelId: body.modelId, modelName: draft.modelName, imageParameters: draft,
-        mediaType:body.mediaType,videoParameters:{mode:body.mode,durationSeconds:body.durationSeconds},
+        mediaType:body.mediaType,videoParameters:draft.videoParameters || {mode:body.mode,durationSeconds:body.durationSeconds},
         reservedPoints: draft.quotedPoints, status: 'submitting',
       }));
       bindText(article.querySelector('.status-line'), () => t(body.mediaType==='video'?'video.submitting':'generation.submitting'));
@@ -2836,6 +2858,11 @@ const demoArtworks = [
       }
       if (Number.isSafeInteger(state.creditsRemaining) && state.creditsRemaining < quote.price.total) return;
       const draft = state.draft;
+      const orderInput=input.mediaType==='video'?videoOrder(input,quote):input;
+      if (!orderInput) {
+        clearQuote();scheduleQuote({delay:0});renderParameterOptions();
+        return;
+      }
       if(input.mediaType==='video' && (pricingNotice || (selectionNotice && !selectionNotice.automatic))) {
         const message=pricingNotice?.previousTotal!=null && pricingNotice.previousTotal!==quote.price.total
           ?t('generation.repriced',{p0:pricingNotice.previousTotal,p1:quote.price.total}):t(pricingNotice?.key||selectionNotice.key);
@@ -2854,7 +2881,7 @@ const demoArtworks = [
       const finishEditing = workspace.onAccepted();
       if (!existingSession) createSessionFromPrompt(input.prompt, generationSessionId);
       const tags = generationTagIds(draft.tags || []);
-      const body = input.mediaType==='video'?{...input,sessionId:generationSessionId,quoteId:quote.quoteId,
+      const body = input.mediaType==='video'?{...orderInput,sessionId:generationSessionId,quoteId:quote.quoteId,
         privateContent:Boolean(draft.privateContent), sourceTaskId:draft.sourceTaskId || null}:{ ...input, sessionId: generationSessionId, quoteId: quote.quoteId,
         privateContent: Boolean(draft.privateContent), sourceTaskId: draft.sourceTaskId || null,
         ...(tags.length ? {tagIds: tags} : {}),
@@ -3215,18 +3242,6 @@ const demoArtworks = [
         button.querySelector('.filter-label').textContent = value === 'all' ? baseLabels[key] : generationOptionLabel(option);
       });
     }
-    const legalBackdrop = document.getElementById('legalBackdrop');
-    let legalTrigger;
-    const openLegal = titleKey => {
-      legalTrigger = document.activeElement;
-      bindText(document.getElementById('legalTitle'), () => t("legal.namedTitle", {p0: t(titleKey)}));
-      legalBackdrop.classList.remove('hidden');
-      document.getElementById('legalClose').focus();
-    };
-    const closeLegal = () => { legalBackdrop.classList.add('hidden'); legalTrigger?.focus(); };
-    document.querySelectorAll('[data-legal]').forEach(button => button.addEventListener('click', event => { event.preventDefault(); openLegal(button.dataset.legal); }));
-    document.getElementById('legalClose').addEventListener('click', closeLegal);
-    legalBackdrop.addEventListener('click', event => { if (event.target === legalBackdrop) closeLegal(); });
     const announcementBackdrop = document.getElementById('announcementBackdrop');
     const announcementButton = document.getElementById('announcementButton');
     const announcementBadge = document.getElementById('announcementBadge');
@@ -3435,9 +3450,7 @@ const demoArtworks = [
     });
     let loginAttempt = 0;
     function focusAuthControl(node) {
-      // An expiring authorization can replace the form while the user reads the terms.
-      if (legalBackdrop.classList.contains('hidden')) node.focus();
-      else legalTrigger = node;
+      node.focus();
     }
     const wechat = mountWechatLogin({
       signal:lifecycle.signal,
@@ -3571,12 +3584,20 @@ const demoArtworks = [
       updateCodeButton();
       document.getElementById('loginSubmit').disabled = false;
     }
+    let registrationIdentity = '';
     document.getElementById('usernameInput').addEventListener('input', () => {
+      if (state.authMode === 'register') {
+        const next = document.getElementById('usernameInput').value.trim().toLowerCase();
+        if (registrationIdentity && registrationIdentity !== next) reader.reset();
+        registrationIdentity = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(next) ? next : '';
+      }
       cancelAuthRequests();
       document.getElementById('verificationCodeInput').value = '';
       bindText(document.getElementById('loginError'), () => '');
     });
     function setAuthMode(mode) {
+      registrationIdentity = '';
+      reader.reset();
       cancelAuthRequests();
       wechat.clearNotices();
       state.authMode = mode;
@@ -3694,7 +3715,7 @@ const demoArtworks = [
         if (wechatAttempt && new TextEncoder().encode(password).length > 72)
           return showLinkFieldError('passwordInput','errors.wechatPasswordBytes');
       }
-      if (registering && !agreement.checked) return showLinkFieldError('agreement','errors.agreementRequired');
+      if (registering && (!agreement.checked || !reader.ready())) return showLinkFieldError('agreement','errors.agreementRequired');
       if (!validInvitation(invitationCode)) return;
       error.classList.toggle('notice', needsProof);
       bindText(error, () => registering ? t("auth.creatingAccount") : wechatAttempt ? t('auth.wechatBinding') : '');
@@ -3707,7 +3728,7 @@ const demoArtworks = [
       let loginResult;
       try {
         const registration = registering ? {
-          ...(!wechatAttempt ? { email: username, password, verificationCode } : {}), agreementAccepted: agreement.checked,
+          ...(!wechatAttempt ? { email: username, password, verificationCode } : {}), agreementAccepted: agreement.checked, agreementVersions: reader.versions,
           ...(invitationCode ? { invitationCode } : {})
         } : null;
         if (wechatAttempt) {
@@ -3750,6 +3771,7 @@ const demoArtworks = [
         error.classList.toggle('notice', false);
         if (wechatAttempt && loginFailure.messageKey === 'errors.invalidCredentials')
           return showLinkFieldError('passwordInput',loginFailure.messageKey);
+        if (registering && loginFailure.messageKey === 'errors.agreementChanged') reader.reset();
         if (registering && loginFailure.messageKey === 'errors.invalidInvitation') {
           invitationInput.setAttribute('aria-invalid', 'true');
           invitationInput.focus();
@@ -4078,7 +4100,7 @@ const demoArtworks = [
       if (event.key === 'Escape' && !document.getElementById('imagePreviewBackdrop').classList.contains('hidden')) { closeImagePreview(); return; }
       if (event.key === 'Escape' && !announcementBackdrop.classList.contains('hidden')) { closeAnnouncements(); return; }
       if (event.key === 'Escape' && !profileBackdrop.classList.contains('hidden')) { closeProfile(); return; }
-      const accountDialog = [legalBackdrop, announcementBackdrop, profileBackdrop].find(dialog => !dialog.classList.contains('hidden'));
+      const accountDialog = [announcementBackdrop, profileBackdrop].find(dialog => !dialog.classList.contains('hidden'));
       if (event.key === 'Tab' && accountDialog) {
         const focusable = [...accountDialog.querySelectorAll('button:not(:disabled), input:not(:disabled), textarea:not(:disabled)')].filter(node => !node.closest('.hidden'));
         if (focusable.length) {
@@ -4087,7 +4109,6 @@ const demoArtworks = [
           else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
         }
       }
-      if (event.key === 'Escape' && !legalBackdrop.classList.contains('hidden')) { closeLegal(); return; }
       if (state.page !== 'detail' || event.defaultPrevented || document.querySelector('dialog[open]')
           || event.target.closest?.('dialog, #generateComposer, .parameter-menu')) return;
       if (event.key === 'Escape') closePublicDetail();

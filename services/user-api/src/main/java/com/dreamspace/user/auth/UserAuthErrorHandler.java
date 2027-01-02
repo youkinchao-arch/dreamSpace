@@ -21,6 +21,11 @@ public class UserAuthErrorHandler {
     return ResponseEntity.status(401).body(new ApiError("UNAUTHORIZED","账号或密码错误",request.getAttribute("requestId")==null?"":request.getAttribute("requestId").toString(),request.getRequestURI().endsWith("/login")?"errors.invalidCredentials":"errors.sessionExpired",java.util.Map.of()));
   }
 
+  @ExceptionHandler(RegistrationConsent.VersionMismatch.class)
+  ResponseEntity<ApiError> agreementChanged(HttpServletRequest request) {
+    return response(400, ErrorCode.INVALID_REQUEST, "协议版本已更新，请刷新页面并重新阅读", request);
+  }
+
   @ExceptionHandler(UserAuthService.AgreementRequiredException.class)
   ResponseEntity<ApiError> agreementRequired(HttpServletRequest request) {
     return response(400, ErrorCode.INVALID_REQUEST, "请先阅读并同意相关协议", request);

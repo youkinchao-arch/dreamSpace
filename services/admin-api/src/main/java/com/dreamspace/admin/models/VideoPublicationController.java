@@ -61,7 +61,7 @@ public class VideoPublicationController {
       boolean image=c.modes().stream().anyMatch(v->!v.inputs().isEmpty());
       return new Entry(o.id(),o.id(),o.draftId(),o.draftVersion(),o.head(),c.name(),o.version(),o.enabled(),
           ready && o.enabled() && o.routable(),image,o.backup(),o.draftVersion()!=o.head(),o.inFlight(),"independent",
-          prices?o.minimum(now):null,c.fields().get("resolution"),c.modes().stream().map(Choice::id).toList(),image?1:0);
+          prices?o.minimum(now):null,c.fields().get("resolution"),c.modes().stream().map(Choice::id).toList(),image?1:0,o.materials());
     }).toList(),ready);
   }
 

@@ -10,7 +10,7 @@ type FileRow = {
 export function taskSpecs(row: SpecRow, showHistoricalModel = true) {
   if(row.media_type==='video') return {
     model:row.video_model_name||'视频',version:row.video_publication_version,
-    mode:row.video_mode==='first'?'首帧生视频':row.video_mode==='single'?'单图生视频':'文字生视频',
+    mode:row.video_mode==='materials'?'参考素材生视频':row.video_mode==='first'?'首帧生视频':row.video_mode==='single'?'单图生视频':'文字生视频',
     size:'',unit:row.video_unit_points,promotion:row.video_promotion,source:'独立价表',
     ratio:row.aspect_ratio||'未记录',resolution:row.resolution||'未记录',
     count:'1 段 · '+row.duration_seconds+' 秒', quality:'未记录',format:'MP4',

@@ -340,7 +340,7 @@ public class GenerationReviewController {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "不支持的灵感状态");
     return jdbc.queryForList("select i.id,i.asset_id," + ArtworkMetadata.TITLE_COLUMN + "i.public_prompt,i.aspect_ratio,i.resolution,i.image_count,"
         + "t.image_parameters->>'quality' as quality,t.image_parameters->>'outputFormat' as output_format,ga.pixel_width,ga.pixel_height,ga.content_type,ga.byte_size,"
-        + "i.authorization_status,i.review_status,i.publish_status,i.sort_order,i.published_at,ga.media_type,t.duration_seconds,t.video_model_name,t.video_parameters->>'mode' video_mode,case when ga.media_type='image' then ga.object_key end object_key,coalesce(u.nickname,'用户'||right(replace(u.id::text,'-',''),8)) author from inspiration_items i join generation_assets ga on ga.id=i.asset_id join generation_tasks t on t.id=ga.task_id join users u on u.id=t.user_id"
+        + "i.authorization_status,i.review_status,i.publish_status,i.sort_order,i.published_at,ga.media_type,t.duration_seconds,t.video_model_name,case when t.video_parameters->'materials' is not null then 'materials' else t.video_parameters->>'mode' end video_mode,case when ga.media_type='image' then ga.object_key end object_key,coalesce(u.nickname,'用户'||right(replace(u.id::text,'-',''),8)) author from inspiration_items i join generation_assets ga on ga.id=i.asset_id join generation_tasks t on t.id=ga.task_id join users u on u.id=t.user_id"
         + ArtworkMetadata.PUBLIC_JOIN + "where (?='' or i.publish_status=?) order by i.sort_order desc,i.published_at desc nulls last", status, status);
   }
   @PostMapping("/tasks/{taskId}/inspirations")

@@ -4,6 +4,10 @@ import static org.junit.jupiter.api.Assertions.*;
 import com.dreamspace.shared.credits.GenerationSettlementService;
 import com.dreamspace.shared.storage.LocalObjectStorage;
 import com.dreamspace.shared.storage.StorageProperties;
+import com.dreamspace.shared.video.VideoMaterials;
+import com.dreamspace.shared.video.VideoMaterialLink;
+import com.dreamspace.shared.security.CredentialCipher;
+import java.io.ByteArrayInputStream;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.file.*;
 import java.time.*;
@@ -39,6 +43,87 @@ class PricingBillingPostgresTest {
   }
   @AfterEach void cleanup() {if(schema!=null&&schema.matches("ds_pricing_user_test_[0-9a-f]{32}"))root.execute("drop schema "+schema+" cascade");}
   GenerationTaskService.CreateTask request(String version) {return new GenerationTaskService.CreateTask("test prompt","1:1","4K",3,null,null,version);}
+  @Test void privateVideoReferencesKeepOrderAndSupportBothDeploymentKeyFormats() {
+    String key=Base64.getEncoder().encodeToString(new byte[32]);
+    byte[] previous=new byte[32];
+    Arrays.fill(previous,(byte)1);
+    String old=Base64.getEncoder().encodeToString(previous);
+    var json=new ObjectMapper();
+    var single=new VideoMaterialService(jdbc,"",old,"");
+    var rotated=new VideoMaterialService(jdbc,"",key,old);
+    var decoder=new CredentialCipher(key,old);
+    String first="https://cdn.example.com/one?signature=sensitive";
+    String second="https://cdn.example.com/two";
+    var items=List.of(new VideoMaterials.Item("video",null,first),new VideoMaterials.Item("image",null,second));
+    var ticket=single.seal(items,json);
+    assertFalse(ticket.contains("sensitive"));
+    assertEquals(items,rotated.unseal(ticket,json));
+    assertEquals(new VideoMaterials.Counts(1,1),new VideoMaterials(9,3).validate(items,"@视频1 @图片1"));
+    assertThrows(IllegalArgumentException.class,()->VideoMaterialLink.check("https://192.168.0.1/media"));
+    tx.executeWithoutResult(status->{
+      UUID draft=UUID.randomUUID(),pub=UUID.randomUUID(),node=UUID.randomUUID();
+      jdbc.update("insert into model_drafts(id,preset_code,preset_version,version) values(?,'V12',1,1)",draft);
+      jdbc.update("""
+          insert into model_draft_versions(draft_id,version,configuration,dimensions,price_count,missing_count,
+            missing_config,changed_by,changes,request_id,request_digest)
+          values(?,1,'{"protocol":"nyro_muse_video","fields":{"resolution":["720p"]},
+            "modes":[{"id":"text","fields":{"ratio":["16:9"],"duration":["5"]}}]}',
+            '{}',1,0,'{}','test','{}',gen_random_uuid(),repeat('a',64))
+          """,draft);
+      jdbc.update("insert into video_publications(id,draft_id,current_version,enabled) values(?,?,1,true)",pub,draft);
+      jdbc.update("insert into video_publication_versions(publication_id,version,draft_id,draft_version,protocol,published_by) values(?,1,?,1,'nyro_muse_video','test')",pub,draft);
+      jdbc.update("""
+          insert into video_publication_nodes(id,publication_id,version,role,base_url,timeout_ms,encrypted_secret)
+          values(?,?,1,'primary','https://video.invalid',5000,'fixture')
+          """,node,pub);
+      for (var media:List.of(single,rotated)) {
+        UUID task=UUID.randomUUID();
+        jdbc.update("""
+            insert into generation_tasks(id,user_id,idempotency_key,prompt,aspect_ratio,resolution,status,reserved_points,
+                request_fingerprint,media_type,video_publication_id,video_publication_version,video_quote_id,video_model_name,
+                video_parameters,reference_count,clip_count,duration_seconds,image_count,image_cost_points)
+            values(?,?,?,'test','16:9','720p','queued',3,repeat('f',64),'video',?,1,gen_random_uuid(),'test',
+              '{"mode":"text","unit":"clip","points":3,"total":3,"spec":"720p","promotion":false,"durationSeconds":5,
+              "materials":{"images":1,"videos":1}}',0,1,5,null,null)
+            """,task,user,task.toString(),pub);
+        jdbc.update("insert into video_jobs(task_id,publication_id,version,node_id) values(?,?,1,?)",task,pub,node);
+        media.attach(user,task,items);
+        var sealed=jdbc.queryForList("select encrypted_url from video_task_materials where task_id=? order by position",
+            String.class,task);
+        assertEquals(List.of(first,second),sealed.stream().map(decoder::decrypt).toList());
+        assertFalse(sealed.toString().contains("sensitive"));
+      }
+    });
+  }
+
+  @Test void optionalVideoUploadsRespectWorkerVersionsOwnershipAndExpiry(@org.junit.jupiter.api.io.TempDir Path dir) {
+    var storage=new LocalObjectStorage(new StorageProperties("local",dir.toString(),null,null));
+    String key=Base64.getEncoder().encodeToString(new byte[32]);
+    var media=new VideoMaterialService(jdbc,"https://studio.example.com",key,"");
+    var files=new VideoMaterialFiles(jdbc,tx.getTransactionManager(),storage,media);
+    assertFalse(media.ready());
+    jdbc.update("insert into video_worker_capabilities(instance_id,ready,detail,supports_materials) values(gen_random_uuid(),true,'new',true)");
+    assertTrue(media.ready());
+    jdbc.update("insert into video_worker_capabilities(instance_id,ready,detail) values(gen_random_uuid(),true,'old')");
+    assertFalse(media.ready());
+    jdbc.update("update video_worker_capabilities set checked_at=now()-interval '95 seconds' where detail='old'");
+    assertTrue(media.ready());
+    byte[] png=Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/pXcAAAAASUVORK5CYII=");
+    assertThrows(GenerationTaskService.InvalidTaskException.class,
+        ()->files.upload(user,"video/mp4",png.length,new ByteArrayInputStream(png)));
+    var uploaded=files.upload(user,"image/png",png.length,new ByteArrayInputStream(png));
+    String path="video-reference/"+user+"/"+uploaded.uploadId();
+    assertTrue(storage.exists(path));
+    files.discard(UUID.randomUUID(),uploaded.uploadId());
+    files.clean();
+    assertTrue(storage.exists(path));
+    files.discard(user,uploaded.uploadId());
+    files.clean();
+    files.clean();
+    assertFalse(storage.exists(path));
+    assertEquals(0,jdbc.queryForObject("select count(*) from video_material_uploads",Integer.class));
+  }
+
   @Test void referenceMustBeAvailableOwnedAndUsableBeforeReservation(@org.junit.jupiter.api.io.TempDir Path rootDir) throws Exception {
     var storage = new LocalObjectStorage(new StorageProperties("local", rootDir.toString(), null, null));
     var options = new GenerationOptionsService(pricing) {

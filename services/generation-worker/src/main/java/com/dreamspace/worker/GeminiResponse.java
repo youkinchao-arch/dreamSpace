@@ -25,11 +25,15 @@ final class GeminiResponse {
         if ("error".equals(name)) require(token==VALUE_NULL);
         if (!"candidates".equals(name)) { p.skipChildren(); continue; }
         require(token==START_ARRAY && p.nextToken()==START_OBJECT);
+        boolean hasReason=false;
         while (p.nextToken()!=END_OBJECT) {
           require(p.currentToken()==FIELD_NAME);
           name=p.currentName();
           token=p.nextToken();
-          if ("finishReason".equals(name)) require(token==VALUE_STRING && "STOP".equals(p.getText()));
+          if ("finishReason".equals(name) || "finish_reason".equals(name)) {
+            require(!hasReason && token==VALUE_STRING && "STOP".equals(p.getText()));
+            hasReason=true;
+          }
           if (!"content".equals(name)) { p.skipChildren(); continue; }
           require(token==START_OBJECT);
           while (p.nextToken()!=END_OBJECT) {
@@ -41,13 +45,10 @@ final class GeminiResponse {
             int parts=0;
             while (p.nextToken()!=END_ARRAY) {
               require(++parts<=64 && p.currentToken()==START_OBJECT);
-              while (p.nextToken()!=END_OBJECT) {
-                require(p.currentToken()==FIELD_NAME);
-                name=p.currentName();
-                token=p.nextToken();
-                if ("text".equals(name)) { require(token==VALUE_STRING); continue; }
-                require(image==null && "inlineData".equals(name) && token==START_OBJECT);
-                image=inline(p);
+              var part=part(p);
+              if (part!=null) {
+                require(image==null);
+                image=part;
               }
             }
           }
@@ -59,6 +60,35 @@ final class GeminiResponse {
     return List.of(new Gpt26Response.Item(null,image));
   }
 
+  // A Gemini part may carry a signature even on a single-turn image request.
+  // Never log or keep it, and never deliver an intermediate image as the final result.
+  private static byte[] part(JsonParser p) throws IOException {
+    byte[] image=null;
+    boolean thought=false, text=false;
+    while (p.nextToken()!=END_OBJECT) {
+      require(p.currentToken()==FIELD_NAME);
+      String name=p.currentName();
+      var token=p.nextToken();
+      switch (name) {
+        case "thought" -> {
+          require(token==VALUE_TRUE || token==VALUE_FALSE);
+          thought=token==VALUE_TRUE;
+        }
+        case "thoughtSignature", "thought_signature" -> require(token==VALUE_STRING);
+        case "text" -> {
+          require(token==VALUE_STRING && image==null);
+          text=true;
+        }
+        case "inlineData", "inline_data" -> {
+          require(token==START_OBJECT && image==null && !text);
+          image=inline(p);
+        }
+        default -> throw new IOException("Unexpected Gemini part");
+      }
+    }
+    return thought?null:image;
+  }
+
   private static byte[] inline(JsonParser p) throws IOException {
     String mime=null;
     byte[] bytes=null;
@@ -67,7 +97,11 @@ final class GeminiResponse {
       String key=p.currentName();
       require(p.nextToken()==VALUE_STRING);
       switch (key) {
-        case "mimeType" -> mime=p.getText();
+        case "mimeType", "mime_type" -> {
+          require(mime==null);
+          mime=p.getText();
+        }
+        case "displayName", "display_name" -> { /* optional file label */ }
         case "data" -> bytes=Gpt26Response.binary(p);
         default -> throw new IOException("Unexpected inline field");
       }
